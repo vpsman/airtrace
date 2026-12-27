@@ -2,7 +2,7 @@
 // Included by ring_capture.c. Only core 0 configures/frees the filters.
 // RUNNING publishes the initialized buffers, IDLE returns their ownership.
 #include "esp_system.h"
-enum { STARTING, IDLE, RUNNING };
+enum { STARTING, IDLE, RUNNING, FFT_RUNNING };
 static atomic_uint worker_state;
 static atomic_bool stop_requested;
 iq_queue_t poe_iq;
@@ -11,12 +11,33 @@ atomic_bool poe_streaming;
 
 #include "rotation.h"
 
+static void wait_for_idle(void) {
+    int64_t deadline = esp_timer_get_time() + 100000;
+    while (atomic_load_explicit(&worker_state, memory_order_acquire) != IDLE) {
+        // Never free a live buffer or let OTA write flash under a stuck worker.
+        if (esp_timer_get_time() > deadline) esp_restart();
+        vTaskDelay(1);
+    }
+}
+
+#ifdef AIRTRACE_WIDEBAND
+#include "fft_worker.h"
+#endif
+
 IRAM_ATTR void poe_core1_main(void) {
     for (;;) {
         atomic_store_explicit(&worker_state, IDLE, memory_order_release);
-        while (atomic_load_explicit(&worker_state, memory_order_acquire) != RUNNING) {}
+        unsigned mode;
+        do {
+            mode = atomic_load_explicit(&worker_state, memory_order_acquire);
+        } while (mode == IDLE);
         uint32_t saved = REG_READ(DUMP_BANK_SELECT_REG);
-        unsigned err = poe_rotate(saved);
+        unsigned err;
+#ifdef AIRTRACE_WIDEBAND
+        if (mode == FFT_RUNNING) err = fft_capture(saved);
+        else
+#endif
+            err = poe_rotate(saved);
         REG_WRITE(DUMP_CTRL_REG, 0);
         REG_WRITE(DUMP_BANK_SELECT_REG, saved);
         atomic_store(&poe_bank_error, err);
@@ -62,12 +83,7 @@ bool poe_worker_start(unsigned rate) {
 
 void poe_worker_stop(void) {
     atomic_store_explicit(&stop_requested, true, memory_order_release);
-    int64_t deadline = esp_timer_get_time() + 100000;
-    while (atomic_load_explicit(&worker_state, memory_order_acquire) != IDLE) {
-        // Never free a live buffer or let OTA write flash under a stuck worker.
-        if (esp_timer_get_time() > deadline) esp_restart();
-        vTaskDelay(1);
-    }
+    wait_for_idle();
     if (atomic_load(&poe_bank_error) == RING_FAIL_TRANSPORT) poe_overflows++;
     if (!phase_mode) fir_free();
 }

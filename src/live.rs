@@ -94,6 +94,7 @@ pub struct Radio {
     pub bins: Vec<i8>,
     pub scanning: bool,
     pub tuning: Option<u16>,
+    pub survey_channel: u16,
     pub error: Option<String>,
     pub wifi_error: Option<String>,
     pub health: Health,

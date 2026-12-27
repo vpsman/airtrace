@@ -24,7 +24,7 @@ mkdir -p "$out" "$tmp/$name"
 # Ship the public template and source files only. Do not copy local configs,
 # browser profiles, diagnostic exports, Cargo credentials or build outputs.
 files=(Cargo.lock Cargo.toml .cargo/config.toml .gitignore README.md LICENSE
-       docs/guide.md airtrace.example.toml src/{activity,audio,decode,inventory,live,main,mqtt,radio,store,talkers,wifi}.rs
+       docs/guide.md airtrace.example.toml src/{activity,audio,decode,inventory,live,main,mqtt,radio,store,talkers,wideband,wifi}.rs
        src/wifi/roaming.rs
        web/app.css web/app.js web/demo.js web/index.html web/profile.js web/topology.js
        tests/{associations,audio,demo,monitor,profile,topology,unifi,wifi-links}.mjs tests/integration.py
@@ -36,12 +36,13 @@ files=(Cargo.lock Cargo.toml .cargo/config.toml .gitignore README.md LICENSE
        firmware/main/common/{ring_io,ring_scalar,rx_bandwidth,rx_gain_force,rx_lo,rx_pll_cal,rx_tuning,spectrum_dc,spectrum_fft,spectrum_math}.h
        firmware/main/common/{rx_calibration_link.cmake,rx_calibration_state.c,rx_gain_verify.c}
        firmware/main/diagnostics/{dump,filter,ring}_probe.h
-       firmware/main/poe/{iq_queue,phase,poe,rotation,wifi_counts,worker}.h
+       firmware/main/poe/{fft_worker,iq_queue,phase,poe,rotation,wideband,wifi_counts,worker}.h
        firmware/main/poe/{network,update,wifi_counts}.c
        firmware/main/targets/esp32s3/{linker.lf,receiver.c,s3_core1.S,s3_fft_rnd.S,s3_firdot.S,s3_unpack.S,sram_guard.ld}
        firmware/poe/{build.sh,defaults,dependencies.lock,init-key.sh,ota.py,partitions.csv,stream_check.py,test_ota.py}
+       firmware/poe/{fft-bench.md,fft_bench.py,scan_replay.py,test_fft_bench.py,test_scan_replay.py}
        firmware/poe/w5500_driver/{CMakeLists.txt,idf_component.yml}
-       firmware/tests/{poe_rotation.c,poe_transport.c,test_poe.py}
+       firmware/tests/{fft_worker.c,poe_rotation.c,poe_transport.c,test_poe.py}
        firmware/tools/generate_version.py)
 for file in "${files[@]}"; do
     [[ -f "$file" && "$(realpath -- "$file")" == "$PWD/$file" ]] || { echo "Expected regular file: $file" >&2; exit 1; }

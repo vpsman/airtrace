@@ -19,6 +19,13 @@ address = "127.0.0.1:1234"
 [[receiver]]
 name = "Receiver B"
 # description = "Bedroom"
+# Optional on dual-core wideband firmware only. Three wide sweeps, then one I/Q.
+# wideband_sweeps = 3
+# Alternatively, alternate complete sweeps with all packet rounds in between.
+# wideband_sweeps = 1
+# whole_sweeps = true
+# For receivers advertising wifi_reused in /status
+# wifi_batch = true
 address = "127.0.0.1:1235"
 
 # Uncomment for Home Assistant MQTT discovery. Use a trusted local broker.
@@ -37,15 +44,24 @@ address = "127.0.0.1:1235"
 # monitor = "127.0.0.1:8766"
 # log = "/run/airtrace-dk.log"
 
-# Optional frame counting on every receiver. Each S3 needs phase firmware.
+# Optional packet scans at every location. Enable both sections on
+# receivers with phase and Wi-Fi firmware. Each mode defaults to one round.
+# Two rounds listen halfway through the sweep and again at the end.
+# Omit the talkers channels line to scan all Zigbee channels 11–26.
+# Add 26 to the list to decode Zigbee during the existing BLE 39 window.
 # [talkers]
-# channels = [15,25] # 802.15.4, plus BLE advertising 37/38/39 automatically
-# networks = { ZHA = 15, Zigbee2MQTT = 25 }
+# rounds = 2
+# zigbee_dwell_ms = 500
+# channels = [15, 25]
+# Optional rotating survey. Keep the list above fixed and add one other
+# channel for 500 ms per round. BLE 39 covers Zigbee 26 in the same window.
+# survey_receivers = ["Receiver A", "Receiver B"]
+# networks = { ZHA = 15, Zigbee2MQTT = 25 } # optional labels only
 
 # Optional Wi-Fi counters. Requires Wi-Fi-capable PoE firmware.
 # [wifi]
+# rounds = 2
+# channels = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
 # broadcast_names = true # enable after all participating radios report wifi_counts >= 2
 # roaming = true # requires broadcast_names and wifi_counts >= 3 on all participating receivers
 # discover_receivers = ["Receiver A"] # automatic client links require wifi_counts >= 5 on these receivers
-# channels = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-# receivers = ["Receiver A"] # omit to use all configured receivers

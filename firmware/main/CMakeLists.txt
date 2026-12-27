@@ -15,6 +15,9 @@ idf_component_register(
              esp_http_server mbedtls esp_psram)
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE ESP_SDR_POE=1)
+if(AIRTRACE_WIDEBAND)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE AIRTRACE_WIDEBAND=1)
+endif()
 target_add_binary_data(${COMPONENT_LIB} "${PROJECT_DIR}/keys/update.der" BINARY)
 
 idf_build_get_property(version_python PYTHON)

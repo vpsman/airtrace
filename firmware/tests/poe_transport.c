@@ -8,16 +8,36 @@
 #include "wifi_counts.h"
 
 static atomic_bool pause_requested, poe_streaming;
-static atomic_uint poe_errors, poe_batches;
+static atomic_uint poe_errors, poe_batches, poe_wifi_reused;
 static iq_queue_t poe_iq;
 static unsigned starts, stops, received, polls, writes;
+#ifdef AIRTRACE_WIDEBAND
+#include "wideband.h"
+static uint8_t output[12 + IQ_BLOCK_BYTES + sizeof(fft_report_t)];
+bool poe_fft_report(unsigned mhz, unsigned shots, fft_report_t *r, const atomic_bool *pause) {
+    assert(!poe_streaming && !atomic_load(pause) && mhz == 2425 && shots == 720);
+    memcpy(r->magic, "AT-FFT02", 8);
+    r->peak_index[FFT_BINS-1] = 719;
+    return true;
+}
+#else
 static uint8_t output[12 + 2 * IQ_BLOCK_BYTES];
+#endif
 static uint8_t request[] = {0, 0, 1, 1, 6, 2,0,0,0,0,1, 2,0,0,0,0,2};
 static size_t consumed;
+static uint8_t batch[] = {0xe8,0,0,0,2, 0xe6,0,0,0,6, 0xe2,0,0,0,11};
+static bool batching;
 static int64_t esp_timer_get_time(void) { return polls * 100; }
 static void vTaskDelay(unsigned ticks) { assert(ticks == 1); }
 
 static size_t poe_wifi_report(unsigned ch, bool names, wifi_inventory_t inv, uint8_t *out, size_t cap) {
+    if (batching) {
+        assert(!poe_streaming && !inv.addresses && !inv.aps && !inv.clients);
+        assert((ch == 6 && names && inv.automatic) ||
+               (ch == 11 && !names && !inv.automatic));
+        out[0] = ch;
+        return 1;
+    }
     assert(request[0] && ch == 6 && names && !poe_streaming);
     assert(cap >= 2 && inv.automatic == (request[0] == 0xe6));
     if (inv.automatic) {
@@ -39,13 +59,19 @@ static bool poe_radio_start(uint32_t hz, unsigned rate) {
     return true;
 }
 static void poe_radio_stop(void) {
-    assert(poe_streaming && received == 12 + starts * IQ_BLOCK_BYTES);
+    assert(poe_streaming);
+    if (request[0] != 0xe7 || request[2] != 49) assert(received == 12 + starts * IQ_BLOCK_BYTES);
     stops++;
     poe_streaming = false;
 }
 static int control(void *data, size_t n) {
     static const uint8_t command[] = {2, 0, 1, 0xe8, 0x48}; // 125000
     assert(n && ++polls < 500);
+    if (batching) {
+        assert(consumed < sizeof(batch));
+        *(uint8_t *)data = batch[consumed++];
+        return 1;
+    }
     if (request[0]) {
         if (received == 12) {
             errno = EAGAIN;
@@ -84,6 +110,21 @@ static int transmit(const void *data, size_t n) {
 #define send(fd, data, n, flags) transmit(data, n)
 #include "transport.h"
 int main(void) {
+    batching = true;
+    serve_receiver(0);
+    assert(!starts && consumed == 15 && received == 26 && poe_wifi_reused == 1);
+    assert(output[12] == 6 && !memcmp(output + 13, "RTL0", 4) && output[25] == 11);
+    batch[4] = 14;
+    consumed = received = polls = writes = 0;
+    serve_receiver(0);
+    assert(!starts && received == 12 && consumed == 5);
+    batch[4] = 2;
+    batch[10] = 1;
+    consumed = received = polls = writes = 0;
+    serve_receiver(0);
+    assert(!starts && received == 13 && consumed == 15 && poe_wifi_reused == 1);
+    consumed = received = polls = writes = 0;
+    batching = false;
     wifi_counts_t named = {0};
     uint8_t b[74] = {0x80};
     b[10] = b[16] = 2;
@@ -190,6 +231,18 @@ int main(void) {
     memcpy(up+4, up+10, 6);
     count_wifi(&automatic, up, sizeof(up), 4);
     assert(!wifi_unicast(automatic.row[0].bssid));
+#ifdef AIRTRACE_WIDEBAND
+    memcpy(request, (uint8_t[]){0xe7,2,208,9,121}, 5);
+    serve_receiver(0);
+    assert(consumed == 5 && starts == 1 && stops == 1 && !poe_streaming && !poe_errors);
+    assert(received == sizeof(output) && !memcmp(output+12+IQ_BLOCK_BYTES, "AT-FFT02", 8));
+    assert(output[received-2] == 207 && output[received-1] == 2);
+    request[2] = 49;
+    consumed = starts = stops = received = polls = writes = 0;
+    serve_receiver(0);
+    assert(consumed == 5 && received <= 12 + IQ_BLOCK_BYTES && stops == 1);
+    return 0;
+#endif
     serve_receiver(0);
     assert(starts == 2 && stops == 2 && pause_requested && !poe_streaming);
     assert(poe_batches == 2 && !poe_errors);

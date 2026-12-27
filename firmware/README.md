@@ -60,6 +60,10 @@ Look for `sdr-poe` in DHCP leases or read the USB Serial/JTAG log. Reserve the a
 
 Connect one rtl_tcp client to TCP 1234. Start at 2412 MHz, 250000 complex samples/s and automatic gain. The minimal server implements frequency and sample-rate commands, unsigned 8-bit interleaved I/Q, and automatic gain. Frequency requests from 2204 to 2804 MHz are truncated to 1 kHz steps. Actual lock and sensitivity depend on the RF hardware. The other supported rates are 125000 and 62500. Unsupported commands leave settings unchanged.
 
+The [wideband FFT experiment](poe/fft-bench.md) adds an optional dual-core mode to the normal receiver protocol. The standard build leaves it disabled.
+
+Receivers with a `wifi_reused` status counter accept a five-byte prefix `0xe8 00 00 00 count` for 2–13 Wi-Fi requests on one TCP connection. Send a normal Wi-Fi command and any inventory for each channel. Read the complete response before sending the next command. Each response includes its own RTL0 greeting and counter report. Only the first response can have queued I/Q blocks. Inventory and counters reset between channels. The next command must arrive within 500 ms. The receiver closes after the final report or on an invalid command.
+
 ### Continuous capture
 
 The Ethernet receiver runs the bank switching and both FIR stages on core 1, which uses internal memory and polls the radio directly. Core 0 runs FreeRTOS, Ethernet, HTTP and the TCP sender with interrupts enabled. The filter history and decimation phase survive bank switches. Retuning or changing the rate intentionally restarts capture.

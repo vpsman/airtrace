@@ -41,7 +41,7 @@ For example, if a Zigbee sensor drops out every evening, select its channel and 
 
 ## Connect a receiver
 
-**Hardware status.** Two ESP32-S3 receivers installed this firmware over the air and passed the live radio checks. All three host tests and nine OTA client tests passed. Hardware rollback, power loss and RF performance remain unverified. See the [firmware guide](firmware/README.md) for build and test instructions.
+**Hardware status.** Two ESP32-S3 receivers installed this firmware over the air and passed the live radio checks. All four host tests and nine OTA client tests passed. Hardware rollback, power loss and RF performance remain unverified. See the [firmware guide](firmware/README.md) for build and test instructions.
 
 For a Waveshare **ESP32-S3-POE-ETH** with 16 MiB flash and 8 MiB octal PSRAM, follow the [receiver guide](firmware/README.md) to build the firmware, generate your own signing key, install over USB and test signed updates with rollback. Our Ethernet receiver is based on [ESP-SDR](https://github.com/ESPARGOS/esp-sdr). This project provides source and build instructions only. Each installation generates and keeps its own update key. Connect Ethernet, find `sdr-poe` in your DHCP leases and use its address on TCP port 1234. Keep the receiver and its HTTP management port on a trusted network.
 
@@ -66,7 +66,7 @@ description = "Living room" # optional dashboard label
 address = "192.0.2.10:1234"
 ```
 
-Each receiver runs independently. Start with the spectrum alone, then enable optional features in the [user guide](docs/guide.md). It covers [device matching](docs/guide.md#automatic-device-matching), [Wi-Fi activity](docs/guide.md#wi-fi-activity), [Home Assistant and MQTT](docs/guide.md#home-assistant-and-mqtt), backups and the HTTP API.
+Each receiver runs independently. Start with the spectrum alone, then enable optional features in the [user guide](docs/guide.md). It covers [balancing spectrum and packet scans](docs/guide.md#balance-spectrum-and-packet-scans), [device matching](docs/guide.md#automatic-device-matching), [Wi-Fi activity](docs/guide.md#wi-fi-activity), [Home Assistant and MQTT](docs/guide.md#home-assistant-and-mqtt), backups and the HTTP API.
 
 ## Install on Debian 13
 
@@ -77,7 +77,7 @@ sudo apt install build-essential dpkg-dev python3
 sudo apt install -t trixie-backports rustc cargo
 bash packaging/build.sh
 (cd dist && sha256sum -c SHA256SUMS)
-sudo apt install "./dist/airtrace_0.23.0_$(dpkg --print-architecture).deb"
+sudo apt install "./dist/airtrace_0.24.0_$(dpkg --print-architecture).deb"
 sudoedit /etc/airtrace/airtrace.toml
 sudo systemctl enable --now airtrace
 sudo systemctl restart airtrace
@@ -85,7 +85,7 @@ sudo systemctl restart airtrace
 
 The service runs as the `airtrace` user. Its default database is `/var/lib/airtrace/airtrace.sqlite3`. Check `systemctl status airtrace` and `journalctl -u airtrace` if a receiver stays offline. The Ethernet receiver accepts one client at a time.
 
-The installed documentation under `/usr/share/doc/airtrace/` includes the README, user guide and project licence. Links to the firmware, its Apache notice, example configuration, source directories and tests refer to the source tree. To follow them, open the README in the checkout or the extracted `dist/airtrace-0.23.0-source.tar.gz` archive.
+The installed documentation under `/usr/share/doc/airtrace/` includes the README, user guide and project licence. Links to the firmware, its Apache notice, example configuration, source directories and tests refer to the source tree. To follow them, open the README in the checkout or the extracted `dist/airtrace-0.24.0-source.tar.gz` archive.
 
 Removing or purging the Debian package leaves the database in place. When retiring a server, review the configured database path, SQLite side files and backups for saved device and network data.
 

@@ -1,7 +1,8 @@
-use crate::{now, Config, Frame, Signal, N};
+use crate::{now, Config, Frame, Receiver, Signal, N};
 use anyhow::{ensure, Result};
 use rustfft::{num_complex::Complex32 as C, FftPlanner};
 use std::{
+    collections::BTreeMap,
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
     time::Duration,
@@ -17,11 +18,35 @@ fn tune(stream: &mut impl Write, cmd: u8, n: u32) -> Result<()> {
 }
 
 const FFT: usize = 512;
-pub fn sweep(
-    addr: SocketAddr,
-    cfg: &Config,
-    progress: impl Fn(&[i8]),
-) -> Result<(Vec<i8>, Vec<crate::activity::Burst>)> {
+const HOPS: usize = N.div_ceil(4);
+
+#[derive(Default)]
+pub struct Round {
+    pub phase: bool,
+    pub wifi: bool,
+}
+
+// The last round always follows publication of the completed sweep. Share
+// a single reconnect when both listeners are due at the same hop.
+pub fn breaks(r: &Receiver, cfg: &Config, hops: usize) -> BTreeMap<usize, Round> {
+    let mut plan = BTreeMap::<usize, Round>::new();
+    if r.whole_sweeps {
+        return plan;
+    }
+    if let Some(phase) = &cfg.talkers {
+        for n in 1..phase.rounds {
+            plan.entry(n * hops / phase.rounds).or_default().phase = true;
+        }
+    }
+    if let Some(wifi) = cfg.wifi.as_ref().filter(|w| w.enabled(r)) {
+        for n in 1..wifi.rounds {
+            plan.entry(n * hops / wifi.rounds).or_default().wifi = true;
+        }
+    }
+    plan
+}
+
+fn spectrum_stream(addr: SocketAddr) -> Result<TcpStream> {
     let timeout = Duration::from_secs(3);
     let mut s = TcpStream::connect_timeout(&addr, timeout)?;
     s.set_read_timeout(Some(timeout))?;
@@ -31,6 +56,17 @@ pub fn sweep(
     s.read_exact(&mut hdr)?;
     ensure!(hdr.starts_with(b"RTL0"), "Expected an rtl_tcp RTL0 header");
     tune(&mut s, 2, 250000)?;
+    Ok(s)
+}
+
+pub fn sweep(
+    r: &Receiver,
+    cfg: &Config,
+    progress: impl Fn(&[i8]),
+    listen: impl Fn(&Round),
+) -> Result<(Vec<i8>, Vec<crate::activity::Burst>)> {
+    let plan = breaks(r, cfg, HOPS);
+    let mut s = spectrum_stream(r.address)?;
     let fft = FftPlanner::new().plan_fft_forward(FFT);
     let mut bursts = Vec::new();
     let mut bins = Vec::with_capacity(N + 2);
@@ -40,7 +76,7 @@ pub fn sweep(
     let mut discard = vec![0; cfg.settle_ms * 500];
     let mut data = vec![0; (cfg.dwell_ms * 250).div_ceil(FFT) * 2 * FFT];
     let mut samples = [C::default(); FFT];
-    for i in 0..N.div_ceil(4) {
+    for i in 0..HOPS {
         tune(&mut s, 1, 2_400_100_000 + i as u32 * 200000)?;
         // No tune acknowledgement in rtl_tcp. Drain old samples and PLL settling.
         s.read_exact(&mut discard)?;
@@ -71,8 +107,16 @@ pub fn sweep(
             let p = sum[k] * 102.4 / (count[k] as f64 * 0.375 * (FFT * FFT) as f64);
             bins.push((10. * p.log10()).round().clamp(-110., 0.) as i8);
         }
-        if i % 2 == 0 || bins.len() >= N {
+        let round = plan.get(&(i + 1));
+        if i % 2 == 0 || bins.len() >= N || round.is_some() {
             progress(&bins[..bins.len().min(N)]);
+        }
+        if let Some(round) = round {
+            // The firmware accepts one client. Resume on a fresh stream
+            // with the usual retune and settling discard at the next hop.
+            drop(s);
+            listen(round);
+            s = spectrum_stream(r.address)?;
         }
     }
     bins.truncate(N);
@@ -89,6 +133,7 @@ pub fn analyse(bins: Vec<i8>, elapsed: u64, busy_db: i8) -> Signal {
     let busy = (100 * bins.iter().filter(|&&x| x >= floor + busy_db).count() / N) as u8;
     Signal {
         bursts: None,
+        wideband: None,
         bins,
         elapsed,
         floor,
@@ -211,6 +256,35 @@ pub fn demo_time() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_rounds_respect_enabled_modes() {
+        let mut cfg = crate::example();
+        cfg.talkers = Some(toml::from_str("channels = [15, 25]").unwrap());
+        cfg.wifi = Some(toml::from_str("channels = [1, 6]").unwrap());
+        cfg.validate().unwrap();
+        assert!(breaks(&cfg.receiver[0], &cfg, HOPS).is_empty());
+
+        cfg.talkers.as_mut().unwrap().rounds = 2;
+        cfg.wifi.as_mut().unwrap().rounds = 4;
+        cfg.validate().unwrap();
+        for r in &cfg.receiver {
+            let plan = breaks(r, &cfg, HOPS);
+            assert_eq!(plan.keys().copied().collect::<Vec<_>>(), [104, 209, 313]);
+            assert!(plan.values().all(|round| round.wifi));
+            assert!(!plan[&104].phase && plan[&209].phase && !plan[&313].phase);
+        }
+        cfg.wifi.as_mut().unwrap().receivers = vec!["Receiver A".into()];
+        let other = breaks(&cfg.receiver[1], &cfg, HOPS);
+        assert_eq!(other.len(), 1);
+        assert!(other[&209].phase && !other[&209].wifi);
+        cfg.talkers = None;
+        assert!(breaks(&cfg.receiver[1], &cfg, HOPS).is_empty());
+        assert_eq!(breaks(&cfg.receiver[0], &cfg, HOPS).len(), 3);
+
+        cfg.wifi.as_mut().unwrap().rounds = 5;
+        assert!(cfg.validate().is_err());
+    }
+
     #[test]
     fn wire_format() {
         let mut b = vec![];

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "poe.h"
+#ifdef AIRTRACE_WIDEBAND
+#include "wideband.h"
+#endif
 #include <errno.h>
 #include <string.h>
 #include "driver/gpio.h"
@@ -19,7 +22,7 @@ static const char *TAG = "sdr-poe";
 static SemaphoreHandle_t poe_radio_lock;
 static atomic_bool pause_requested;
 
-atomic_uint poe_batches, poe_errors;
+atomic_uint poe_batches, poe_errors, poe_wifi_reused;
 
 static void got_ip(void *arg, esp_event_base_t event, int32_t id, void *data) {
     ip_event_got_ip_t *ip = data;
@@ -73,16 +76,48 @@ void poe_resume(void) {
 
 typedef struct {
     uint32_t hz, rate, wifi;
+#ifdef AIRTRACE_WIDEBAND
+    uint32_t spectrum, shots;
+#endif
+    unsigned wifi_count;
     bool names;
     wifi_inventory_t inv;
     uint8_t cmd[5];
     size_t have;
 } receiver_t;
 
+static bool wifi_command(receiver_t *rx, uint32_t value) {
+    if ((rx->cmd[0] == 0xe2 || rx->cmd[0] == 0xe3) && value >= 1 && value <= 13) {
+        rx->names = rx->cmd[0] == 0xe3;
+        rx->wifi = value;
+        return true;
+    }
+    if (rx->cmd[0] == 0xe6) {
+        rx->inv.automatic = true;
+        rx->names = true;
+        rx->wifi = value;
+        return value >= 1 && value <= 13;
+    }
+    if (rx->cmd[0] == 0xe4 || rx->cmd[0] == 0xe5) {
+        rx->inv.discover = rx->cmd[0] == 0xe5;
+        rx->wifi = value & 255;
+        rx->inv.clients = value >> 16;
+        rx->inv.aps = (value >> 8) & 255;
+        rx->names = true;
+        return rx->wifi >= 1 && rx->wifi <= 13 &&
+               rx->inv.clients && rx->inv.clients <= WIFI_MANAGED_CLIENTS &&
+               rx->inv.aps && rx->inv.aps <= WIFI_MANAGED_APS;
+    }
+    return false;
+}
+
 static bool commands(int fd, receiver_t *rx) {
     // A Wi-Fi header ends the command stream. While a partial I/Q write
-    // drains, leave the following bytes for read_inventory().
+    // drains, leave the following bytes for read_bounded().
     if (rx->wifi) return true;
+#ifdef AIRTRACE_WIDEBAND
+    if (rx->spectrum) return true;
+#endif
     for (unsigned i = 0; i < 32; i++) {
         int n = recv(fd, rx->cmd + rx->have, sizeof(rx->cmd) - rx->have, MSG_DONTWAIT);
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
@@ -95,27 +130,22 @@ static bool commands(int fd, receiver_t *rx) {
         value = ntohl(value);
         // Airtrace extension. An ordinary rtl_tcp sample-rate request
         // must never switch to a different wire format.
-        if ((rx->cmd[0] == 0xe2 || rx->cmd[0] == 0xe3) && value >= 1 && value <= 13) {
-            rx->names = rx->cmd[0] == 0xe3;
-            rx->wifi = value;
-            return true;
+#ifdef AIRTRACE_WIDEBAND
+        if (!rx->wifi_count && rx->cmd[0] == 0xe7) {
+            rx->spectrum = value & 0xffff;
+            rx->shots = value >> 16;
+            return (rx->shots == 240 || rx->shots == FFT_SHOTS) &&
+                   rx->spectrum >= 2400 && rx->spectrum <= 2483;
         }
-        if (rx->cmd[0] == 0xe6) {
-            rx->inv.automatic = true;
-            rx->names = true;
-            rx->wifi = value;
-            return value >= 1 && value <= 13;
+#endif
+        // Prefix a bounded sequence of otherwise ordinary Wi-Fi commands.
+        if (rx->cmd[0] == 0xe8) {
+            if (rx->wifi_count || value < 2 || value > 13) return false;
+            rx->wifi_count = value;
+            continue;
         }
-        if (rx->cmd[0] == 0xe4 || rx->cmd[0] == 0xe5) {
-            rx->inv.discover = rx->cmd[0] == 0xe5;
-            rx->wifi = value & 255;
-            rx->inv.clients = value >> 16;
-            rx->inv.aps = (value >> 8) & 255;
-            rx->names = true;
-            return rx->wifi >= 1 && rx->wifi <= 13 &&
-                   rx->inv.clients && rx->inv.clients <= WIFI_MANAGED_CLIENTS &&
-                   rx->inv.aps && rx->inv.aps <= WIFI_MANAGED_APS;
-        }
+        if (rx->wifi_count || (rx->cmd[0] >= 0xe2 && rx->cmd[0] <= 0xe6))
+            return wifi_command(rx, value);
         if (rx->cmd[0] == 0xe1 && value >= 2402 && value <= 2480) {
             rx->hz = value * 1000000u;
             rx->rate = 4000000;
@@ -128,7 +158,7 @@ static bool commands(int fd, receiver_t *rx) {
     return true;
 }
 
-static bool read_inventory(int fd, uint8_t *dst, size_t bytes) {
+static bool read_bounded(int fd, uint8_t *dst, size_t bytes) {
     int64_t deadline = esp_timer_get_time() + 500000;
     while (bytes) {
         if (atomic_load(&pause_requested) || esp_timer_get_time() > deadline) return false;
@@ -188,18 +218,42 @@ static void serve_receiver(int fd) {
             poe_errors++;
             break;
         }
+#ifdef AIRTRACE_WIDEBAND
+        if (!offset && rx.spectrum) {
+            if (active) poe_radio_stop();
+            fft_report_t *report = calloc(1, sizeof(*report));
+            if (!report || !poe_fft_report(rx.spectrum, rx.shots, report, &pause_requested) ||
+                !send_bytes_bounded(fd, (const uint8_t *)report, sizeof(*report))) {
+                poe_errors++;
+            }
+            free(report);
+            return;
+        }
+#endif
         if (!offset && rx.wifi) {
             if (active) poe_radio_stop();
-            // The producer is stopped. The v2 report can span several idle slots.
-            uint8_t *out = (uint8_t *)&poe_iq.block;
-            size_t bytes = 6 * (rx.inv.clients + rx.inv.aps);
-            size_t cap = sizeof(poe_iq.block) - bytes;
-            uint8_t *ids = out + cap;
-            if (bytes) rx.inv.addresses = ids;
-            bool ready = read_inventory(fd, ids, bytes);
-            size_t n = ready ? poe_wifi_report(rx.wifi, rx.names, rx.inv, out, cap) : 0;
-            if (bytes) memset(ids, 0, bytes);
-            if (n) send_bytes_bounded(fd, out, n);
+            unsigned count = rx.wifi_count ? rx.wifi_count : 1;
+            for (unsigned i = 0; i < count; i++) {
+                if (i) {
+                    // No I/Q or stale inventory between consecutive reports.
+                    rx = (receiver_t){0};
+                    if (!read_bounded(fd, rx.cmd, sizeof(rx.cmd))) return;
+                    uint32_t value;
+                    memcpy(&value, rx.cmd + 1, sizeof(value));
+                    if (!wifi_command(&rx, ntohl(value)) || !send_header(fd, 0)) return;
+                }
+                // The producer is stopped. The v2 report can span several idle slots.
+                uint8_t *out = (uint8_t *)&poe_iq.block;
+                size_t bytes = 6 * (rx.inv.clients + rx.inv.aps);
+                size_t cap = sizeof(poe_iq.block) - bytes;
+                uint8_t *ids = out + cap;
+                if (bytes) rx.inv.addresses = ids;
+                bool ready = read_bounded(fd, ids, bytes);
+                size_t n = ready ? poe_wifi_report(rx.wifi, rx.names, rx.inv, out, cap) : 0;
+                if (bytes) memset(ids, 0, bytes);
+                if (!n || !send_bytes_bounded(fd, out, n)) return;
+                if (i) poe_wifi_reused++;
+            }
             return;
         }
         if (!offset && (rx.hz != hz || rx.rate != rate)) {

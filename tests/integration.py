@@ -104,6 +104,210 @@ def radio(server, index, plans):
                     pass
 
 
+def interleaved_sweep(all_channels):
+    with tempfile.TemporaryDirectory() as directory, listen() as a, listen() as b:
+        with listen() as sock:
+            port = sock.getsockname()[1]
+        url = f'http://127.0.0.1:{port}/api/'
+        config = Path(directory) / 'test.toml'
+        txt = (ROOT / "airtrace.example.toml").read_text().replace('8787', str(port))
+        for i, server in enumerate((a, b)):
+            server.settimeout(5)
+            txt = txt.replace(f'127.0.0.1:{1234+i}', f'127.0.0.1:{server.getsockname()[1]}')
+        for field in ("[talkers]", "[wifi]", "channels =", "rounds =", "zigbee_dwell_ms =", "networks ="):
+            txt = txt.replace("# " + field, field)
+        if all_channels:
+            txt = txt.replace("channels = [15, 25]", "").replace("zigbee_dwell_ms = 500", "")
+        channels = list(range(11, 27)) if all_channels else [15, 25]
+        frequencies = {2402, 2426, 2480} | {2405 + 5 * (ch - 11) for ch in channels}
+        config.write_text(txt)
+
+        def connect(server):
+            s, _ = server.accept()
+            s.settimeout(3)
+            s.sendall(b'RTL0' + bytes(8))
+            return s
+
+        def spectrum(server, start, end):
+            with connect(server) as s:
+                assert exact(s, 5) == struct.pack('>BI', 2, 250000)
+                for step in range(start, end):
+                    assert exact(s, 5) == struct.pack('>BI', 1, 2400100000 + step * 200000)
+                    s.sendall(bytes([128]) * (10000 + 8192))
+                assert not s.recv(1)
+
+        def fetch(endpoint):
+            with urlopen(url + endpoint, timeout=2) as response:
+                return json.load(response)
+
+        p = subprocess.Popen([APP, config], cwd=directory)
+        try:
+            for server in (a, b):
+                spectrum(server, 0, 209)
+            # Both locations visit the same frequencies, including BLE 39
+            # exactly once whether or not Zigbee 26 is enabled.
+            assert fetch('status')['zigbee_channels'] == channels
+            for mhz in sorted(frequencies):
+                for server in (a, b):
+                    with connect(server) as s:
+                        assert exact(s, 5) == struct.pack('>BI', 0xe1, mhz)
+                        s.sendall(b'AT-PHS4!' + struct.pack('>I', mhz) + bytes(10000 + 250000))
+            for ch in range(1, 14):
+                for server in (a, b):
+                    with connect(server) as s:
+                        assert exact(s, 5) == struct.pack('>BI', 0xe2, ch)
+                        if ch == 1 and server is a:
+                            with urlopen(url + 'live', timeout=2) as stream:
+                                live = next(json.loads(line[5:]) for line in stream if line.startswith(b'data:'))
+                            assert all(not r['scanning'] for r in live['radios'])
+                            assert live['radios'][0]['tuning'] == 2412
+                            assert [len(row) for row in live['bins']] == [836, 836]
+                            assert fetch('frames') == []
+                        s.sendall(b'AT-WIFI1' + struct.pack('>HHHH', ch, 400, 0, 0))
+            for server in (a, b):
+                spectrum(server, 209, 418)
+            # A failed phase round must still allow the Wi-Fi listener to run.
+            with connect(a) as s:
+                assert exact(s, 5) == struct.pack('>BI', 0xe1, 2402)
+            with connect(a) as s:
+                assert exact(s, 5) == struct.pack('>BI', 0xe2, 1)
+                for _ in range(50):
+                    frames = fetch('frames')
+                    if len(frames) == 2:
+                        break
+                    time.sleep(.01)
+                assert len(frames) == 2
+                for i in (0, 1):
+                    assert [len(f['rows'][i]['bins']) for f in frames if f['rows'][i]] == [1670]
+                report = fetch('talkers?minutes=5')
+                assert report['sampled'] == {rx: 500 * len(frequencies) for rx in ('0', '1')}
+                assert report['channels'] == channels
+                assert report['coverage']['2480'] == 1000
+                assert report['channel26_ms'] == (1000 if all_channels else 0)
+                assert report['wifi']['coverage'] == {str(ch): 800 for ch in range(1, 14)}
+                assert report['radios'][0]['error'] and not report['radios'][1]['error']
+            print(f"PASS: {len(channels)} Zigbee channels at both locations, partial progress and listener fault")
+        finally:
+            p.terminate()
+            p.wait(5)
+
+
+def hybrid_sweeps(whole=False, survey=False):
+    with tempfile.TemporaryDirectory() as directory, listen() as server:
+        with listen() as sock:
+            port = sock.getsockname()[1]
+        server.settimeout(5)
+        config = Path(directory) / 'test.toml'
+        txt = (ROOT / 'airtrace.example.toml').read_text().split('[[receiver]]')[0]
+        options = """
+whole_sweeps = true
+wifi_batch = true
+[talkers]
+channels = [15, 25, 26]
+zigbee_dwell_ms = 500
+rounds = 2
+""" if whole else ""
+        if survey:
+            options += 'survey_receivers = ["B"]\n'
+        config.write_text(txt.replace('8787', str(port)) + f"""
+[[receiver]]
+name = "B"
+address = "127.0.0.1:{server.getsockname()[1]}"
+wideband_sweeps = 1
+{options}
+[wifi]
+rounds = 2
+channels = {list(range(1,14)) if whole else [1]}
+""")
+
+        def connect(expected):
+            s, _ = server.accept()
+            s.settimeout(3)
+            s.sendall(b'RTL0' + bytes(8))
+            assert exact(s, 5) == expected
+            return s
+
+        def wifi():
+            with connect(struct.pack('>BI', 0xe2, 1)) as s:
+                s.sendall(b'AT-WIFI1' + struct.pack('>HHHH', 1, 400, 0, 0))
+
+        extra = iter([2405, 2410, 2415, 2420, 2430, 2435, 2440, 2445])
+
+        def packets(disconnect=None):
+            for _ in range(2):
+                last_group = (2480, next(extra)) if survey else (2480,)
+                for freqs, channels in [((2402, 2425), range(1, 5)), ((2426, 2475), range(5, 9)),
+                                        (last_group, range(9, 14))]:
+                    for mhz in freqs:
+                        with connect(struct.pack('>BI', 0xe1, mhz)) as s:
+                            s.sendall(b'AT-PHS4!' + struct.pack('>I', mhz) + bytes(260000))
+                    with connect(struct.pack('>BI', 0xe8, len(channels))) as s:
+                        for j, ch in enumerate(channels):
+                            if j == disconnect:
+                                break
+                            if j:
+                                s.sendall(b'RTL0' + bytes(8))
+                            assert exact(s, 5) == struct.pack('>BI', 0xe2, ch)
+                            s.sendall(b'AT-WIFI1' + struct.pack('>HHHH', ch, 400, 0, 0))
+                    if disconnect is not None:
+                        for ch in channels[disconnect:]:
+                            with connect(struct.pack('>BI', 0xe2, ch)) as s:
+                                s.sendall(b'AT-WIFI1' + struct.pack('>HHHH', ch, 400, 0, 0))
+                        disconnect = None
+
+        def iq(fail=False):
+            for start in ([0] if whole else [0, 209]):
+                with connect(struct.pack('>BI', 2, 250000)) as s:
+                    for i in range(start, 418 if whole else start+209):
+                        assert exact(s, 5) == struct.pack('>BI', 1, 2400100000 + i*200000)
+                        if fail and i == 27:
+                            break
+                        s.sendall(bytes([128]) * 18192)
+                if whole:
+                    packets()
+                else:
+                    wifi()
+
+        p = subprocess.Popen([APP, config], cwd=directory)
+        try:
+            for i, centre in enumerate(range(2406, 2479, 9)):
+                with connect(struct.pack('>BHH', 0xe7, 720, centre)) as s:
+                    header = struct.pack('<8sIII720I', b'AT-FFT02', centre, 100000, 720,
+                                         *(x*24000 for x in range(720)))
+                    s.sendall(bytes(1440) + header + bytes(720) +
+                              struct.pack('<1024f1024I', *([1000.0]*1024), *([2000]*1024)) + bytes(2048))
+                if not whole and i in (3, 8):
+                    wifi()
+            if whole:
+                packets(disconnect=1)
+            iq()
+            # A short report must not be saved. The next connection starts I/Q.
+            with connect(struct.pack('>BHH', 0xe7, 720, 2406)) as s:
+                s.sendall(b'AT-FFT02' + bytes(10))
+            if whole:
+                packets(disconnect=0)
+            iq(fail=whole)
+            with connect(struct.pack('>BHH', 0xe7, 720, 2406)):
+                with urlopen(f'http://127.0.0.1:{port}/api/frames', timeout=2) as reply:
+                    rows = [f['rows'][0] for f in json.load(reply)]
+                assert len(rows) == (2 if whole else 3) and rows[0]['bins'] == [-55]*1670
+                assert rows[0]['wideband']['median_gap_us'] == 74.4
+                assert 'bursts' not in rows[0]
+                assert all('wideband' not in r and r['bursts'] == [] for r in rows[1:])
+                if survey:
+                    with urlopen(f'http://127.0.0.1:{port}/api/talkers?minutes=5', timeout=2) as reply:
+                        report = json.load(reply)
+                    assert report['channels'] == list(range(11, 27))
+                    assert report['coverage']['2405'] == report['coverage']['2445'] == 500
+                    assert report['coverage']['2425'] == report['channel26_ms'] == 4000
+                    print('PASS: rotating Zigbee survey across whole sweeps and failures')
+            print('PASS: whole sweeps, shared BLE/Zigbee, Wi-Fi batching, fallback and I/Q fault'
+                  if whole else 'PASS: wideband, scheduled I/Q, invalid report fallback and recovery')
+        finally:
+            p.terminate()
+            p.wait(5)
+
+
 def run():
     with tempfile.TemporaryDirectory() as directory:
         with listen() as sock:
@@ -366,4 +570,9 @@ def run():
 
 
 if __name__ == '__main__':
+    hybrid_sweeps()
+    hybrid_sweeps(True)
+    hybrid_sweeps(True, survey=True)
+    interleaved_sweep(all_channels=False)
+    interleaved_sweep(all_channels=True)
     run()

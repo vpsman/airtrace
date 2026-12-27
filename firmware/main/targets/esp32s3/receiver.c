@@ -561,6 +561,27 @@ bool poe_radio_init(void) {
     return poe_worker_init();
 }
 
+#ifdef AIRTRACE_WIDEBAND
+#include "wideband.h"
+bool poe_fft_report(unsigned mhz, unsigned count, fft_report_t *r, const atomic_bool *pause) {
+    int64_t start = esp_timer_get_time();
+    frequency_mhz = mhz;
+    s3_fofs = 0;
+    rx_ready = false;
+    prepare_rx();
+    if (!gain_applied) return false;
+    rx_filter_apply();
+    vTaskDelay(pdMS_TO_TICKS(20));
+    bool ok = poe_fft_collect(count, r, pause);
+    rx_filter_restore();
+    if (!ok) return false;
+    r->mhz = mhz;
+    r->elapsed_us = esp_timer_get_time() - start;
+    memcpy(r->magic, "AT-FFT02", 8);
+    return true;
+}
+#endif
+
 bool poe_wifi_tune(unsigned ch) {
     rx_ready = false; // The next SDR request must restore its own tuning.
     s3_fofs = 0;

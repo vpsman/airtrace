@@ -62,13 +62,23 @@ class PoeCapture(unittest.TestCase):
                             ROOT / 'tests/poe_rotation.c', '-o', binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
 
+    def test_fft_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / 'fft'
+            subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Werror', '-pthread',
+                            '-fsanitize=undefined', '-fno-sanitize-recover=all',
+                            '-I', ROOT / 'main/poe', ROOT / 'tests/fft_worker.c',
+                            '-o', binary], check=True)
+            subprocess.run([binary], check=True, timeout=10)
+
     def test_transport(self):
         src = (ROOT / 'main/poe/network.c').read_text()
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             (tmp / 'transport.h').write_text(src[src.index('typedef struct {'):src.index('void poe_main')])
             binary = tmp / 'transport'
-            subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Werror', '-fsanitize=undefined',
-                            '-fno-sanitize-recover=all', '-I', tmp, '-I', ROOT / 'main/poe',
-                            ROOT / 'tests/poe_transport.c', '-o', binary], check=True)
-            subprocess.run([binary], check=True, timeout=10)
+            for flags in ([], ['-DAIRTRACE_WIDEBAND']):
+                subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Werror', '-fsanitize=undefined',
+                                '-fno-sanitize-recover=all', *flags, '-I', tmp, '-I', ROOT / 'main/poe',
+                                ROOT / 'tests/poe_transport.c', '-o', binary], check=True)
+                subprocess.run([binary], check=True, timeout=10)

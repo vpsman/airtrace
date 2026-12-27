@@ -20,6 +20,61 @@ The boards have automatic gain and independent clocks. Power is approximate dBFS
 
 The collector requests 250 kS/s complex unsigned I/Q. It tunes 418 times from 2400.1 to 2483.5 MHz, spacing centres 200 kHz apart. Each step discards 20 ms of samples, then averages 512-point Hann FFTs over at least 16 ms and retains four central 50 kHz bins. It excludes DC and trims the final two out-of-band bins. Each sweep therefore takes at least 15 seconds plus retune and network overhead. Receivers run independently. Each sweep is timestamped on completion by the host. Short or hopping transmissions can be missed. The receiver does not acknowledge retune boundaries. Validate frequency alignment with a known signal and increase settle_ms if prior-frequency energy bleeds across hops.
 
+### Balance spectrum and packet scans
+
+For comparable measurements, give every location the same channel list and timing. This example focuses packet decoding on two Zigbee networks while still measuring energy across the entire band. On receivers with [phase firmware](#most-active-senders) and [Wi-Fi counters](#wi-fi-activity), merge these settings into the collector configuration and restart it. Keep your existing network labels and Wi-Fi options. Omit the Wi-Fi `receivers` list to include every receiver.
+
+```toml
+[talkers]
+rounds = 2
+zigbee_dwell_ms = 500
+channels = [15, 25]
+
+[wifi]
+rounds = 2
+channels = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+```
+
+Each receiver sweeps half the band, listens on Zigbee channels 15 and 25 and the three BLE advertising channels, then visits all 13 Wi-Fi channels. It repeats this sequence for the other half. Monitor holds the partial sweep while listening. Only complete sweeps enter history.
+
+**To survey all Zigbee channels**, remove only the `channels` line under `[talkers]` and restart the collector. It will listen on channels 11–26. The `networks` labels do not limit scanning. A channel list selects frequencies, so other networks on the same channels can still appear.
+
+### Rotating Zigbee survey
+
+To keep listening to the main networks every round while checking the rest of the band, add `survey_receivers` under `[talkers]`. Keep the existing network labels and Wi-Fi settings.
+
+```toml
+[talkers]
+rounds = 2
+zigbee_dwell_ms = 500
+channels = [15, 25, 26]
+survey_receivers = ["Receiver A", "Receiver B"]
+```
+
+Each named receiver independently visits one extra channel for 500 ms per listening round. The example cycles through 11–14 and 16–24, then repeats. With two rounds per sweep, the survey advances twice per sweep. The 13 extra channels take about 3–4 minutes when alternating whole wideband and conventional sweeps with all 13 Wi-Fi channels enabled. Actual timing depends on the receivers and network.
+
+The rotation starts at the lowest eligible channel on collector restart. A failed attempt advances the rotation so one bad frequency cannot block the others. Survey receivers always decode channel 26 during BLE 39, even if 26 is omitted from the fixed list. If all channels are already covered, there is no extra dwell. Remove `survey_receivers` to return to the fixed list alone.
+
+The Talkers view uses measured listening time for each channel, including quiet visits. The status API lists the full monitored band in `zigbee_channels`, the every-round list in `zigbee_fixed_channels` and the selected receivers in `zigbee_survey_receivers`.
+
+### Round timing
+
+For the first example with two fixed Zigbee channels, conventional I/Q and no rotation, expect about 16 seconds between packet visits and 31 seconds between completed sweeps. Scanning all 16 Zigbee channels gives about 22 and 45 seconds respectively. These estimates exclude switching, processing and network overhead. Compare **Channels** and **Location** over several sweeps and check timestamps because the receivers can drift. Energy on an unselected channel still appears in spectrum measurements, but you won't get decoded senders there.
+
+Each section accepts `rounds` from 1 to 4, shared across participating receivers. The default of 1 listens only after a complete sweep. Extra rounds are spaced evenly by spectrum hop count. If both are due together, phase runs first. Extra rounds delay completed sweeps, and the displayed sweep duration includes pauses before the last hop. Large dwell times and high round counts can push sweeps beyond the three-minute MQTT availability timeout.
+
+For a receiver running the [experimental wideband firmware](../firmware/poe/fft-bench.md), set `wideband_sweeps = 3` inside its `[[receiver]]` block. Values 1–4 select how many wideband sweeps run before one conventional I/Q sweep. Omit the setting or set it to zero for I/Q only. Both modes use the same listening channels, rounds and dwell times. The wideband path uses nine tunings with a fixed 20 ms settling delay and 720 individual 25.6 µs captures per tuning. The top-level spectrum timing settings apply to I/Q.
+
+Wideband rows in `/api/frames` include `wideband` timing statistics. Only contiguous I/Q sweeps supply the burst durations used for protocol candidates, so these candidates may be less frequent with wideband enabled. If a report is missing or invalid, Airtrace discards the partial sweep and attempts a full I/Q sweep. A successful I/Q sweep enables another wideband attempt. Disable the setting if the receiver is downgraded.
+
+### Alternating complete sweeps
+
+Set `wideband_sweeps = 1` and `whole_sweeps = true` in a receiver block to run a full wideband scan, the configured packet rounds, a full I/Q scan and the packet rounds again. Packet listening replaces the usual 250 ms pause. A failed scan discards its partial data, runs packet rounds and moves on to the other scan type. Keep this option off for older firmware or if shorter maximum packet gaps matter more than finishing each spectrum in one pass.
+
+With `channels = [15, 25, 26]` under `[talkers]` and all 13 Wi-Fi channels, one packet round visits BLE 37 and Zigbee 15, Wi-Fi 1–4, BLE 38 and Zigbee 25, Wi-Fi 5–8, then BLE 39 together with Zigbee 26 and Wi-Fi 9–13. Channel 26 uses the existing 2480 MHz window. Explicitly set `zigbee_dwell_ms = 500` for the same duration as BLE.
+
+For firmware reporting `wifi_reused` in `/status`, set `wifi_batch = true` in that receiver block to share a connection within each Wi-Fi group. Each channel retains its own 400 ms report. A broken shared connection makes the collector retry the unfinished channel separately. The counter advances for every additional successful report on a connection.
+
 ## Devices and signals
 
 Open [Devices](http://127.0.0.1:8787/#devices) or try the [simulated examples](http://127.0.0.1:8787/?demo#devices). Signal candidates come from the ESP32s. The known-device list and audio link come from independent sources. The narrowband sweep cannot identify the sender of an individual burst. The independent frame counter below uses a different radio mode. Selecting a candidate opens its strongest recorded spectrum peak. Open Location to compare the receivers on that sweep.
@@ -106,11 +161,17 @@ Enable the following section for receive-only frame counting on **all** configur
 
 ```toml
 [talkers]
+rounds = 2
+zigbee_dwell_ms = 500
 channels = [15, 25]
-networks = { ZHA = 15, Zigbee2MQTT = 25 }
+networks = { ZHA = 15, Zigbee2MQTT = 25 } # optional labels for known networks
 ```
 
-Each receiver must advertise `phase_msps` of 4 at `/status`. Omit the section to disable frame counting. The configuration determines tuning. Browser channel choices only adjust labels. Every receiver has its own worker, retry timer, progress and channel plan. Odd-indexed receivers begin by listening while even-indexed receivers begin by sweeping. They can drift and overlap. A failed listener reports an error and returns to sweeping. A failed sweep retries locally after six seconds. Each successful sweep is followed by three seconds per configured 802.15.4 channel and half a second on each of the three BLE primary advertising channels. If channel 26 is selected its dwell also serves BLE channel 39. With the settings above, expect about eight additional seconds between full sweeps.
+Each receiver must advertise `phase_msps` of 4 at `/status`. Omit the section to disable frame counting. The configuration determines tuning. Browser channel choices only adjust labels. All receivers start by sweeping. Each has its own worker, retry timer and progress. A failed listener reports an error and skips the rest of that mode’s round. A failed sweep retries locally after six seconds.
+
+Omit `channels` under `[talkers]` for all 16 Zigbee/Thread channels at 500 ms each. An explicit list keeps the original 3000 ms per channel unless you set `zigbee_dwell_ms` (500–3000 ms). Use `channels = []` without network assignments for BLE only. The top-level `dwell_ms` controls spectrum sampling separately.
+
+Each [phase round](#balance-spectrum-and-packet-scans) includes 500 ms on each BLE advertising channel. BLE 39 shares the full Zigbee 26 dwell at 2480 MHz when that channel is enabled. The two-channel example takes 2.5 seconds of listening per round, including BLE. All 16 channels at 500 ms take nine seconds including BLE.
 
 Under Devices, select a channel card or filter by radio type. Compare senders on the same channel. Each reception counts once per receiver, so the same transmission can be counted more than once. The dashboard divides checksum-valid frame counts by the sum of receiver listening times on that channel, including quiet windows. BLE uses total time across the three primary channels. Each row shows how many separate listening windows contained the sender. The 5-minute, 1-hour and 24-hour views follow wall time independently of spectrum playback. Sampling can miss entire transmissions. A high frame rate alone does not establish interference, duty cycle, airtime or battery drain.
 
@@ -192,13 +253,14 @@ Enable counters only on receivers reporting `wifi_counts` version 1–5 at `/sta
 
 ```toml
 [wifi]
+rounds = 2
 broadcast_names = true
 roaming = true
 # discover_receivers = ["Receiver A"]  # v5, for automatic links
 channels = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
 ```
 
-Each enabled receiver spends 400 ms per configured channel after its own sweep and any phase listening. Select distinct channels 1–13 where supported. With all 13 channels, this adds 5.2 seconds plus switching time per cycle. 5/6 GHz are outside these radios' range.
+Each enabled receiver spends 400 ms per configured channel in each [Wi-Fi round](#balance-spectrum-and-packet-scans). Select distinct channels 1–13 where supported. With all 13 channels, this adds 5.2 seconds plus switching time per round. 5/6 GHz are outside these radios' range.
 
 - Counts include AP beacons and infrastructure data frames (including null data). AP means a transmitting AP address, so a physical AP may appear several times. Clients may change MACs. Retries are a subset of total frames. Probe requests, control frames, mesh/WDS frames and management traffic other than beacons are excluded.
 - Rankings combine observations per role and MAC. The channel shown has the most observations. The rate uses the sum of completed listening time on the channels where that sender was heard, including quiet windows. Overlapping channels and receivers can observe the same transmission. A sample is limited to 80 sender entries. Omitted observations are flagged in the Wi-Fi filter.
