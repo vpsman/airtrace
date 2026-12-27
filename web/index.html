@@ -625,6 +625,7 @@
             <div class="cap">
               <h2>Receivers</h2>
               <span id="count" class="tag"></span>
+              <button class="link" id="editReceivers" aria-label="Edit receiver descriptions" hidden>Edit</button>
             </div>
             <div id="tuneNow" class="row" hidden></div>
             <div id="radios"></div>
@@ -729,6 +730,15 @@
           plan stay hidden. Applies to this browser and reloads the dashboard.
           Share just the tab to keep the address bar private.
         </p>
+        <form id="receiverForm" hidden>
+          <strong>Receiver descriptions</strong>
+          <p id="receiverHelp">Set a location or short description for this browser. Clear a field to use the server default.</p>
+          <div id="receiverFields"></div>
+          <div class="row">
+            <button class="primary">Save descriptions</button>
+            <span id="receiverMessage" role="status"></span>
+          </div>
+        </form>
         <div id="backups" hidden>
           <strong>Dashboard configuration</strong>
           <p id="backupSummary"></p>
@@ -743,7 +753,7 @@
             hidden
           />
           <p>
-            Includes device addresses, labels, UniFi connections, AP classifications, channels, display preferences and
+            Includes receiver names and descriptions, device addresses, labels, UniFi connections, AP classifications, channels, display preferences and
             map. Store this unencrypted file privately. Server settings and
             recordings stay on the host.
           </p>

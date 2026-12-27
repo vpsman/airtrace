@@ -56,7 +56,9 @@ try {
               scanning: true,
               bins: [[], []],
               networks: { ZHA: 15 },
-              receiver: "PrivateReceiver",
+              radios: ["PrivateReceiver", "Demo B"].map((receiver) => ({
+                receiver, enabled: true, connected: true, scanning: true, start: now,
+              })),
               senders: [
                 {
                   channel: 15,
@@ -98,7 +100,11 @@ try {
       url: r.request().url().replace("demo=false", "demo=true"),
     });
     const data = await response.json();
-    data.receivers[0] = { name: "PrivateReceiver", address: "192.0.2.1:1234" };
+    data.receivers[0] = {
+      name: "PrivateReceiver",
+      description: "Living room",
+      address: "192.0.2.1:1234",
+    };
     data.health[0].error = "PrivateError";
     await r.fulfill({ json: data });
   });
@@ -125,6 +131,31 @@ try {
   await p.goto(url, { waitUntil: "domcontentloaded" });
   await p.waitForSelector(".heard");
   await p.waitForSelector(".rx");
+  const receiver = p.locator(".rx strong").first();
+  assert.equal(await receiver.textContent(), "PrivateReceiver - Living room");
+  await p.click("#editReceivers");
+  const location = p.locator("#receiverFields input").first();
+  assert.equal(await location.inputValue(), "Living room");
+  const room = 'Office "west" <desk>';
+  await location.fill("  " + room + "  ");
+  await p.click("#receiverForm button");
+  await p.click("#close");
+  const display = "PrivateReceiver - " + room;
+  assert.equal(await receiver.textContent(), display);
+  assert.equal(await p.locator("#legend button").first().textContent(), display);
+  assert.equal(await p.locator("#layer option").nth(1).textContent(), display);
+  assert.equal(await p.locator("#pins button").first().getAttribute("title"), display);
+  assert((await p.textContent("#tuneNow")).includes(display));
+  await p.reload({ waitUntil: "domcontentloaded" });
+  await p.waitForSelector(".heard");
+  assert.equal(await receiver.textContent(), display);
+  await p.click("#settings");
+  await location.fill("");
+  await p.click("#receiverForm button");
+  assert.equal(await receiver.textContent(), "PrivateReceiver - Living room");
+  await p.locator("#receiverFields input").nth(1).fill("Bedroom");
+  await p.click("#receiverForm button");
+  await p.click("#close");
   const radio = "02:00:00:00:00:01";
   const legacy = await p.evaluate((ap) => {
     const old = { ...Profiles.empty(), wifiGroups: { [ap]: "home" } };
@@ -181,6 +212,8 @@ try {
   await p.click("#backupExport");
   const bytes = await readFile(await (await down).path());
   const original = JSON.parse(bytes);
+  assert.deepEqual(original.receiverDescriptions, { "Demo B": "Bedroom" });
+  assert(!bytes.toString().includes("Living room"));
   assert.deepEqual(original.apGroups.map((g) => g.aps), [[radio], [radio]]);
   assert.equal(original.map.positions[0][0], 17);
   assert.equal(original.overrides["15-1234/1345"], "PrivateLabel");
@@ -194,6 +227,11 @@ try {
       mimeType: "application/json",
       buffer,
     });
+  await load(Buffer.from(JSON.stringify({
+    ...original, receiverDescriptions: { "Demo B": "x".repeat(65) },
+  })));
+  await p.waitForFunction(() => document.querySelector("#backupMessage").textContent);
+  assert(await p.isHidden("#restorePanel"));
   await load(Buffer.from(JSON.stringify({
     ...original, apGroups: [{ ...original.apGroups[0], aps: ["invalid"] }],
   })));
@@ -235,6 +273,7 @@ try {
   await p.click("#settings");
   await reload("#privacyToggle");
   await p.waitForSelector("#privacyBadge");
+  assert(await p.isHidden("#editReceivers"));
   const preview = await context.newPage();
   await preview.goto(url + "?demo");
   await preview.waitForSelector(".rx");
@@ -260,6 +299,7 @@ try {
   assert.match(await p.innerText("#liveRows"), /PrivateWatch/);
   const clean = async () => {
     const html = await p.locator("body").innerHTML();
+    assert.doesNotMatch(html, /Living room|Bedroom/);
     assert(
       !/Private(?:Window|Model|Receiver|Advert|Error)|RegistryName|DiagnosticsName|192\.0\.2\.1|11:22:33:44:55:66|AA:BB:CC:DD:EE:FF|0011223344556601|1234\/1345|PAN 1234|data:image\/jpeg/.test(
         html,
@@ -297,6 +337,7 @@ try {
   await p.click("#settings");
   await clean();
   assert(await p.isHidden("#backups"));
+  assert(await p.isHidden("#receiverForm"));
   await p.click("#close");
   for (const page of ["devices", "channels", "events", "map", "monitor"]) {
     await p.click("[data-page=" + page + "]");

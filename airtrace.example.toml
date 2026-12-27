@@ -13,10 +13,12 @@ event_db = 17
 
 [[receiver]]
 name = "Receiver A"
+# description = "Living room"
 address = "127.0.0.1:1234"
 
 [[receiver]]
 name = "Receiver B"
+# description = "Bedroom"
 address = "127.0.0.1:1235"
 
 # Uncomment for Home Assistant MQTT discovery. Use a trusted local broker.
