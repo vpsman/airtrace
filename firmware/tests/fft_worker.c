@@ -26,6 +26,8 @@ static void fill_sentinels(unsigned bank, unsigned at, unsigned n) {
 }
 static void reg_write(unsigned reg, unsigned v) {
     if (reg != DUMP_CTRL_REG || !(v & (1u<<19))) return;
+    // One interval per capture attempt, independent of host scheduling.
+    ticks += 24000;
     if (fault == 2 || (fault == 1 && samples == 7)) {
         if (fault == 1) fault = 0;
         return;
@@ -36,7 +38,7 @@ static void reg_write(unsigned reg, unsigned v) {
 #define REG_WRITE(reg,v) reg_write(reg,v)
 #define REG_READ(reg) (1u<<18)
 #define select_banks(saved, mask) ((void)saved)
-#define esp_cpu_get_cycle_count() (ticks+=24000)
+#define esp_cpu_get_cycle_count() ticks
 #define esp_timer_get_time() 0
 #define dsps_fft2r_init_sc16(t,n) ((void)t,0)
 #define spec_setup(n) ((void)0)
