@@ -571,6 +571,10 @@ def run():
             assert radio_counts['senders'][0]['count'] >= 1
             assert len(fetch('talkers?minutes=60&demo=true')['senders']) == 5
             history = fetch('airtime?days=7')
+            again = fetch('airtime?days=7')
+            if history['now'] // 60000 == again['now'] // 60000:
+                assert again == history
+            assert fetch('airtime?days=1')['size'] == 24
             adv = next(r for r in history['senders'] if r['band'] == 'ble')
             assert adv['us'] == adv['count'] * 128 > 0
             assert sum(pair[1] for pair in adv['series'].values()) == adv['us']

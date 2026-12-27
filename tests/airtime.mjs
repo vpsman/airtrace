@@ -78,7 +78,11 @@ try {
   // A direct link has no live stream to supply the imported network's channel.
   await p.setViewportSize({ width: 1440, height: 900 });
   await p.addInitScript(() => localStorage.setItem("airtrace.networks.v1", JSON.stringify({
-    ZHA: { devices: [{ name: "Reading light", ieee: "0011223344556677" }] },
+    ZHA: { devices: [
+      { name: "Reading light", ieee: "0011223344556677" },
+      { name: "Short match", nwk: "1234" },
+      { name: "Older device", ieee: "0011223344556699" },
+    ] },
   })));
   const now = Date.now();
   const light = { id: "1234/5678", meta: "0011223344556677", channel: 15, band: "zigbee",
@@ -86,7 +90,7 @@ try {
   const detailed = [];
   p.on("request", (r) => { if (r.url().includes("/api/talkers?")) detailed.push(r.url()); });
   await p.route("**/api/talkers?*", (r) => r.fulfill({ json: {
-    networks: { ZHA: 15 }, senders: [light], coverage: { 2425: 60000 },
+    networks: { ZHA: 15 }, senders: [light, { ...light, id: "1234/9999", meta: null }], coverage: { 2425: 60000 },
   } }));
   await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
     start: now - 3600000, now, size: 1, step: 3600000, limit: 300, networks: { ZHA: 15 },
@@ -100,7 +104,7 @@ try {
     }))],
     others: [
       { band: "ble", channel: 0, senders: 300, count: 600, us: 150000, series: [[600, 150000]], min_ms: 12000, max_ms: 12000 },
-      { band: "wifi", channel: 0, senders: 1, count: 1, us: 0, series: [[1, 0]], min_ms: 12000, max_ms: 12000 },
+      { band: "wifi", channel: 0, senders: 1, count: 1, us: null, series: [[1, 0]], min_ms: 12000, max_ms: 12000 },
     ],
   } }));
   await p.goto((process.argv[2] || "http://127.0.0.1:18787/") + "#airtime");
@@ -123,6 +127,28 @@ try {
   await p.click("#labelForm .primary");
   await p.click("[data-page=airtime]");
   assert.equal(await p.innerText(".airWinner h2"), "Renamed lamp");
+  // An omitted sender might carry contradictory PAN evidence. Keep exact
+  // IEEE matches, and never borrow these observations for the Devices list.
+  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
+    start: now - 3600000, now, size: 1, step: 3600000, limit: 300, networks: { ZHA: 15 },
+    coverage: [{ band: "zigbee", channel: 15, ms: [60000] }],
+    senders: [
+      { ...light, id: "1234/1234", meta: null },
+      { ...light, id: "1234/9999", meta: "0011223344556699" },
+      ...Array.from({ length: 298 }, (_, i) => ({ ...light, id: "1234/" + String(i).padStart(4, "0"), meta: null })),
+    ],
+    others: [{ band: "zigbee", channel: 15, senders: 1, count: 1, us: 608, series: [[1, 608]], min_ms: 60000, max_ms: 60000 }],
+  } }));
+  await p.click('[data-days="1"]');
+  await p.waitForSelector('#airRows summary:has-text("Older device")');
+  assert.doesNotMatch(await p.innerText("#airRows"), /Short match/);
+  await rows.first().click();
+  await p.click("#airRows button[data-sender]");
+  await p.fill("#newName", "Saved name");
+  await p.click("#labelForm .primary");
+  assert.doesNotMatch(await p.textContent("#ranking"), /Older device/);
+  await p.click("[data-page=devices]");
+  assert.doesNotMatch(await p.innerText("#ranking"), /Older device/);
   assert.deepEqual(errors, []);
   console.log("PASS airtime ranking, trends, periods, search, labels, navigation and privacy");
 } finally {

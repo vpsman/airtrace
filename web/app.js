@@ -144,7 +144,7 @@ function radioAddress(r) {
   return (
     radioId(short, 16) ||
     radioId(r.meta, 16) ||
-    senderIdentities().get(senderKey(r)) ||
+    identities.get(senderKey(r)) ||
     short
   );
 }
@@ -530,7 +530,7 @@ async function api(path, o = {}) {
   } else {
     const r = await fetch(
       "/api/" + path + "?" + new URLSearchParams({ demo, ...o }),
-      { cache: "no-store", signal: AbortSignal.timeout(8000) },
+      { cache: "no-store", signal: AbortSignal.timeout(path === "airtime" ? 60000 : 8000) },
     );
     if (!r.ok) throw Error("HTTP " + r.status);
     data = await r.json();
@@ -666,7 +666,7 @@ function showSystem() {
     : `<b>Data source</b><p>${demo ? "Simulated receivers and senders run in this tab. Reload to reset your changes." : info.receivers.some((r) => r.wideband_sweeps) ? "Wideband receivers use nine FFT tunings per quick sweep. Conventional I/Q sweeps sample 418 frequencies and measure burst duration. Short bursts can be missed." : "Live rtl_tcp · 250 kS/s per receiver. Each sweep samples 418 frequencies sequentially. Short bursts can be missed."}</p>
  <b>Receiver connections</b>${info.receivers.map((r, i) => `<p>${name(i)} · ${esc(r.address)}<br>${esc(info.health[i].error || (info.health[i].connected ? "Receiving" : "Waiting"))}</p>`).join("")}
  <b>Measurements</b><p>50 kHz bins · busy at +${info.busy} dB · alert at +${info.threshold} dB above the median of each sweep. Relative power only. Live receivers use automatic gain.</p>${demo ? "" : `<b>Home Assistant</b><p>MQTT · ${esc(info.mqtt)}. Change receiver addresses and MQTT settings in the server TOML configuration.</p>`}
- <b>History</b><p>${demo ? "One day of simulated history." : info.days + " days retained on the server."} Times use your browser’s local timezone.</p>`;
+ <b>History</b><p>${demo ? "One day of simulated sweeps and 30 days of sender history." : info.days + " days retained on the server."} Times use your browser’s local timezone.</p>`;
 }
 function stop() {
   playing = false;
@@ -2791,7 +2791,7 @@ function occupancy(fc, band, i) {
 function summary() {
   const zigbee = new Set([
     ...(info.zigbee_channels || []),
-    ...zigbeeSources.map(networkChannel).filter(Boolean),
+    ...zigbeeSources.map((src) => networkChannel(src)).filter(Boolean),
   ]);
   const selected = {
     wifi: [1, 6, 11],
@@ -3098,13 +3098,11 @@ let feed = {},
 const center = (ch) => 2405 + 5 * (ch - 11);
 const liveZigbee = () =>
   feed.devices?.filter((d) => d.source === "Zigbee2MQTT") || [];
-const networkChannel = (src) =>
+const networkChannel = (src, history) =>
   saved[src]?.channel ||
-  (src === "Zigbee2MQTT" && liveZigbee()[0]?.channel) ||
-  (page === "airtime" && airtime.networks?.[src]) ||
-  streamNetworks?.[src] ||
-  counts?.networks?.[src] ||
-  progress?.networks?.[src];
+  (history ? history.networks?.[src] :
+    (src === "Zigbee2MQTT" && liveZigbee()[0]?.channel) ||
+    streamNetworks?.[src] || counts?.networks?.[src] || progress?.networks?.[src]);
 const link = () => (paused ? cur()?.audio : feed.audio);
 const nearHop = (fc) => link()?.channels.some((v) => Math.abs(v - fc) <= 1);
 const channelNumber = (x) =>
@@ -3138,17 +3136,14 @@ function radioId(x, n) {
     return n === 12 ? h.match(/../g).join(":") : h;
 }
 const senderKey = (r) => (r.wifi || r.channel) + "-" + r.id;
-const networksFor = (ch) =>
-  ch ? zigbeeSources.filter((k) => networkChannel(k) === ch) : ["Bluetooth"];
+const networksFor = (ch, history) =>
+  ch ? zigbeeSources.filter((k) => networkChannel(k, history) === ch) : ["Bluetooth"];
 const groupTitle = (ch) =>
   ch ? [...networksFor(ch), "Ch " + ch].join(" · ") : "Bluetooth LE";
 // A live minute may contain only short addresses. Keep a separate, bounded
 // index of identity observations, never add its counts to the selected period.
 let identities = new Map(),
   nextIdentityRefresh = 0;
-// Resolve the historical view from the selected period, without importing
-// older address assignments into the live 24-hour index or vice versa.
-const senderIdentities = () => page === "airtime" ? airtime.identities : identities;
 function remember(rows, index = identities) {
   for (const r of rows) {
     if (r.wifi) continue;
@@ -3190,14 +3185,20 @@ async function refreshIdentities() {
 // unique network observed for its imported IEEE addresses on this channel.
 // A short address from a neighbouring PAN must never inherit that name.
 const zigbeeSources = ["ZHA", "Zigbee2MQTT"];
-function observedPans() {
+function observedPans(history) {
   const result = new Map();
   for (const src of zigbeeSources) {
     const net = saved[src],
-      channel = networkChannel(src);
+      channel = networkChannel(src, history);
     if (!channel || !net) continue;
     if (net.pan) {
       if (net.pan !== "FFFF") result.set(src, net.pan);
+      continue;
+    }
+    // An omitted IEEE observation could contradict a seemingly unique PAN.
+    // Direct IEEE matches and explicitly saved PANs remain usable.
+    if (history?.others?.some((r) => r.band === "zigbee" && r.channel === channel)) {
+      result.set(src, null);
       continue;
     }
     if (!net.devices) continue;
@@ -3205,7 +3206,7 @@ function observedPans() {
     if (!known.size) continue;
     const prefix = channel + "-";
     const pans = new Set();
-    for (const [key, ieee] of senderIdentities()) {
+    for (const [key, ieee] of history?.identities ?? identities) {
       const pan = key.slice(prefix.length, prefix.length + 4);
       if (key.startsWith(prefix) && pan !== "FFFF" && known.has(ieee))
         pans.add(pan);
@@ -3216,8 +3217,8 @@ function observedPans() {
 }
 // Classify the observed sender, independently of a channel's display name.
 // A different PAN is only meaningful if we know every local PAN on that channel.
-function describeSender(r, pans) {
-  const label = lookup(r, pans);
+function describeSender(r, pans, history) {
+  const label = lookup(r, pans, history);
   const known = isMatched(label) || label?.tag === "Label";
   if (r.wifi) {
     const role = r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client";
@@ -3235,7 +3236,7 @@ function describeSender(r, pans) {
     };
   }
   const pan = r.id.split("/")[0];
-  const sources = r.channel ? networksFor(r.channel) : [];
+  const sources = r.channel ? networksFor(r.channel, history) : [];
   const owners = sources.filter((src) => pans.get(src) === pan);
   const other =
     r.channel &&
@@ -3334,7 +3335,7 @@ function filterStatus(id, rows) {
   }
   return active ? rows.filter((r) => category(r) === active) : rows;
 }
-function associationReason(r, label) {
+function associationReason(r, label, history) {
   if (r.wifi && label?.src === "UniFi")
     return r.wifi === "ap"
       ? "Exact UniFi match on the transmitting BSSID."
@@ -3352,10 +3353,10 @@ function associationReason(r, label) {
       label.tag +
       (label.tag === "Possible match" ? " · No confirmed network ID." : "")
     );
-  const prior = senderIdentities().get(senderKey(r));
+  const prior = history ? undefined : identities.get(senderKey(r));
   if (r.channel && (prior === "" || r.meta === ""))
     return "Conflicting IEEE addresses for this sender. Automatic matching paused.";
-  const devices = networksFor(r.channel).flatMap(
+  const devices = networksFor(r.channel, history).flatMap(
     (src) => saved[src]?.devices || [],
   );
   if (!devices.some((d) => d.ieee || d.nwk || d.mac))
@@ -3366,7 +3367,7 @@ function associationReason(r, label) {
     return "Only a short address has been heard. Waiting for an IEEE address or a matching network entry.";
   return "No unique saved device matches this address and network. Check the channel and import.";
 }
-function lookup(r, pans = observedPans()) {
+function lookup(r, pans = observedPans(), history) {
   const manual = labels[senderKey(r)];
   if (r.wifi) {
     const device = UniFi.find(saved.UniFi?.devices, senderKey(r));
@@ -3375,26 +3376,26 @@ function lookup(r, pans = observedPans()) {
       ? { name: device.name, tag: "UniFi", src: "UniFi", device }
       : null;
   }
-  if (!manual) return automaticMatch(r, pans);
+  if (!manual) return automaticMatch(r, pans, history);
   // A manual name is an override on the same inventory entry. Keep its
   // counts attached when a user gives a matched device a custom name.
-  const candidates = networksFor(r.channel)
+  const candidates = networksFor(r.channel, history)
     .flatMap((src) => saved[src]?.devices || [])
     .filter((d) => d.name === manual);
   const device =
-    candidates.length === 1 ? candidates[0] : automaticMatch(r, pans)?.device;
+    candidates.length === 1 ? candidates[0] : automaticMatch(r, pans, history)?.device;
   return { name: manual, tag: "Label", device };
 }
-function automaticMatch(r, pans) {
+function automaticMatch(r, pans, history) {
   const [pan, short] = r.id.split("/");
-  const prior = senderIdentities().get(senderKey(r));
+  const prior = history ? undefined : identities.get(senderKey(r));
   if (r.channel && (r.meta === "" || prior === "")) return null;
   const direct = r.channel && (radioId(r.meta, 16) || radioId(short, 16));
   if (direct && prior && direct !== prior) return null;
   const ieee = r.channel && (direct || prior);
   const exact = [],
     possible = [];
-  for (const src of networksFor(r.channel)) {
+  for (const src of networksFor(r.channel, history)) {
     const net = saved[src];
     if (!net || (r.channel && net.pan && net.pan !== pan)) continue;
     for (const device of net.devices || []) {
@@ -3445,7 +3446,7 @@ function missingNames(rows, channel, pan) {
       !r.id.startsWith(pan + "/")
     )
       continue;
-    const prior = senderIdentities().get(senderKey(r));
+    const prior = identities.get(senderKey(r));
     if (prior === "" || r.meta === "") conflict++;
     else if (r.meta || prior || r.id.split("/")[1].length === 16) ieee++;
     else short++;
@@ -3749,13 +3750,13 @@ $("liveRows").onclick = $("ranking").onclick = (e) => {
   )?.senders.find((x) => senderKey(x) === key);
   if (r) openSender(r);
 };
-function openSender(r) {
+function openSender(r, history) {
   const key = senderKey(r);
   selectedSender = key;
   $("senderHeading").textContent =
     r.wifi === "ap" ? "Wi-Fi access point" : "Name this sender";
   showApClients(r.wifi === "ap" ? r.id : null);
-  const sender = describeSender(r, observedPans());
+  const sender = describeSender(r, observedPans(history), history);
   $("senderId").textContent =
     (r.wifi === "ap" && sender.label?.name ? sender.label.name + " · " : "") +
     sender.group +
@@ -3764,11 +3765,11 @@ function openSender(r) {
     (wifiCaption(r) ? " · " + wifiCaption(r) : "") +
     (r.channel && r.meta
       ? " · IEEE " + r.meta
-      : r.channel && senderIdentities().get(key)
-        ? " · Recent IEEE " + senderIdentities().get(key)
+      : !history && r.channel && identities.get(key)
+        ? " · Recent IEEE " + identities.get(key)
         : "");
   $("deviceOptions").replaceChildren();
-  for (const k of r.wifi ? [] : networksFor(r.channel)) {
+  for (const k of r.wifi ? [] : networksFor(r.channel, history)) {
     for (const d of saved[k]?.devices || [])
       $("deviceOptions").append(new Option(d.model, d.name));
   }
@@ -3789,7 +3790,7 @@ function openSender(r) {
         ? "No AP link recorded. Waiting for a discovery receiver to hear a client uplink."
         : "No AP link recorded."
       : "",
-    status === "other" && !label ? "" : associationReason(r, label),
+    status === "other" && !label ? "" : associationReason(r, label, history),
   ]
     .filter(Boolean)
     .join(" ");

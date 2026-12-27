@@ -1,6 +1,7 @@
 //! Per-hour sender totals survive expiry of individual receiver windows.
 //! Empty IDs carry sampling time, including visits with no decoded frames.
 use super::*;
+use axum::body::Bytes;
 use rusqlite::{params, Connection, OpenFlags};
 use std::collections::BTreeMap;
 
@@ -255,7 +256,8 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
             others.push(
                 json!({"band":band,"channel":channel,"senders":group.omitted,
                 "min_ms":group.min_ms,"max_ms":group.max_ms,
-                "count":group.other.count,"us":group.other.us,"series":group.other.series}),
+                "count":group.other.count,"us":matches!(band.as_str(), "ble" | "zigbee").then_some(group.other.us),
+                "series":group.other.series}),
             );
         }
         for mut sender in group.rows {
@@ -286,24 +288,55 @@ pub struct Period {
     #[serde(default)]
     demo: bool,
 }
-pub async fn report(State(a): State<Shared>, Query(p): Query<Period>) -> Web {
+
+// Share the latest serialized report across tabs for the current minute.
+// A single slot bounds memory independently of the configured retention.
+pub type Cache = Arc<tokio::sync::Mutex<Option<Cached>>>;
+pub struct Cached {
+    days: u64,
+    minute: u64,
+    body: Bytes,
+}
+
+pub async fn report(
+    State(a): State<Shared>,
+    Query(p): Query<Period>,
+) -> std::result::Result<impl axum::response::IntoResponse, StatusCode> {
     // The simulator builds this report entirely in the browser.
     if p.demo || !(1..=a.cfg.retention_days).contains(&p.days) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    // A multi-week scan should never hold the recorder lock or block an async worker.
-    tokio::task::spawn_blocking(move || {
+    // Wait asynchronously. The scan owns the guard even if the client disconnects.
+    let mut cache = a.airtime.clone().lock_owned().await;
+    let at = now();
+    let minute = at / 60_000;
+    let headers = [(header::CONTENT_TYPE, "application/json")];
+    if let Some(hit) = cache
+        .as_ref()
+        .filter(|c| c.days == p.days && c.minute == minute)
+    {
+        return Ok((headers, hit.body.clone()));
+    }
+    let body = tokio::task::spawn_blocking(move || -> Result<Bytes> {
         let path = &a.cfg.database;
-        if path == ":memory:" {
-            return history(&a.db.lock().unwrap().0, &a.cfg, now(), p.days);
-        }
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        history(&db, &a.cfg, now(), p.days)
+        let value = if path == ":memory:" {
+            history(&a.db.lock().unwrap().0, &a.cfg, at, p.days)?
+        } else {
+            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            history(&db, &a.cfg, at, p.days)?
+        };
+        let body = Bytes::from(serde_json::to_vec(&value)?);
+        *cache = Some(Cached {
+            days: p.days,
+            minute,
+            body: body.clone(),
+        });
+        Ok(body)
     })
     .await
     .map_err(|e| fail(e.into()))?
-    .map(Json)
-    .map_err(fail)
+    .map_err(fail)?;
+    Ok((headers, body))
 }
 
 #[cfg(test)]
@@ -390,6 +423,7 @@ mod tests {
         let report = history(&db.0, &cfg, now, 7).unwrap();
         let rest = &report["others"][0];
         assert_eq!(rest["senders"], 2);
+        assert!(rest["us"].is_null());
         assert_eq!(rest["min_ms"], 12_000);
         assert_eq!(rest["max_ms"], 72_000);
     }

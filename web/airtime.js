@@ -4,7 +4,6 @@ function createAirtime() {
   const tones = ["#53e4c3", "#8aaaff", "#ffb36a", "#c59aff", "#61728b"];
   const tone = (i) => tones[Math.min(i, 4)];
   const band = $("airBand"), search = $("airSearch"), message = $("airMessage");
-  const identities = new Map();
   let data, days, metric = "us", seq = 0, next = 0, limit = 25;
   const sum = (list) => list.reduce((a, b) => a + b, 0);
   const number = (n) => n.toLocaleString("en-GB");
@@ -64,21 +63,22 @@ function createAirtime() {
       controls();
     }
     if (Date.now() < next || document.hidden) return;
-    next = Date.now() + 60000;
+    next = Infinity;
     const request = ++seq;
     try {
       const result = await api("airtime", { days });
       if (request !== seq) return;
       data = result;
-      identities.clear();
-      remember(data.senders.filter((r) => r.band === "zigbee"), identities);
+      next = Date.now() + 60000;
+      data.identities = new Map();
+      remember(data.senders.filter((r) => r.band === "zigbee"), data.identities);
       message.hidden = true;
       draw();
     } catch (e) {
       if (request !== seq) return;
       message.textContent = "Could not refresh sender history · " + e.message;
       message.hidden = false;
-      next = Date.now() + 10000;
+      next = Date.now() + (e.name === "TimeoutError" ? 60000 : 10000);
     }
   }
   $("airPeriod").onclick = (e) => {
@@ -121,7 +121,7 @@ function createAirtime() {
       r.key = "audio-" + r.audio;
       return;
     }
-    const label = lookup(r, pans);
+    const label = lookup(r, pans, data);
     r.name = streamer ? streamerTitle(r, label) : label?.name || displayId(r);
     r.key = rowKey(r);
     r.subtitle = r.wifi ? (r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client") :
@@ -134,7 +134,7 @@ function createAirtime() {
   let ranked = [], total, senderCount;
   function draw() {
     if (!data) return;
-    const pans = observedPans();
+    const pans = observedPans(data);
     const candidates = data.senders.filter((r) => matches(r) && r[metric] > 0)
       .sort((a, b) => b[metric] - a[metric] || b.last - a.last);
     const others = (data.others || []).filter(matches);
@@ -331,8 +331,8 @@ function createAirtime() {
     const key = e.target.closest("button")?.dataset.sender;
     if (key && !streamer) {
       const sender = ranked.find((r) => r.key === key);
-      if (sender) openSender(sender);
+      if (sender) openSender(sender, data);
     }
   };
-  return { refresh, draw, identities, get networks() { return data?.networks; } };
+  return { refresh, draw };
 }

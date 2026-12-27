@@ -214,6 +214,7 @@ struct Health {
 }
 struct App {
     cfg: Config,
+    airtime: airtime::Cache,
     db: Mutex<Store>,
     radios: Vec<Mutex<live::Radio>>,
     broker: AtomicBool,
@@ -705,6 +706,7 @@ async fn main() -> Result<()> {
         live.restore_mesh(&db, talkers.channels(), now())?;
     }
     let a = Arc::new(App {
+        airtime: Default::default(),
         db: Mutex::new(db),
         radios: cfg.receiver.iter().map(|_| Mutex::default()).collect(),
         cfg,
