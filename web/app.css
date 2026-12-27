@@ -1178,9 +1178,10 @@ dialog p {
   background: linear-gradient(color-mix(in srgb, currentColor 19%, transparent) 0 100%) center / 100% 1px no-repeat;
   font: 600 11px/19px var(--mono);
 }
-:is(.bandTrack, .quick).wifi { --tone: var(--amber) }
-:is(.bandTrack, .quick).zigbee { --tone: #c4a5ff }
-:is(.bandTrack, .quick).ble { --tone: #8abaff }
+:is(.bandTrack, .quick, .heard).wifi { --tone: var(--mint); }
+:is(.bandTrack, .quick, .heard).zigbee { --tone: #ff6865; }
+:is(.bandTrack, .quick, .heard).ble { --tone: #8abaff; }
+.heard.audioSender { --tone: #c4a5ff; }
 .bandTrack > span {
   position: absolute;
   right: calc(100% + 12px);
@@ -1460,7 +1461,6 @@ body:has(#monitor.senderFocus:not([hidden])) #range {
   text-align: right;
 }
 .heard {
-  --tone: #8abaff;
   width: 100%;
   min-height: 44px;
   text-align: left;
@@ -1471,9 +1471,6 @@ body:has(#monitor.senderFocus:not([hidden])) #range {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
-.heard.zigbee { --tone: #ff6865; }
-.heard.wifi { --tone: var(--mint); }
-.heard.audioSender { --tone: #c4a5ff; }
 .heard:focus-visible { outline-offset: -2px; }
 .heard:hover { background: #1b2532; }
 .who {

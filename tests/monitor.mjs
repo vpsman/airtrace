@@ -146,11 +146,23 @@ try {
     ["zigbee", "rgb(255, 104, 101)"],
     ["wifi", "rgb(83, 228, 195)"],
   ]) {
+    for (const selector of [
+      `.heard.${type} .protocol`,
+      `#summary .${type} > span:first-child`,
+      `#channelGuide .${type} > span`,
+    ]) {
+      assert.equal(
+        await p.locator(selector).first().evaluate((el) => getComputedStyle(el).color),
+        color,
+        selector,
+      );
+    }
     assert.equal(
-      await p.locator(`.heard.${type} .protocol`).first().evaluate(
-        (el) => getComputedStyle(el).color,
+      await p.locator(`#summary .${type} .line b`).first().evaluate(
+        (el) => getComputedStyle(el).backgroundColor,
       ),
       color,
+      `${type} activity bar`,
     );
   }
   assert.match(await rows.nth(8).innerText(), /Bluetooth LE · Ch 37/);
