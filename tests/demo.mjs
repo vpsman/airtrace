@@ -92,6 +92,16 @@ try {
     await p.click("[data-page=topology]");
     await p.waitForSelector("#topGraph .topEdge");
     assert.equal(await p.locator("#topGraph [data-node]").count(), 11);
+    assert.equal(await p.getAttribute('#wifiView [data-view="hybrid"]', "aria-pressed"), "true");
+    const loft = p.locator('#topGraph [aria-label="Loft AP"]');
+    assert.deepEqual((await loft.locator(".topSub").allTextContents()).sort(), ["Garden Wi-Fi", "Guest"]);
+    await p.click('#wifiView [data-view="network"]');
+    assert.equal(await p.locator("#topGraph .wifiBoundary").count(), 2);
+    await p.click('#wifiView [data-view="ap"]');
+    assert.equal(await loft.count(), 1);
+    await p.locator("#topGraph").hover();
+    await p.mouse.wheel(0, -100);
+    await p.waitForFunction(() => topZoomLevel.textContent === "125%");
   }
   assert.deepEqual(errors, []);
   console.log("PASS embedded and standalone demo, sweep replay, senders, navigation and isolation");

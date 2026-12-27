@@ -516,7 +516,12 @@ function problem(e) {
 }
 function changePage(p) {
   if (revealed) setReveal(null);
-  if (page === "topology" && p !== page) topology.leave();
+  // Monitor and Topology have different sender retention windows.
+  if ((page === "topology") !== (p === "topology")) {
+    stream?.close();
+    stream = null;
+    if (page === "topology") topology.leave();
+  }
   page = p;
   $("topControls").hidden = p !== "topology";
   syncStream();
@@ -946,6 +951,7 @@ const motionOK = matchMedia("(prefers-reduced-motion: no-preference)");
 const cadence = () => Number($("liveInterval").value);
 let stream = null,
   progress = null,
+  streamNetworks,
   streamError = false,
   receivedAt = 0;
 let reveal = null,
@@ -1082,10 +1088,11 @@ function syncStream() {
   receivedAt = Date.now();
   const source = demo
     ? simulation.stream(cadence(), receive)
-    : new EventSource("/api/live?interval_ms=" + cadence());
+    : new EventSource("/api/live?interval_ms=" + cadence() + (mapping ? "&topology=true" : ""));
   stream = source;
   function receive(next) {
     if (source !== stream) return;
+    streamNetworks = next.networks;
     if (page === "topology") {
       receivedAt = Date.now();
       streamError = false;
@@ -1305,9 +1312,14 @@ let roamError = "",
 // Merge the owner-only response for display, leaving imported records intact.
 let linkView;
 function wifiLinks() {
+  return streamer ? saved.UniFi?.links : resolvedWifiLinks();
+}
+// Topology also needs the owner-only links in streamer mode. It joins by
+// address in memory, then draws only the two privacy-safe sender labels.
+function resolvedWifiLinks() {
   const original = saved.UniFi?.links,
     report = remoteRoaming;
-  if (!report?.active || streamer) return original;
+  if (!report?.active) return original;
   if (linkView?.report === report && linkView.profile === profile)
     return linkView.links;
   const links = { ...original };
@@ -3042,6 +3054,7 @@ const liveZigbee = () =>
 const networkChannel = (src) =>
   saved[src]?.channel ||
   (src === "Zigbee2MQTT" && liveZigbee()[0]?.channel) ||
+  streamNetworks?.[src] ||
   counts?.networks?.[src] ||
   progress?.networks?.[src];
 const link = () => (paused ? cur()?.audio : feed.audio);
@@ -3969,6 +3982,101 @@ function mergeUniFi(devices, incoming = {}) {
   }
   return Object.keys(links).length ? { ...net, links } : net;
 }
+// Device consoles are often used from a plain HTTP LAN dashboard, where
+// the async clipboard API is unavailable. Keep manual selection available.
+$("apCommand").onclick = (e) => e.target.select();
+$("apCopy").onclick = async () => {
+  const command = $("apCommand");
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(command.value);
+    copied = true;
+  } catch {
+    command.focus();
+    command.select();
+    copied = document.execCommand?.("copy");
+  }
+  $("apCopyStatus").textContent = copied
+    ? "Command copied"
+    : "Command selected. Use your device’s Copy action.";
+};
+
+function selectedRadios() {
+  if (demo || streamer || !$("apName").value.trim()) return [];
+  return [...$("apReview").querySelectorAll("input:checked:enabled")].map(
+    (input) => ({ role: "ap", mac: input.value, name: $("apName").value.trim() }),
+  );
+}
+function updateRadioSelection() {
+  const count = selectedRadios().length;
+  $("apSave").disabled = !count;
+  $("apSave").textContent = count
+    ? `Save ${count} BSSID${count === 1 ? "" : "s"}`
+    : "Save access point";
+}
+function previewRadios() {
+  const review = $("apReview");
+  const message = $("apMessage");
+  review.replaceChildren();
+  message.textContent = "";
+  updateRadioSelection();
+  if (demo || streamer || !$("apPaste").value.trim()) return;
+  try {
+    const { rows, skipped } = UniFi.accessPoints($("apPaste").value);
+    const fragment = document.createDocumentFragment();
+    let hasSaved = false;
+    for (const { ssid, mac, channel, issue } of rows) {
+      const old = UniFi.find(saved.UniFi?.devices, "ap-" + mac);
+      if (old) hasSaved = true;
+      const line = document.createElement("label");
+      const select = document.createElement("input");
+      select.type = "checkbox";
+      select.value = mac;
+      select.disabled = !!issue;
+      select.checked = !issue && !old;
+      const title = document.createElement("strong");
+      title.textContent = ssid || "Hidden network";
+      const address = document.createElement("code");
+      address.textContent = mac;
+      const state = document.createElement("span");
+      state.textContent = issue || (old ? "Saved as " + old.name : "Ch " + channel);
+      line.append(select, title, address, state);
+      fragment.append(line);
+    }
+    review.append(fragment);
+    message.textContent = [
+      skipped ? skipped + " incomplete or other-band entries skipped." : "",
+      hasSaved
+        ? "Select a saved address only if you want to update its name."
+        : "",
+    ].filter(Boolean).join(" ");
+    updateRadioSelection();
+  } catch (err) {
+    message.textContent = err.message;
+  }
+}
+$("apName").oninput = updateRadioSelection;
+$("apPaste").oninput = previewRadios;
+$("apReview").onchange = updateRadioSelection;
+$("apReset").onclick = () => {
+  $("apPaste").value = "";
+  previewRadios();
+};
+$("apSave").onclick = () => {
+  const devices = selectedRadios();
+  if (!devices.length) return;
+  try {
+    commitNetworks({ ...saved, UniFi: mergeUniFi(devices) });
+    $("apPaste").value = $("apName").value = "";
+    previewRadios();
+    $("apMessage").textContent =
+      `${devices[0].name} saved · ${devices.length} BSSID${devices.length === 1 ? "" : "s"}`;
+    $("apName").focus();
+  } catch (err) {
+    $("apMessage").textContent = err.message;
+  }
+};
+
 let draftLinks = {},
   wifiDraft = [];
 function selectedUniFi() {

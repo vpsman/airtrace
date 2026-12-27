@@ -56,6 +56,10 @@ pub struct Window {
     pub counts: BTreeMap<String, (usize, u64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub identity: BTreeMap<String, String>,
+    // Last verified unicast per immediate sender and destination. Older
+    // windows contain sender timestamps, but no recoverable link evidence.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hops: BTreeMap<String, BTreeMap<u16, u64>>,
 }
 
 // An empty IEEE value flags a conflicting short-address assignment.
@@ -122,6 +126,9 @@ fn listen(a: &App, addr: SocketAddr, mhz: u16, ms: u64) -> Result<Window> {
                 if let Some(value) = slot {
                     win.identity.insert(id.clone(), value);
                 }
+            }
+            if let Some(dst) = peer {
+                win.hops.entry(id.clone()).or_default().insert(dst, t);
             }
             a.live.lock().unwrap().seen(t, mhz, &id, meta, peer);
         }

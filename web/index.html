@@ -126,6 +126,11 @@
             <div class="topPanel">
               <div class="topToolbar">
                 <div id="topFilters" role="group" aria-label="Filter topology"></div>
+                <div id="wifiView" role="group" aria-label="Wi-Fi view">
+                  <button data-view="hybrid" aria-pressed="true" title="Show AP names and their individual broadcasts">Hybrid</button>
+                  <button data-view="network" aria-pressed="false" title="Group radios broadcasting the same network">By network</button>
+                  <button data-view="ap" aria-pressed="false" title="Combine radios with the same saved AP name">By access point</button>
+                </div>
                 <label class="topSearch">
                   <i data-icon="search"></i>
                   <input id="topQuery" type="search" placeholder="Find a sender" aria-label="Find a sender" />
@@ -135,10 +140,12 @@
                 <svg id="topGraph" aria-label="Network topology" role="group">
                   <g id="topScene"></g>
                 </svg>
+                <div id="topHint" aria-hidden="true" hidden></div>
                 <p id="topEmpty" hidden></p>
               </div>
               <div class="topKey">
                 <span>Recorded link</span><span>AP or coordinator</span>
+                <span class="topActivityKey" title="Sampled activity per sender in the last minute, excluding Wi-Fi beacons">Faster dot · busier sender</span>
                 <div id="topPages" hidden>
                   <button id="topPrev" aria-label="Previous senders"><i data-icon="back"></i></button>
                   <span id="topPage"></span>
@@ -146,7 +153,8 @@
                 </div>
                 <div class="topZoom">
                   <button data-zoom="in" aria-label="Zoom in" title="Zoom in">+</button>
-                  <button data-zoom="out" aria-label="Zoom out" title="Zoom out">−</button>
+                  <span id="topZoomLevel"></span>
+                  <button data-zoom="out" aria-label="Zoom out" title="Zoom out to wide view">−</button>
                   <button data-zoom="fit" aria-label="Fit map" title="Fit map"><i data-icon="expand"></i></button>
                 </div>
               </div>
@@ -417,6 +425,32 @@
                     manual labels and unconfirmed short addresses are excluded.
                   </div>
                 </div>
+                <details id="apExport">
+                  <summary>Match access points from UniFi Debug Console</summary>
+                  <p>In UniFi Network, open <strong>UniFi Devices</strong>, select one access point
+                    and choose <strong>Settings → Debug</strong>. Run this command to list its
+                    2.4 GHz broadcasts and their BSSIDs.</p>
+                  <div class="apCommand">
+                    <textarea id="apCommand" rows="2" aria-label="2.4 GHz command" readonly spellcheck="false">iwconfig 2&gt;/dev/null | grep -B1 'Frequency:2\.4[0-9]* GHz'</textarea>
+                    <button id="apCopy">Copy command</button>
+                  </div>
+                  <div id="apCopyStatus" role="status"></div>
+                  <p>Enter the AP’s name and paste both lines for each network.
+                    Include <code>ESSID</code> and <code>Access Point</code>. Repeat for each physical AP.</p>
+                  <label for="apName">Access point name</label>
+                  <input id="apName" maxlength="120" placeholder="Enter the name shown in UniFi" autocomplete="off" />
+                  <textarea id="apPaste" rows="4" spellcheck="false" autocomplete="off"
+                    aria-label="Paste 2.4 GHz iwconfig output" placeholder='wifi0ap1  IEEE 802.11beg  ESSID:"Home"&#10;          Mode:Master  Frequency:2.462 GHz  Access Point: …'></textarea>
+                  <div id="apReview" role="group" aria-label="Review 2.4 GHz broadcasts"></div>
+                  <div id="apMessage" role="status"></div>
+                  <div class="row">
+                    <button id="apSave" class="primary" disabled>Save access point</button>
+                    <button id="apReset">Clear paste</button>
+                  </div>
+                  <p>Airtrace saves the name and selected BSSIDs in this browser. Network names
+                    and channels are shown for review. If tracking is active, use
+                    <strong>Wi-Fi networks → Apply changes</strong> to update its AP list.</p>
+                </details>
                 <details id="wifiExport">
                   <summary>Match Wi-Fi devices from UniFi</summary>
                   <p>In UniFi Network → Client Devices, filter to Wi-Fi
@@ -454,7 +488,8 @@
                     keeps these records in your browser without adding the addresses
                     to 24/7 tracking or assigning ownership.</p>
                   <p id="linkMessage" role="status"></p>
-                  <p>For access points, use a separate CSV with columns
+                  <p>For access points, use <strong>Match access points from UniFi Debug Console</strong>
+                    above or import a separate CSV with columns
                     <code>BSSID,Name</code>. Add one row per 2.4 GHz broadcast
                     address. The AP’s Ethernet MAC can differ. Private client
                     addresses may change.</p>

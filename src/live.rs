@@ -7,6 +7,86 @@ use std::collections::{BTreeMap, VecDeque};
 // Keep identities across listening cycles without extending the activity graph.
 pub const SENDER_MS: u64 = 300_000;
 pub const ACTIVITY_MS: u64 = 60_000;
+const MESH_MS: u64 = 86_400_000;
+
+// Keep one timestamp per short address and per attempted hop, independently
+// of the small frame buffer used for activity. Keys include channel and PAN.
+#[derive(Default)]
+struct MeshNode {
+    last: u64,
+    hops: BTreeMap<u16, u64>,
+}
+
+#[derive(Default)]
+struct Mesh {
+    channels: BTreeMap<u16, BTreeMap<String, MeshNode>>,
+    pruned: u64,
+}
+
+impl Mesh {
+    fn observe(&mut self, mhz: u16, id: &str, at: u64, peer: Option<u16>) {
+        if id.len() != 9 || id.as_bytes()[4] != b'/' || id.starts_with("FFFF/") {
+            return;
+        }
+        if at.saturating_sub(self.pruned) >= 60_000 {
+            for nodes in self.channels.values_mut() {
+                nodes.retain(|_, node| {
+                    node.hops.retain(|_, t| at.saturating_sub(*t) < MESH_MS);
+                    at.saturating_sub(node.last) < MESH_MS
+                });
+            }
+            self.pruned = at;
+        }
+        let node = self
+            .channels
+            .entry(11 + (mhz - 2405) / 5)
+            .or_default()
+            .entry(id.into())
+            .or_default();
+        node.last = node.last.max(at);
+        if let Some(dst) = peer {
+            let t = node.hops.entry(dst).or_default();
+            *t = (*t).max(at);
+        }
+    }
+
+    fn include<'a>(&'a self, now: u64, rows: &mut BTreeMap<(u16, &'a str), Recent>) {
+        let recent = |at: u64| now.saturating_sub(at) < MESH_MS;
+        for (&channel, nodes) in &self.channels {
+            let mut include = |id: &'a str, last: u64, hop: Option<(u16, u64)>| {
+                let row = rows.entry((channel, id)).or_default();
+                row.mhz = 2405 + (channel - 11) * 5;
+                row.last = row.last.max(last);
+                if let Some((dst, at)) = hop {
+                    row.peers.insert(dst, at);
+                }
+            };
+            for (id, node) in nodes {
+                if !recent(node.last) {
+                    continue;
+                }
+                if id.ends_with("/0000") {
+                    include(id, node.last, None);
+                }
+                for (&dst, &at) in &node.hops {
+                    if !recent(at) {
+                        continue;
+                    }
+                    let address = format!("{}/{dst:04X}", &id[..4]);
+                    // Require an independently heard transmitter on this PAN.
+                    let Some((other, heard)) = nodes.get_key_value(&address) else {
+                        continue;
+                    };
+                    if !recent(heard.last) {
+                        continue;
+                    }
+                    include(id, node.last, Some((dst, at)));
+                    include(other, heard.last, None);
+                }
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Radio {
@@ -45,6 +125,7 @@ impl Radio {
 #[derive(Default)]
 pub struct Live {
     heard: VecDeque<Seen>,
+    mesh: Mesh,
     audio: VecDeque<audio::Interval>,
     pub wifi: VecDeque<Arc<wifi::Window>>,
 }
@@ -65,6 +146,22 @@ struct Seen {
     peer: Option<u16>,
 }
 impl Live {
+    pub fn restore_mesh(&mut self, db: &Store, channels: &[u16], t: u64) -> Result<()> {
+        db.visit_listens(t.saturating_sub(MESH_MS + 3000), |w| {
+            if !channels.iter().any(|&ch| 2405 + (ch - 11) * 5 == w.mhz) {
+                return;
+            }
+            for (id, (_, last)) in &w.counts {
+                self.mesh.observe(w.mhz, id, *last, None);
+                if let Some(hops) = w.hops.get(id) {
+                    for (&dst, &at) in hops {
+                        self.mesh.observe(w.mhz, id, at, Some(dst));
+                    }
+                }
+            }
+        })
+    }
+
     pub fn audio_interval(&mut self, interval: &audio::Interval) {
         // At one sample every two seconds this covers the sender window.
         if self.audio.len() >= 160 {
@@ -106,6 +203,7 @@ impl Live {
     }
 
     pub fn seen(&mut self, at: u64, mhz: u16, id: &str, meta: Option<String>, peer: Option<u16>) {
+        self.mesh.observe(mhz, id, at, peer);
         if self.heard.len() >= 8192 {
             self.heard.pop_front();
         }
@@ -117,7 +215,7 @@ impl Live {
             peer,
         });
     }
-    fn senders(&self, t: u64) -> Vec<Value> {
+    fn senders(&self, t: u64, topology: bool) -> Vec<Value> {
         let mut senders = BTreeMap::<(u16, &str), Recent>::new();
         for h in &self.heard {
             let age = t.saturating_sub(h.at);
@@ -143,6 +241,9 @@ impl Live {
                 *last = (*last).max(h.at);
             }
             talkers::merge(&mut v.meta, h.meta.as_deref(), channel == 0);
+        }
+        if topology {
+            self.mesh.include(t, &mut senders);
         }
         let mut rows: Vec<_> = senders.iter().collect();
         rows.sort_by_key(|(_, v)| std::cmp::Reverse(v.last));
@@ -180,6 +281,8 @@ impl Live {
 #[derive(Deserialize)]
 pub struct LiveQuery {
     interval_ms: Option<u64>,
+    #[serde(default)]
+    topology: bool,
 }
 
 pub async fn stream(
@@ -190,9 +293,10 @@ pub async fn stream(
         query.interval_ms.unwrap_or(250).clamp(250, 10_000),
     ));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let topology = query.topology;
     Sse::new(futures_util::stream::unfold(
         (a, timer),
-        |(a, mut timer)| async move {
+        move |(a, mut timer)| async move {
             timer.tick().await;
             let t = now();
             let mut bins = Vec::new();
@@ -204,7 +308,11 @@ pub async fn stream(
             }
             let (mut senders, windows, audio) = {
                 let live = a.live.lock().unwrap();
-                (live.senders(t), live.wifi.clone(), live.audio_report(t))
+                (
+                    live.senders(t, topology),
+                    live.wifi.clone(),
+                    live.audio_report(t),
+                )
             };
             let wifi = wifi::summarize(windows.iter().map(Arc::as_ref), t, true, &mut senders);
             let cfg = a.cfg.talkers.as_ref();
@@ -267,6 +375,75 @@ mod tests {
     }
 
     #[test]
+    fn mesh_history_survives_restart_without_faking_activity_or_extending_monitor() {
+        let mut db = Store::open(":memory:").unwrap();
+        // A window from before hops were recorded can still establish
+        // presence, including an isolated coordinator on a different PAN.
+        let old: talkers::Window = serde_json::from_value(json!({
+            "mhz":2475,"ms":3000,"at":1000,
+            "counts":{"ABCD/0000":[1,2200],"1234/0000":[1,2400],"1234/0002":[1,2600]}
+        }))
+        .unwrap();
+        db.save_listen(&old).unwrap();
+        let mut win = talkers::Window {
+            mhz: 2475,
+            at: 1000,
+            ms: 3000,
+            ..Default::default()
+        };
+        win.counts.insert("ABCD/0011".into(), (4, 3000));
+        win.hops.insert(
+            "ABCD/0011".into(),
+            BTreeMap::from([(0, 1800), (2, 1900), (3, 2000)]),
+        );
+        db.save_listen(&win).unwrap();
+        win.mhz = 2425;
+        win.counts.insert("ABCD/0003".into(), (1, 2300));
+        db.save_listen(&win).unwrap();
+
+        let mut restored = Live::default();
+        let t = MESH_MS - 100;
+        restored.restore_mesh(&db, &[25], t).unwrap();
+        assert!(restored.senders(t, false).is_empty());
+        let rows = restored.senders(t, true);
+        assert_eq!(rows.len(), 3);
+        assert!(rows
+            .iter()
+            .all(|r| r["channel"] == 25 && r["count"] == 0 && r["history"] == json!([])));
+        assert_eq!(rows[0]["id"], "ABCD/0011");
+        assert_eq!(rows[0]["peers"], json!([["0000", 1800]]));
+        assert_eq!(rows[1]["id"], "1234/0000");
+        assert!(rows[1].get("peers").is_none());
+        // The hop expires before either endpoint. Only coordinators remain.
+        assert_eq!(restored.senders(MESH_MS + 1800, true).len(), 2);
+        assert!(restored.senders(MESH_MS + 2400, true).is_empty());
+    }
+
+    #[test]
+    fn topology_needs_both_endpoints_and_uses_the_latest_hop() {
+        let mut live = Live::default();
+        live.seen(1000, 2475, "1234/0001", None, Some(0));
+        live.seen(900, 2475, "1234/0001", None, Some(0));
+        live.seen(1100, 2425, "1234/0000", None, None);
+        live.seen(1200, 2475, "2222/0000", None, None);
+        live.seen(1300, 2475, "FFFF/0000", None, None);
+        let t = SENDER_MS + 1500;
+        assert_eq!(live.senders(t, true).len(), 2);
+        live.seen(t, 2475, "1234/0000", None, None);
+        let rows = live.senders(t, true);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["count"], 1);
+        assert_eq!(rows[3]["peers"], json!([["0000", 1000]]));
+        assert_eq!(rows[3]["count"], 0);
+        assert_eq!(live.senders(t, false).len(), 1);
+        live.seen(t + 1, 2475, "1234/0001", None, Some(0));
+        assert_eq!(
+            live.senders(t + 2, true)[0]["peers"],
+            json!([["0000", t + 1]])
+        );
+    }
+
+    #[test]
     fn live_hops_expire_independently_of_the_sender() {
         let mut live = Live::default();
         live.seen(100, 2425, "1234/0001", None, Some(2));
@@ -275,26 +452,28 @@ mod tests {
         live.seen(305, 2430, "1234/0002", None, None);
         live.seen(310, 2425, "2222/0003", None, None);
         live.seen(320, 2425, "1234/0001", None, None);
-        assert!(live.senders(320)[0].get("peers").is_none());
+        assert!(live.senders(320, false)[0].get("peers").is_none());
         live.seen(350, 2425, "1234/0002", None, None);
         live.seen(360, 2425, "1234/0003", None, None);
         live.seen(400, 2425, "1234/0001", None, None);
         assert_eq!(
-            live.senders(400)[0]["peers"],
+            live.senders(400, false)[0]["peers"],
             json!([["0002", 200], ["0003", 300]])
         );
         assert_eq!(
-            live.senders(SENDER_MS + 200)[0]["peers"],
+            live.senders(SENDER_MS + 200, false)[0]["peers"],
             json!([["0003", 300]])
         );
-        assert!(live.senders(SENDER_MS + 300)[0].get("peers").is_none());
+        assert!(live.senders(SENDER_MS + 300, false)[0]
+            .get("peers")
+            .is_none());
     }
     #[test]
     fn quiet_senders_keep_their_identity_but_only_count_the_last_minute() {
         let mut live = Live::default();
         live.seen(1000, 2425, "1234/0001", None, None);
         live.seen(1000, 2402, "02:00:00:00:00:01", Some("Desk".into()), None);
-        let quiet = live.senders(61_000);
+        let quiet = live.senders(61_000, false);
         assert_eq!(quiet.len(), 2);
         for row in quiet {
             assert_eq!(row["last"], 1000);
@@ -302,8 +481,8 @@ mod tests {
             assert_eq!(row["history"], json!([]));
         }
         live.seen(299_000, 2426, "02:00:00:00:00:01", None, None);
-        assert_eq!(live.senders(300_999).len(), 2);
-        let rows = live.senders(301_000);
+        assert_eq!(live.senders(300_999, false).len(), 2);
+        let rows = live.senders(301_000, false);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["mhz"], 2426);
         assert_eq!(rows[0]["history"], json!([[2, 1]]));
@@ -319,7 +498,7 @@ mod tests {
         for i in 2..=102 {
             live.seen(100 + i, 2425, &format!("1234/{i:04X}"), None, None);
         }
-        let rows = live.senders(60_000);
+        let rows = live.senders(60_000, false);
         assert_eq!(rows.len(), 102);
         let busy = rows.iter().find(|r| r["id"] == "1234/0001").unwrap();
         assert_eq!(busy["count"], 12);
