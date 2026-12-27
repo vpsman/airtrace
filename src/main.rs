@@ -255,7 +255,7 @@ fn packet_rounds(a: &App, i: usize, tx: &Recorder, failed: bool) {
     }
     let groups = phase.map(talkers::Settings::groups);
     let started = Instant::now();
-    let mut responded = false;
+    a.radios[i].lock().unwrap().window_completed = false;
     for n in 0..rounds {
         let do_phase = (n + 1) * phases / rounds != n * phases / rounds;
         let do_wifi = (n + 1) * scans / rounds != n * scans / rounds;
@@ -265,8 +265,6 @@ fn packet_rounds(a: &App, i: usize, tx: &Recorder, failed: bool) {
             if let Some(parts) = groups.as_ref().filter(|_| do_phase) {
                 if let Err(e) = talkers::collect_group(a, i, tx, parts[g].iter().copied(), g == 2) {
                     phase_error = Some(e.to_string());
-                } else {
-                    responded = true;
                 }
             }
             if let Some(w) = wifi.filter(|_| do_wifi) {
@@ -274,8 +272,6 @@ fn packet_rounds(a: &App, i: usize, tx: &Recorder, failed: bool) {
                 let channels = &w.channels[g * len / 3..(g + 1) * len / 3];
                 if let Err(e) = wifi::collect_channels(a, i, tx, w, channels) {
                     wifi_error = Some(e.to_string());
-                } else if !channels.is_empty() {
-                    responded = true;
                 }
             }
         }
@@ -287,7 +283,7 @@ fn packet_rounds(a: &App, i: usize, tx: &Recorder, failed: bool) {
             state.wifi_error = wifi_error;
         }
     }
-    if failed && !responded {
+    if failed && !a.radios[i].lock().unwrap().window_completed {
         a.radios[i].lock().unwrap().health.connected = false;
         // A refused connection can fail every window immediately.
         std::thread::sleep(Duration::from_secs(6).saturating_sub(started.elapsed()));
@@ -356,9 +352,8 @@ fn receiver_loop(a: Shared, i: usize, tx: Recorder) {
             s.scanning = false;
             if let Err(e) = &result {
                 s.bins.clear();
-                // In whole-sweep mode a malformed FFT report can still be
-                // followed by working listeners. Keep availability until checked.
-                if !wide {
+                // Whole-sweep mode checks the listeners before going offline.
+                if !r.whole_sweeps {
                     s.health.connected = false;
                 }
                 s.health.progress = 0;

@@ -370,10 +370,34 @@ roaming = true
                 assert exact(s, 10) == bytes.fromhex("e800000002 e400010101")
                 assert exact(s, 12) == bytes.fromhex("020000000002 020000000001")
                 assert not tracking("stop")
-            with server.accept()[0] as s:
-                s.settimeout(3)
-                assert exact(s, 5) == bytes.fromhex("e300000001")
-            print('PASS: batch retry respects Stop tracking')
+            def reply(s, ch):
+                assert exact(s, 5) == struct.pack('>BI', 0xe3, ch)
+                s.sendall(b'RTL0' + bytes(8) + b'AT-WIFI2' + struct.pack('>HHHH', ch, 400, 0, 0))
+
+            # Only the first channel of each group succeeds after the bad FFT.
+            # After the failed I/Q attempt, all six windows succeed.
+            for partial in (True, False):
+                for ch in (1, 3, 5):
+                    with server.accept()[0] as s:
+                        s.settimeout(2)
+                        if not (partial and ch == 1):
+                            assert exact(s, 5) == bytes.fromhex("e800000002")
+                        reply(s, ch)
+                        if not partial:
+                            reply(s, ch + 1)
+                    if partial:
+                        with server.accept()[0] as s:
+                            s.settimeout(2)
+                            assert exact(s, 5) == struct.pack('>BI', 0xe3, ch + 1)
+                with server.accept()[0] as s:
+                    s.settimeout(2)
+                    if partial:
+                        s.sendall(b'RTL0' + bytes(8))
+                    assert exact(s, 5)[0] == (2 if partial else 0xe7)
+                    with urlopen(f'http://127.0.0.1:{port}/api/status', timeout=2) as response:
+                        health = json.load(response)['health'][0]
+                    assert health['connected'] and health['error'] and health['last'] is None
+            print('PASS: batch retry respects Stop tracking and partial packet success keeps receiver online')
         finally:
             p.terminate()
             p.wait(5)

@@ -36,7 +36,7 @@ python3 poe/test_ota.py
 
 The build produces a merged USB image and a signed application for OTA updates. The tests check buffer rotation, transport, the image layout and simulated updates. An intentional signature failure for a corrupted image is expected in the test output. Check the final test result.
 
-**Validation status.** We cross-compiled this revision for the ESP32-S3 with the pinned dependencies. Signature verification, both image checksums, four host tests and nine OTA client tests passed. Two receivers installed the signed update over the air. Both confirmed the new slot after checks of I/Q streaming, phase capture and Wi-Fi reports on channels 1–13. Hardware rollback, power loss and RF performance remain unverified.
+**Validation status.** We cross-compiled this revision for the ESP32-S3 with the pinned dependencies. Signature verification, both image checksums, four host tests and nine OTA client tests passed. In an earlier firmware trial, two receivers installed a signed update over the air. Both confirmed the new slot after checks of I/Q streaming, phase capture and Wi-Fi reports on channels 1–13. Hardware rollback, power loss and RF performance remain unverified.
 
 Keep `keys/`, `build-poe/` and all images private. See [Wi-Fi activity](../docs/guide.md#wi-fi-activity) to enable optional discovery of additional clients.
 

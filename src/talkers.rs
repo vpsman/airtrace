@@ -220,7 +220,7 @@ pub fn collect_group(
     let capture = |(mhz, ms)| {
         state.lock().unwrap().tuning = Some(mhz);
         let result = listen(a, &a.cfg.receiver[i], mhz, ms);
-        state.lock().unwrap().tuning = None;
+        state.lock().unwrap().finish_window(result.is_ok());
         let mut w = result.map_err(|e| anyhow::anyhow!("{mhz} MHz · {e}"))?;
         w.rx = Some(i);
         submit(tx, Recording::Listen(w));

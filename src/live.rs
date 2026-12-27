@@ -94,6 +94,7 @@ pub struct Radio {
     pub bins: Vec<i8>,
     pub scanning: bool,
     pub tuning: Option<u16>,
+    pub window_completed: bool,
     pub survey_channel: u16,
     pub error: Option<String>,
     pub wifi_error: Option<String>,
@@ -116,6 +117,15 @@ impl App {
     }
 }
 impl Radio {
+    pub fn finish_window(&mut self, success: bool) {
+        self.tuning = None;
+        if success {
+            // Even a quiet window confirms the receiver is responding.
+            self.window_completed = true;
+            self.health.connected = true;
+        }
+    }
+
     fn status(&self, a: &App, i: usize) -> Value {
         json!({"start":self.start,"scanning":self.scanning,"tuning":self.tuning,"error":self.error.as_ref().or(self.wifi_error.as_ref()),"wifi_error":self.wifi_error,
             "receiver":a.cfg.receiver[i].name,"connected":self.health.connected,

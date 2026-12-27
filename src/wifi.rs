@@ -295,7 +295,7 @@ pub fn collect_channels(
             // ordinary single requests, without a sequence prefix.
             sample(&mut connect(r.address)?, false)
         })();
-        state.lock().unwrap().tuning = None;
+        state.lock().unwrap().finish_window(result.is_ok());
         let w = result.map_err(|e| anyhow::anyhow!("Wi-Fi ch {ch} · {e}"))?;
         let mut live = a.live.lock().unwrap();
         while live.wifi.len() >= 512
