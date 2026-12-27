@@ -256,10 +256,36 @@ try {
   assert.equal(await p.inputValue("#liveSize"), "16");
   assert.equal(await p.inputValue("#liveInterval"), "2000");
   assert.equal(await rows.count(), 16);
+  await p.click("#liveNext");
+  const snapshot = await rows.allInnerTexts();
   await p.click("#pause");
   assert(await p.isHidden("#liveInterval"));
-  assert(await p.isHidden("#airNow"));
+  assert(await p.isVisible("#airNow"));
   assert(await p.isVisible("#waterfall"));
+  assert(await p.isVisible("#senderSnapshot"));
+  assert.equal(
+    await p.innerText("#senderSnapshot"),
+    await p.evaluate(() => "Paused at " + dateTime(progress.now)),
+  );
+  await p.evaluate(() => window.emit(2)); // A queued message from the closed stream.
+  await p.click("#prev");
+  await p.click("[data-page=channels]");
+  await p.click("[data-page=monitor]");
+  assert.deepEqual(await rows.allInnerTexts(), snapshot);
+  await p.click("#liveBack");
+  assert.match(await p.innerText("#liveRange"), /1–16 of 124/);
+  await p.selectOption("#liveGroup", "ble");
+  assert.equal(await p.locator("#liveRows .heard.ble").count(), 10);
+  await p.selectOption("#liveGroup", "all");
+  await p.click("#pause");
+  await p.evaluate(() => window.emit(2));
+  assert(await p.isHidden("#senderSnapshot"));
+  assert(await p.isVisible("#liveInterval"));
+  assert.equal(await rows.count(), 2);
+  await p.click("#liveFocus");
+  await p.click("#pause");
+  assert(await p.isHidden("#spectrum"));
+  assert(await p.isVisible("#senderSnapshot"));
   assert.deepEqual(errors, []);
   console.log(
     "PASS monitor sizing, paging, focus, responsive layout, saved settings and playback",
