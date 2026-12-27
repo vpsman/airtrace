@@ -70,7 +70,8 @@ try {
     if (!localStorage.getItem("airtrace.profile.v1"))
       localStorage.setItem("airtrace.senderNames.v1", JSON.stringify(labels));
     window.EventSource = class {
-      constructor() {
+      constructor(url) {
+        this.url = url;
         const bins = [1090, 820].map((n, k) =>
           Array.from({ length: n }, (_, i) =>
             Math.round(
@@ -125,6 +126,8 @@ try {
   }
   assert.equal(await p.locator("#range option").count(), 70);
   assert(await p.isVisible(".tools #liveInterval"));
+  assert.equal(await p.inputValue("#liveInterval"), "250");
+  assert.equal(await p.evaluate(() => stream.url), "/api/live?interval_ms=250");
   assert.match(await p.innerText("#liveTotal"), /124 senders in 5 min .* in 60 s/);
   assert.deepEqual(
     await p.evaluate(() => {
@@ -255,6 +258,7 @@ try {
   await p.waitForSelector(".heard", { timeout: 11000 });
   assert.equal(await p.inputValue("#liveSize"), "16");
   assert.equal(await p.inputValue("#liveInterval"), "2000");
+  assert.equal(await p.evaluate(() => stream.url), "/api/live?interval_ms=2000");
   assert.equal(await rows.count(), 16);
   await p.click("#liveNext");
   const snapshot = await rows.allInnerTexts();

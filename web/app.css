@@ -1501,7 +1501,8 @@ body:has(#monitor.senderFocus:not([hidden])) #range {
 }
 .identity b {font-weight: 600}
 #liveRows .identity .summaryLine {white-space:nowrap}
-#liveRows .identity .senderTitle b {flex:1 1 70px}
+.streamer .identity {flex: 1}
+.identity .senderTitle {line-height: 1.25}
 .identity small {
   font-size: 11px;
   color: #a5b3c6;
@@ -1903,6 +1904,10 @@ body:has(#monitor.senderFocus:not([hidden])) #range {
   background: #53e4c311;
   border: 1px solid #53e4c339;
 }
+.streamer .sender {
+  font-size: 13px;
+  font-weight: 500;
+}
 .streamer .heard,
 .streamer .sender,
 .streamer .pin {
@@ -1938,69 +1943,52 @@ body:has(#monitor.senderFocus:not([hidden])) #range {
   }
 }
 .senderTitle {
+  min-height: 1lh;
   display: flex;
-  gap: 6px 10px;
   align-items: center;
-  flex-wrap: wrap;
+  gap: 0.5em;
   min-width: 0;
+  container-type: inline-size;
 }
-.senderTitle b {
-  min-width: 0;
+.senderTitle b,
+.senderFocus .identity .senderTitle b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.addressMask {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 7px;
-  min-height: 26px;
-  max-width: 100%;
-  border: 1px solid #37608b;
-  border-radius: 6px;
-  background: #152b46;
-  color: #a1d1ff;
-  font: 600 11px/1.35 var(--mono);
-  text-align: left;
+button.addressMask {
+  display: block;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  min-width: min(3.5em, 35%);
 }
-.addressMask svg {
-  width: 14px;
-  height: 14px;
-  flex: none;
-}
-.addressMask i {
-  letter-spacing: 1px;
-  color: #77b9ff;
-  filter: blur(1.5px);
-}
-.addressMask:hover,
-.addressMask:focus-visible {
-  background: #22456c;
-  border-color: #74aff2;
+.addressMask[aria-pressed="false"]::before {
+  content: "88:88:88:88:88:88";
+  display: block;
+  width: 6em;
+  filter: blur(3px);
 }
 .addressMask[aria-pressed="true"] {
-  color: #ecf6ff;
-  background: #214b79;
+  flex: none;
+  font-family: var(--mono);
+  font-size: min(1em, 9cqi);
 }
-.addressMask span,
-#inventory .addressMask span {
-  color: inherit;
-  overflow-wrap: anywhere;
+@container (max-width: 13em) {
+  .senderTitle:has(.addressMask[aria-pressed="true"]) > b {
+    display: none;
+  }
 }
 .streamer #inventory > div {
-  grid-template-columns: minmax(0, 1fr) minmax(110px, 1fr) minmax(90px, auto);
+  grid-template-columns: minmax(0, 1fr) fit-content(50%);
 }
-@media (max-width: 620px) {
-  .streamer #inventory > div {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .streamer #inventory > div > span:nth-child(2) {
-    grid-column: 1;
-    grid-row: 2;
-  }
-  .streamer #inventory > div > span:last-child {
-    grid-column: 2;
-    grid-row: 1/3;
-    max-width: 116px;
-  }
+#inventory .senderTitle {
+  color: inherit;
 }
 
 /* Identity filters count the sender addresses in the current selection. */

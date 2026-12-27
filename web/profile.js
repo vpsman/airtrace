@@ -20,7 +20,7 @@ const Profiles = (() => {
     networks: {},
     overrides: {},
     map: { positions: [], image: null, ratio: 1.7 },
-    preferences: { liveInterval: "1000", liveSort: "frames", liveSize: "12" },
+    preferences: { liveInterval: "250", liveSort: "frames", liveSize: "12" },
   });
   const record = (v) => !!v && typeof v === "object" && !Array.isArray(v);
   const text = (v) => typeof v === "string" && v.length <= 120;

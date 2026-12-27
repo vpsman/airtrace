@@ -1,0 +1,280 @@
+"use strict";
+
+// Browser-only data source for both ?demo and the standalone dashboard.
+// A sweep's completion time seeds its samples, so live traces, replay and
+// events agree even after the user jumps back and forth through history.
+function createDemo() {
+  const step = 8000,
+    scan = 12500,
+    bins = 1670;
+  const receivers = [
+    { name: "Demo A", description: "Studio", address: "192.0.2.10:1234" },
+    { name: "Demo B", description: "Kitchen", address: "192.0.2.11:1234" },
+  ];
+  const profile = Profiles.empty();
+  const ap = "02:00:00:00:00:01",
+    laptop = "02:00:00:00:00:02";
+  profile.apGroups = [{ id: "home", name: "Home", aps: [ap] }];
+  profile.networks = {
+    UniFi: {
+      devices: [
+        { name: "Studio AP", role: "ap", mac: ap },
+        { name: "Work laptop", role: "client", mac: laptop },
+      ],
+      links: {
+        [laptop]: {
+          ap: "Studio AP",
+          bssid: ap,
+          ssid: "Garden Wi-Fi",
+          at: Date.now() - 45000,
+          timed: true,
+          disconnected: false,
+        },
+      },
+    },
+    Zigbee2MQTT: {
+      channel: 15,
+      pan: "A132",
+      devices: [
+        { name: "Desk lamp", nwk: "8273", model: "Dimmable light" },
+        { name: "Hall motion", nwk: "313C", model: "Motion sensor" },
+        { name: "Kitchen sensor", nwk: "12AB", model: "Temperature" },
+      ],
+    },
+    Bluetooth: {
+      devices: [
+        { name: "Headphones", mac: "DE:00:00:00:00:01", model: "Audio" },
+        { name: "Bike tracker", mac: "DE:00:00:00:00:02", model: "Tracker" },
+      ],
+    },
+  };
+
+  const stations = [
+    { activity: 50, id: ap, wifi: "ap", ssid: "Garden Wi-Fi", channel: 6, mhz: 2437 },
+    { activity: 34, id: laptop, wifi: "client", channel: 6, mhz: 2437 },
+    { activity: 25, id: "02:00:00:00:00:03", wifi: "ap", ssid: "Workshop", channel: 1, mhz: 2412 },
+    { activity: 6, id: "02:00:00:00:00:04", wifi: "client", channel: 1, mhz: 2412 },
+    { activity: 12, id: "02:00:00:00:00:05", wifi: "ap", ssid: "Guest", channel: 11, mhz: 2462 },
+    { activity: 28, id: "A132/8273", channel: 15, mhz: 2425 },
+    { activity: 5, id: "A132/313C", channel: 15, mhz: 2425 },
+    { activity: 9, id: "A132/12AB", channel: 15, mhz: 2425 },
+    { activity: 11, id: "CAFE/180B", channel: 25, mhz: 2475 },
+    { activity: 39, id: "DE:00:00:00:00:01", channel: 0, mhz: 2402 },
+    { activity: 18, id: "DE:00:00:00:00:02", channel: 0, mhz: 2426 },
+    { activity: 15, id: "DE:00:00:00:00:03", channel: 0, mhz: 2480, meta: "Kitchen speaker" },
+    { activity: 8, id: "DE:00:00:00:00:04", channel: 0, mhz: 2402 },
+  ];
+  // Seed each second independently so activity bars scroll with the clock.
+  function traffic(now, minutes = 1) {
+    const second = Math.floor(now / 1000);
+    // Each station repeats a different pattern over 97 seconds. Count full
+    // repeats in one pass, including for the 24-hour rankings.
+    const senders = stations.map(({ activity, ...station }, i) => {
+      const history = [];
+      let count = 0,
+        windows = 0,
+        last;
+      for (let age = 0; age < 97; age++) {
+        const v = ((second - age) * (17 + i) + i * 31) % 97;
+        if (v >= activity) continue;
+        const frames = 1 + (v % (station.wifi ? 13 : 7));
+        if (age < 60) history.push([age, frames]);
+        last ??= (second - age) * 1000;
+        const repeats = Math.ceil((minutes * 60 - age) / 97);
+        count += frames * repeats;
+        windows += repeats;
+      }
+      const beacons = station.wifi === "ap" ? Math.round(count * 0.55) : 0;
+      return {
+        ...station,
+        history,
+        last,
+        count,
+        windows,
+        ms: (station.wifi ? 10000 : station.channel ? 30000 : 15000) * minutes,
+        data: count - beacons,
+        beacons,
+        retries: Math.floor(count / 23),
+      };
+    });
+    const at = Math.floor(now / 2000) * 2000;
+    const history = Array.from({ length: 30 }, (_, i) => {
+      const n = at / 2000 - i;
+      return [i * 2 + Math.floor((now - at) / 1000), 730 + [0, 2, 8][n % 3], 590 + (n % 15) * 2];
+    });
+    const total = (k) => history.reduce((sum, h) => sum + h[k], 0) * minutes;
+    const audio = {
+      at,
+      last_ack: at,
+      history,
+      fresh: true,
+      ms: 60000 * minutes,
+      tx: total(1),
+      ack: total(2),
+    };
+    return { senders, audio };
+  }
+
+  const audioAt = (at) => ({
+    at,
+    acked: 302,
+    retry: 17.6,
+    lost: 0,
+    rssi: -67,
+    channels: [
+      2402, 2404, 2410, 2412, 2414, 2420, 2424, 2426, 2430, 2436, 2442, 2448, 2452, 2468, 2470,
+      2472,
+    ],
+  });
+  const bursts = [
+    { mhz: 2402, kind: "ble", channel: 37, why: "Short advertising burst" },
+    { mhz: 2425, kind: "zigbee", channel: 15, why: "Narrow burst on a Zigbee channel" },
+    { mhz: 2444.5, kind: "unknown", why: "Narrow peak between channels" },
+    { mhz: 2475, kind: "zigbee", channel: 25, why: "Narrow burst on a Zigbee channel" },
+    { mhz: 2480, kind: "ble", channel: 39, why: "Short advertising burst" },
+  ];
+  const cache = new Map();
+  function frame(t) {
+    if (cache.has(t)) return cache.get(t);
+    const n = t / step,
+      rx = n % 2;
+    let seed = n;
+    const random = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const samples = [];
+    const power = rx ? [14, 22, 31] : [22, 33, 15];
+    // The radio measures adjacent groups of four bins together. Some hops
+    // land in a Wi-Fi transmission, others only see background noise.
+    for (let i = 0; i < bins; i += 4) {
+      const x = i / 20;
+      const channel = Math.min(2, Math.round((x - 12) / 25));
+      const distance = Math.abs(x - (12 + channel * 25));
+      const wifi =
+        distance < 10 && random() < 0.28 + 0.12 * Math.sin(n + channel)
+          ? power[channel] * (0.5 + random() * 0.5)
+          : 0;
+      const base = -87 + rx * 3 + random() * 5 + wifi;
+      for (let j = 0; j < 4 && samples.length < bins; j++)
+        samples.push(Math.round(base + random() * 6 - 3));
+    }
+    const burst = bursts[n % bursts.length];
+    const peak = Math.round((burst.mhz - 2400) * 20);
+    const db = 34 + Math.floor(random() * 12);
+    const floor = [...samples].sort((a, b) => a - b)[bins / 2];
+    for (let j = -5; j <= 5; j++) samples[peak + j] = floor + db - 4 * Math.abs(j);
+    const busy = Math.round((100 * samples.filter((x) => x >= floor + 9).length) / bins);
+    const rows = [null, null];
+    rows[rx] = { bins: samples, floor, busy, elapsed: scan };
+    const event = { t, rx, peak, lo: peak - 4, hi: peak + 4, db };
+    const result = { t, rows, events: [event], audio: audioAt(t) };
+    if (cache.size >= 128) cache.delete(cache.keys().next().value);
+    cache.set(t, result);
+    return result;
+  }
+
+  function radios(now) {
+    return receivers.map((r, i) => {
+      const end = Math.floor((now - i * step) / (2 * step)) * 2 * step + i * step;
+      const start = end + 2 * step - scan;
+      const scanning = now >= start;
+      const tuning = scanning ? null : stations[(end / step) % stations.length].mhz;
+      const progress = scanning ? Math.floor(((now - start) / scan) * bins) : bins;
+      return {
+        receiver: r.name,
+        connected: true,
+        enabled: true,
+        last: end,
+        start: scanning ? start : end - scan,
+        scanning,
+        tuning,
+        progress,
+      };
+    });
+  }
+  function snapshot() {
+    const now = Date.now(),
+      state = radios(now);
+    return {
+      now,
+      radios: state,
+      ...traffic(now),
+      bins: state.map((r, i) => frame(r.start + scan).rows[i].bins.slice(0, r.progress)),
+    };
+  }
+  function read(path, { before = Date.now(), after = 0, minutes = 60 }) {
+    const now = Date.now(),
+      last = Math.floor(now / step) * step;
+    const first = last - 86400000;
+    const end = Math.min(last, Math.floor(before / step) * step);
+    switch (path) {
+      case "status":
+        return {
+          now,
+          first,
+          last,
+          receivers: structuredClone(receivers),
+          health: radios(now),
+          zigbee_channels: [15, 25],
+          busy: 9,
+          threshold: 17,
+          days: 1,
+          mqtt: "Disabled",
+          roaming: false,
+        };
+      case "frames":
+      case "events": {
+        const out = [];
+        const start = after ? (Math.floor(after / step) + 1) * step : end - 119 * step;
+        for (let t = Math.max(first, start); t <= end && out.length < 120; t += step)
+          out.push(frame(t));
+        return path === "frames" ? out : out.reverse().flatMap((f) => f.events);
+      }
+      case "devices":
+        return { enabled: true, devices: [], audio: audioAt(now) };
+      case "talkers":
+        return {
+          ...traffic(now, +minutes),
+          latest: now,
+          radios: radios(now),
+          sampled: [52500 * minutes, 52500 * minutes],
+          coverage: {
+            2425: 30000 * minutes,
+            2475: 30000 * minutes,
+            2402: 5000 * minutes,
+            2426: 5000 * minutes,
+            2480: 5000 * minutes,
+          },
+          wifi: { coverage: { 1: 10000 * minutes, 6: 10000 * minutes, 11: 10000 * minutes } },
+        };
+      case "activity": {
+        const times = Array.from({ length: 60 }, (_, i) => end - (59 - i) * step);
+        const signals = times
+          .slice(-bursts.length)
+          .reverse()
+          .map((t) => ({
+            ...bursts[(t / step) % bursts.length],
+            ...frame(t).events[0],
+            last: t,
+            hits: times.length / bursts.length,
+          }));
+        return { times, signals, coverage: receivers.map(() => ({ timed: 30, rows: 30 })) };
+      }
+      default:
+        throw Error("Unknown simulated data source");
+    }
+  }
+  function stream(interval, receive) {
+    const update = () => receive(snapshot());
+    const timer = setInterval(update, interval);
+    const first = setTimeout(update, 0);
+    return {
+      close() {
+        clearTimeout(first);
+        clearInterval(timer);
+      },
+    };
+  }
+  return { profile, read, stream };
+}

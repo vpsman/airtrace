@@ -270,6 +270,10 @@ try {
     ),
     original,
   );
+  const liveHeights = () =>
+    p.locator("#liveRows .heard").evaluateAll((rows) => rows.map((r) => r.offsetHeight));
+  await p.waitForSelector(".heard");
+  const normalHeights = await liveHeights();
   await p.click("#settings");
   await reload("#privacyToggle");
   await p.waitForSelector("#privacyBadge");
@@ -316,6 +320,29 @@ try {
     .locator(".heard")
     .filter({ hasText: "PrivateLabel" })
     .locator(".addressMask");
+  assert.deepEqual(await liveHeights(), normalHeights);
+  // Changing the address must have no effect on the pixels of the mask.
+  const pixels = await windowSensor.screenshot();
+  const changeAddress = (address) => p.evaluate((value) => {
+    progress.senders[0].meta = value;
+    paintNow();
+  }, address);
+  await changeAddress("FFFFFFFFFFFFFFFF");
+  assert.equal(await windowSensor.textContent(), "");
+  assert((await windowSensor.screenshot()).equals(pixels));
+  await changeAddress("0011223344556601");
+  const checkReveal = async (button, row) => {
+    const height = () => button.evaluate((b, selector) => b.closest(selector).offsetHeight, row);
+    const masked = await height();
+    await button.click();
+    assert.equal(await height(), masked);
+    assert(await button.evaluate((b) => b.scrollWidth <= b.clientWidth));
+  };
+  const viewport = p.viewportSize();
+  await p.setViewportSize({ width: 320, height: 800 });
+  await checkReveal(watch, ".heard");
+  await p.keyboard.press("Escape");
+  await p.setViewportSize(viewport);
   await watch.click();
   assert.match(await watch.innerText(), /11:22:33:44:55:66/);
   await p.evaluate(() => {
@@ -351,7 +378,7 @@ try {
         .locator("#inventory>div")
         .filter({ hasText: "PrivateWatch" })
         .locator(".addressMask");
-      await savedWatch.click();
+      await checkReveal(savedWatch, "#inventory > div");
       assert.match(await savedWatch.innerText(), /11:22:33:44:55:66/);
       await p.evaluate(() => window.dispatchEvent(new Event("blur")));
       await clean();
@@ -359,7 +386,7 @@ try {
         .locator(".sender")
         .filter({ hasText: "PrivateWatch" })
         .locator(".addressMask");
-      await rankedWatch.click();
+      await checkReveal(rankedWatch, ".sender");
       assert.match(await rankedWatch.innerText(), /11:22:33:44:55:66/);
       await p.waitForFunction(
         () => !document.querySelector('[aria-pressed="true"].addressMask'),
