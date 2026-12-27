@@ -163,11 +163,11 @@ function createAirtime() {
       name: ranked.some((s) => s !== r && s.name === r.name) ? "#" + r.rank + " " + r.name : r.name,
       amount: r[metric],
     }));
-    if (ranked.length > 4)
+    if (all.length > groups.length)
       groups.push({ name: "Others", amount: total - sum(groups.map((g) => g.amount)) });
     for (const g of groups) g.values = Array(data.size).fill(0);
     all.forEach((r, i) => {
-      const g = groups[Math.min(i, 4)];
+      const g = groups[Math.min(i, groups.length - 1)];
       for (const [slot, pair] of Object.entries(r.series))
         g.values[slot] += pair[metric === "us" ? 1 : 0];
     });
@@ -208,6 +208,15 @@ function createAirtime() {
       </div>`;
   }
 
+  const plot = $("airChart"), tip = $("airTip");
+  let inspect;
+  plot.addEventListener("focusin", (e) => {
+    const previous = plot.querySelector('button[tabindex="0"]');
+    if (previous) previous.tabIndex = -1;
+    e.target.tabIndex = 0;
+    inspect(e.target);
+  });
+  plot.addEventListener("focusout", () => (tip.hidden = true));
   function chart(groups) {
     const { start, origin = start, step, size, now } = data;
     const coverage = data.coverage.filter(matches);
@@ -216,8 +225,7 @@ function createAirtime() {
     const unit = metric === "us" ? "airtime" : "frames";
     $("airTrendTitle").textContent = "Captured " + unit + " · " + value(total);
     $("airResolution").textContent = step / 3600000 + "h intervals";
-    const tip = $("airTip");
-    tip.hidden = true;
+    const inspecting = !tip.hidden;
     const columns = amounts.map((amount, i) => {
       const from = Math.max(start, origin + i * step), to = Math.min(now, origin + (i + 1) * step);
       const gap = !coverage.some((c) => c.ms[i] > 0);
@@ -232,20 +240,19 @@ function createAirtime() {
         aria-label="${label} · ${gap ? "No samples" : value(amount) + " " + unit}">${segments}</button>` };
     });
     const labels = Array.from({ length: 5 }, (_, i) => {
-      const t = i === 4 ? now : Math.max(start, origin + i * size * step / 4);
+      const slot = Math.round(i * (size - 1) / 4);
+      const t = Math.max(start, origin + slot * step);
       return `<span>${days === 1 ? clock(t).slice(0, 5) : dateTime(t).split(" ").slice(0, 2).join(" ")}</span>`;
     });
     const scale = [max, max / 2, 0].map((n) =>
       `<span>${n ? metric === "us" ? duration(n) : compact.format(n) : "0"}</span>`);
-    const plot = $("airChart");
-    refreshButtons(plot, `<div class="airAxis">${scale.join("")}</div>
-      <div class="airBars">${columns.map((c) => c.bar).join("")}</div>
-      <div class="airTicks">${labels.join("")}</div>`);
     $("airLegend").innerHTML = groups.map((g, i) =>
       `<span style="--tone:${tone(i)}"><i></i>${esc(g.name)}</span>`).join("");
-    function inspect(e) {
-      const b = e.target.closest("button");
-      if (!b) return;
+    inspect = (b) => {
+      if (!b || !columns[b.dataset.slot]) {
+        tip.hidden = true;
+        return;
+      }
       tip.innerHTML = columns[+b.dataset.slot].html;
       tip.hidden = false;
       const panel = $("airTrend").getBoundingClientRect();
@@ -256,21 +263,20 @@ function createAirtime() {
       const above = panel.bottom + tip.offsetHeight > innerHeight && panel.top > tip.offsetHeight;
       tip.style.top = x >= 6 ? "" : above ? -tip.offsetHeight + "px" : "100%";
       tip.style.left = (x < 6 ? room / 2 : x) + "px";
-    }
-    plot.onpointerover = inspect;
-    plot.onpointerleave = () => (tip.hidden = true);
-    for (const b of plot.querySelectorAll("button")) {
-      b.onfocus = inspect;
-      b.onblur = () => (tip.hidden = true);
-    }
+    };
+    plot.onpointerover = (e) => inspect(e.target.closest("button"));
+    plot.onpointerleave = () => inspect(plot.querySelector("button:focus-visible"));
+    refreshButtons(plot, `<div class="airAxis">${scale.join("")}</div>
+      <div class="airBars">${columns.map((c) => c.bar).join("")}</div>
+      <div class="airTicks">${labels.join("")}</div>`);
+    if (inspecting) inspect(plot.querySelector("button:focus") || plot.querySelector("button:hover"));
+    else tip.hidden = true;
     plot.onkeydown = (e) => {
       if (e.key === "Escape") tip.hidden = true;
       const target = e.key === "ArrowRight" ? e.target.nextElementSibling :
         e.key === "ArrowLeft" ? e.target.previousElementSibling : null;
       if (target) {
         e.preventDefault();
-        e.target.tabIndex = -1;
-        target.tabIndex = 0;
         target.focus();
       }
     };

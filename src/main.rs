@@ -506,10 +506,12 @@ async fn status(State(a): State<Shared>, Query(p): Query<Params>) -> Web {
         })));
     }
     let (first, last) = a.db.lock().unwrap().bounds().map_err(fail)?;
+    let zigbee2mqtt_channel = a.devices.lock().unwrap().channel;
     Ok(Json(json!({
         "now": now(), "demo": false, "first": first, "last": last,
         "receivers": a.cfg.receiver, "health": a.health(),
         "zigbee_channels": a.cfg.talkers.as_ref().map(|t| t.channels()),
+        "zigbee2mqtt_channel": zigbee2mqtt_channel,
         "zigbee_fixed_channels": a.cfg.talkers.as_ref().map(|t| t.fixed_channels()),
         "zigbee_survey_receivers": a.cfg.talkers.as_ref().map(|t| &t.survey_receivers),
         "roaming": a.roaming.lock().unwrap().is_some(),

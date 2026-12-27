@@ -3100,8 +3100,8 @@ const liveZigbee = () =>
   feed.devices?.filter((d) => d.source === "Zigbee2MQTT") || [];
 const networkChannel = (src, history) =>
   saved[src]?.channel ||
+  (src === "Zigbee2MQTT" && (info?.zigbee2mqtt_channel || liveZigbee()[0]?.channel)) ||
   (history ? history.networks?.[src] :
-    (src === "Zigbee2MQTT" && liveZigbee()[0]?.channel) ||
     streamNetworks?.[src] || counts?.networks?.[src] || progress?.networks?.[src]);
 const link = () => (paused ? cur()?.audio : feed.audio);
 const nearHop = (fc) => link()?.channels.some((v) => Math.abs(v - fc) <= 1);
@@ -3195,9 +3195,10 @@ function observedPans(history) {
       if (net.pan !== "FFFF") result.set(src, net.pan);
       continue;
     }
-    // An omitted IEEE observation could contradict a seemingly unique PAN.
+    // Omitted or conflicting IEEE observations can hide a second PAN.
     // Direct IEEE matches and explicitly saved PANs remain usable.
-    if (history?.others?.some((r) => r.band === "zigbee" && r.channel === channel)) {
+    if (history && (history.others?.some((r) => r.band === "zigbee" && r.channel === channel) ||
+        history.senders.some((r) => r.band === "zigbee" && r.channel === channel && r.meta === ""))) {
       result.set(src, null);
       continue;
     }

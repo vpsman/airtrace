@@ -24,6 +24,16 @@ try {
   await p.keyboard.press("ArrowRight");
   assert(await p.isVisible("#airTip"));
   assert.match(await p.innerText("#airTip"), /Desk lamp/);
+  await p.evaluate(() => airtime.draw());
+  assert(await p.isVisible("#airTip"));
+  // Force the same DOM replacement as a refresh with new counts.
+  await p.evaluate(() => {
+    document.getElementById("airChart").rendered = null;
+    airtime.draw();
+  });
+  assert(await p.isVisible("#airTip"));
+  assert.deepEqual(await p.locator('.airBars [tabindex="0"]').evaluateAll((bars) =>
+    bars.map((b) => [b.dataset.slot, b === document.activeElement])), [["1", true]]);
   await p.keyboard.press("Escape");
   assert(await p.isHidden("#airTip"));
   await p.click("[data-days='1']");
@@ -149,6 +159,27 @@ try {
   assert.doesNotMatch(await p.textContent("#ranking"), /Older device/);
   await p.click("[data-page=devices]");
   assert.doesNotMatch(await p.innerText("#ranking"), /Older device/);
+  // No inventory channel or TOML network label. Use the MQTT bridge channel.
+  // A conflicting identity on a second PAN must block short-address inference.
+  await p.addInitScript(() => {
+    localStorage.removeItem("airtrace.networks.v1");
+    const profile = JSON.parse(localStorage.getItem("airtrace.profile.v1"));
+    profile.networks = { Zigbee2MQTT: profile.networks.ZHA };
+    profile.overrides = {};
+    localStorage.setItem("airtrace.profile.v1", JSON.stringify(profile));
+  });
+  await p.route("**/api/status?*", async (r) => {
+    const status = await (await r.fetch()).json();
+    await r.fulfill({ json: { ...status, zigbee2mqtt_channel: 15 } });
+  });
+  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
+    start: now - 3600000, now, size: 1, step: 3600000, networks: {},
+    coverage: [{ band: "zigbee", channel: 15, ms: [60000] }],
+    senders: [light, { ...light, id: "1234/1234", meta: null }, { ...light, id: "ABCD/9999", meta: "" }],
+  } }));
+  await p.goto((process.argv[2] || "http://127.0.0.1:18787/") + "?test=conflict#airtime");
+  await p.waitForSelector('.airWinner h2:text("Reading light")');
+  assert.doesNotMatch(await p.innerText("#airRows"), /Short match/);
   assert.deepEqual(errors, []);
   console.log("PASS airtime ranking, trends, periods, search, labels, navigation and privacy");
 } finally {
