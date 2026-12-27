@@ -1,6 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const icons = {
+  bars: "M3 20h18M5 16v-5m5 5V4m5 12V8m5 8v-3",
   topology: "M9 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M2 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M16 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M10 8l-4 7m8-7 4 7M8 18h8",
   search: "M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5",
   expand: "M8 4H4v4m12-4h4v4M4 16v4h4m8 0h4v-4",
@@ -363,6 +364,7 @@ window.addEventListener("storage", (e) => {
       }
     }
     if (page === "map") mapData();
+    if (page === "airtime") airtime.draw();
     if (page === "devices") {
       showDevices();
       drawTalkers();
@@ -394,6 +396,7 @@ const iso = (t) =>
     .slice(0, -1);
 const titles = {
   monitor: "Spectrum monitor",
+  airtime: "Airtime leaders",
   topology: "Network topology",
   devices: "Devices & signals",
   channels: "Channel health",
@@ -557,10 +560,12 @@ function changePage(p) {
     stream = null;
     if (page === "topology") topology.leave();
   }
+  if (p === "airtime") window.scrollTo(0, 0);
   page = p;
   $("topControls").hidden = p !== "topology";
+  $("airControls").hidden = p !== "airtime";
   syncStream();
-  const hash = ["devices", "topology"].includes(p) ? "#" + p : "";
+  const hash = ["devices", "topology", "airtime"].includes(p) ? "#" + p : "";
   if (location.hash !== hash)
     history.replaceState(null, "", location.href.split("#")[0] + hash);
   document
@@ -783,7 +788,9 @@ function render() {
     : svg("pause") + "Pause";
   $("mode").textContent =
     "2.4 GHz  /  " +
-    (page === "topology"
+    (page === "airtime"
+      ? (demo ? "SIMULATED HISTORY" : "SENDER HISTORY")
+      : page === "topology"
       ? (demo ? "SIMULATED NETWORKS" : "RADIO NETWORKS")
       : paused
       ? "PLAYBACK"
@@ -815,6 +822,7 @@ function render() {
       : "Waiting for first sweep");
   if (
     !paused &&
+    page !== "airtime" &&
     !demo &&
     info.last &&
     (!online || info.now - info.last > 180000)
@@ -871,6 +879,7 @@ function render() {
   summary();
   if (page === "monitor") draw();
   if (page === "channels") channels();
+  if (page === "airtime") airtime.refresh();
   if (page === "devices") refreshDevices();
   if (page === "map") mapData();
 }
@@ -922,6 +931,7 @@ async function tick() {
     }
     if (!paused || first) render();
     else if (page === "devices") refreshDevices();
+    else if (page === "airtime") airtime.refresh();
     if (
       page === "events" &&
       !oldest &&
@@ -3153,7 +3163,7 @@ async function refreshIdentities() {
     demo ||
     document.hidden ||
     Date.now() < nextIdentityRefresh ||
-    !["monitor", "devices", "topology"].includes(page)
+    !["monitor", "devices", "topology", "airtime"].includes(page)
   )
     return;
   nextIdentityRefresh = Date.now() + 300000;
@@ -3169,6 +3179,7 @@ async function refreshIdentities() {
     nextIdentityRefresh = Date.now() + 30000;
   }
   if (page === "devices" && counts) drawTalkers();
+  if (page === "airtime") airtime.draw();
   if (page === "monitor" && progress) paintNow();
 }
 // A bridge/devices export has short addresses but usually no PAN. Use a
@@ -3732,7 +3743,10 @@ $("liveRows").onclick = $("ranking").onclick = (e) => {
   const r = (
     e.currentTarget === $("liveRows") ? progress : counts
   )?.senders.find((x) => senderKey(x) === key);
-  if (!r) return;
+  if (r) openSender(r);
+};
+function openSender(r) {
+  const key = senderKey(r);
   selectedSender = key;
   $("senderHeading").textContent =
     r.wifi === "ap" ? "Wi-Fi access point" : "Name this sender";
@@ -3782,7 +3796,7 @@ $("liveRows").onclick = $("ranking").onclick = (e) => {
     $("cancelLabel").focus();
     $("labelSender").scrollTop = 0;
   } else $("newName").select();
-};
+}
 function storeLabel(name) {
   const next = { ...labels };
   if (name) next[selectedSender] = name;
@@ -3799,6 +3813,7 @@ function storeLabel(name) {
     document.activeElement.blur();
     paintNow();
   }
+  if (page === "airtime") airtime.draw();
   drawTalkers();
 }
 $("labelForm").onsubmit = (e) => {
@@ -4591,9 +4606,10 @@ const plotObserver = new ResizeObserver(() => draw());
 plotObserver.observe($("spectrum"));
 plotObserver.observe($("waterfall"));
 const topology = createTopology();
+const airtime = createAirtime();
 function openPage() {
   const target = location.hash.slice(1);
-  changePage(["devices", "topology"].includes(target) ? target : "monitor");
+  changePage(["devices", "topology", "airtime"].includes(target) ? target : "monitor");
 }
 window.addEventListener("hashchange", openPage);
 openPage();

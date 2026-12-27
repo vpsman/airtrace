@@ -10,7 +10,7 @@ The project includes two programs. The experimental **ESP32-S3 receiver** captur
 
 ## Try the demo
 
-[Open the interactive demo](https://vpsman.github.io/airtrace/) to explore two simulated receivers and a day of history. Everything runs in your browser. You can try the dashboard without hardware or an installation.
+[Open the interactive demo](https://vpsman.github.io/airtrace/) to explore two simulated receivers with a day of sweeps and 30 days of sender history. Everything runs in your browser. You can try the dashboard without hardware or an installation.
 
 Try **Pause** to freeze the sender list, filter by radio type and step back through the waterfall. Select a peak under **Recent events** to replay it, or select a channel below the spectrum to zoom both plots. **Resume** returns to the moving simulation.
 
@@ -29,6 +29,7 @@ If Airtrace is already running, [open its demo](http://127.0.0.1:8787/?demo) and
 | View | What to look for |
 | --- | --- |
 | Monitor | Compare receivers on the same frequency scale. A moving edge separates fresh samples from the previous sweep. |
+| [Airtime](docs/guide.md#airtime-leaders) | Find the largest share of decoded airtime, compare senders over days or weeks and spot bursts. |
 | [Topology](https://vpsman.github.io/airtrace/#topology) | Explore recent Wi-Fi client links and Zigbee radio hops, inspect Bluetooth advertisers and check the wireless audio link. |
 | Channels | Compare energy in overlapping Wi-Fi, Zigbee, Thread and Bluetooth LE channels. |
 | Events | Inspect new peaks in context and export the displayed events as CSV. |
@@ -48,7 +49,7 @@ For a Waveshare **ESP32-S3-POE-ETH** with 16 MiB flash and 8 MiB octal PSRAM, fo
 | Capability | Receiver requirements |
 | --- | --- |
 | Spectrum, history, channel occupancy and events | An `rtl_tcp` endpoint with an `RTL0` greeting, 250 kS/s unsigned 8-bit I/Q and tuning across 2400–2483.5 MHz |
-| 802.15.4 and BLE advertising counts | Airtrace phase capture extension with `phase_msps = 4` |
+| 802.15.4 and BLE advertising counts and airtime | Airtrace phase capture extension with `phase_msps = 4` |
 | Wi-Fi activity | Airtrace Wi-Fi counters. Version 2 adds broadcast names, version 3 adds managed client links and version 5 adds automatic discovery with no AP or client list. |
 
 The optional extensions are specific to the companion firmware. Leave them disabled on a standard `rtl_tcp` source. Receiver support depends on tuning range and supported sample rates.
@@ -94,7 +95,7 @@ Removing or purging the Debian package leaves the database in place. When retiri
 - **Keep the dashboard private.** Airtrace has no built-in login or TLS. It binds to loopback by default. For remote access, use a trusted tunnel or an authenticated HTTPS reverse proxy. Restrict receiver ports 80 and 1234 to trusted hosts. Anyone who can reach port 1234 can request radio samples and Wi-Fi reports containing sender addresses, broadcast network names and observed client–AP links.
 - The HTTP server accepts `localhost` and literal IP addresses by default. For a DNS name, add `allowed_hosts = ["airtrace.example.invalid"]` above the first TOML section, substituting your exact hostname without scheme, port or wildcard. Restart the server. Only add names you control. These checks limit DNS rebinding. They provide no authentication. Configure any reverse proxy to reject unexpected hostnames before forwarding requests, especially if it rewrites the Host header.
 - Monitor only equipment and networks you are authorised to observe. Optional sender summaries can contain radio addresses, broadcast names and timestamps. The application stores summaries without raw packet payloads or I/Q recordings.
-- Default sweep retention is 14 days. Sender summaries are kept for about a day. Cleanup runs at startup and hourly, even if all receivers are offline. Optional managed Wi-Fi tracking persists its inventory and most recent observations until stopped.
+- Sweeps and hourly sender totals, including radio addresses, follow `retention_days` (14 days by default). Detailed listening windows are kept for about a day. Cleanup runs at startup and hourly, even if all receivers are offline. Optional managed Wi-Fi tracking persists its inventory and most recent observations until stopped.
 - Browser profiles can contain device names, saved Wi-Fi connections, SSIDs, timestamps and a floor plan. Backups are unencrypted. Streamer mode masks selected dashboard details while leaving saved names visible. Review screenshots, logs and exports before sharing them.
 
 ## Development

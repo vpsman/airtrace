@@ -2501,3 +2501,230 @@ body:has(#topology:not([hidden])) {
   body:has(#topology:not([hidden])) h1 {font-size:22px}
   body:has(#topology:not([hidden])) .kicker {font-size:9px;letter-spacing:1px}
 }
+
+/* Sender history */
+@media (min-width:986px) and (max-width:1150px) {
+  nav button i {display:none}
+  .bar {gap:16px}
+}
+@media (max-width:850px) {
+  nav button i {display:none}
+  nav button {font-size:clamp(10px,2.55vw,13px);flex:none}
+  nav {gap:6px;overflow-x:auto}
+}
+#airtime {scroll-margin-top:400px}
+#airNow .foot {flex-wrap:wrap}
+body:has(#airtime:not([hidden])) {
+  .tools, #timeline, #empty, #workspace > aside {display:none}
+  #workspace {grid-template-columns:minmax(0,1fr)}
+  .heading {margin-bottom:10px}
+}
+#airControls,.airSwitch,.airContext,.airSearch,.airDetail,#airLegend,.airIdentity,.airMeter,.airWinner span {
+  display:flex;
+  align-items:center;
+  gap:10px;
+}
+#airControls,.airContext,.airDetail {flex-wrap:wrap}
+body:has(#airtime:not([hidden])) .heading {flex-wrap:wrap}
+.airSwitch {gap:2px;border:1px solid var(--line);background:#111620;border-radius:9px;padding:3px}
+.airSwitch button {
+  justify-content:center;
+  padding:5px 13px;
+  min-height:30px;
+  background:transparent;
+  color:var(--muted);
+  font-weight:600;
+  border:0;
+  border-radius:6px;
+}
+.airSwitch button:hover {color:white}
+.airSwitch button[aria-pressed=true] {color:var(--mint);background:#1a3938}
+#airPeriod button[aria-pressed=true] {background:#303b4f;color:white}
+#airBand {height:38px;max-width:100%;font-size:13px}
+.airContext,#airResolution,.airDetail,.airHelp,#airMessage {color:var(--muted);font-size:13px}
+.airContext {justify-content:space-between;margin-bottom:20px;gap:4px}
+#airDates,#airResolution {font:12px var(--mono)}
+#airMessage {padding:32px;background:var(--panel);border-radius:12px;text-align:center}
+.airOverview {
+  display:grid;
+  grid-template-columns:minmax(375px, .9fr) minmax(0, 1.75fr);
+  gap:18px;
+  margin-bottom:18px;
+}
+#airLeader {
+  display:flex;
+  align-items:center;
+  gap:clamp(18px,2vw,42px);
+  padding:24px;
+  background:radial-gradient(ellipse at 0 0,#1a383a88,transparent 80%),var(--panel);
+  border-color:#284043;
+}
+.airRing {
+  display:grid;
+  place-content:center;
+  text-align:center;
+  position:relative;
+  flex:none;
+  width:clamp(138px,13vw,200px);
+  aspect-ratio:1;
+}
+.airRing svg {width:100%;height:100%;position:absolute;inset:0;transform:rotate(-90deg)}
+.airRing strong {font-size:clamp(25px,2.4vw,38px);letter-spacing:-1.5px;line-height:1.15}
+.airRing small,.airWinner small,.airWinner span {color:var(--muted);font-size:13px}
+.airWinner {min-width:0;overflow-wrap:anywhere}
+.airWinner h2 {display:block;font-size:clamp(20px,1.9vw,30px);letter-spacing:-.8px;line-height:1.15}
+.airWinner span {margin-top:7px;gap:6px}
+.airWinner span svg {width:15px;flex:none}
+.airWinner b {display:block;color:var(--mint);font-size:22px;letter-spacing:-.55px;margin-top:18px}
+#airTrend {position:relative;padding:20px 24px;min-width:0}
+#airChart {margin:21px 0 15px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px}
+.airBars {
+  display:flex;
+  height:142px;
+  background:linear-gradient(to bottom,var(--line) 1px,transparent 1px) 0 0/100% 25%;
+  border-bottom:1px solid #364251;
+}
+.airBars button {
+  flex:1;
+  min-width:0;
+  gap:0;
+  background:transparent;
+  border:0;
+  padding:0 clamp(1px,.13vw,3px);
+  border-radius:0;
+  flex-direction:column-reverse;
+}
+.airBars i {width:100%;flex-shrink:1;box-shadow:inset 0 1px #0b0e1444}
+.airBars i:last-child {border-radius:3px 3px 0 0}
+.airBars button.gap {background:repeating-linear-gradient(-50deg,#ffffff09 0 2px,transparent 2px 7px)}
+.airBars button:is(:hover,:focus-visible) {background-color:#ffffff12;filter:brightness(1.18)}
+.airTicks,.airAxis {display:flex;justify-content:space-between;color:var(--muted);font:11px var(--mono)}
+.airTicks {grid-column:2}
+.airAxis {flex-direction:column;text-align:right;margin:-5px 0}
+#airLegend {gap:18px;font-size:12px;color:#cbd3e0;justify-content:center}
+#airLegend span,#airTip span,.airIdentity b,.airIdentity small {
+  white-space:nowrap;
+  text-overflow:ellipsis;
+  overflow:hidden;
+}
+#airLegend i,#airTip i {
+  height:8px;width:8px;background:var(--tone);border-radius:2px;
+  margin-right:7px;vertical-align:1px;
+}
+#airTip {
+  position:absolute;
+  pointer-events:none;
+  background:#0a0f19f7;
+  border:1px solid #3a475c;
+  box-shadow:0 6px 28px #0006;
+  padding:12px;
+  top:38px;
+  border-radius:8px;
+  font-size:12px;
+  width:min(250px,94%);
+  z-index:1;
+}
+#airTip span {display:block;margin-top:4px;color:#cbd3e0}
+#airTip span b {float:right}
+#airTip .airTipTotal {padding-top:5px;border-top:1px solid var(--line);color:var(--fg)}
+#airCount {font:12px var(--mono);color:var(--muted);background:#222c3a;padding:3px 7px;border-radius:6px}
+.airSearch {position:relative;max-width:50%}
+.airSearch i {position:absolute;left:10px;color:var(--muted)}
+.airSearch input {width:220px;max-width:100%;min-height:32px;padding:5px 10px 5px 34px;background:#0e131c}
+.airGrid {
+  display:grid;
+  align-items:center;
+  grid-template-columns:30px minmax(0,1.65fr) minmax(140px,2fr) minmax(80px,.7fr) minmax(106px,.7fr) minmax(82px,.7fr) minmax(90px,.85fr) 16px;
+  text-align:right;
+  gap:clamp(14px,1.5vw,28px);
+  padding:12px 22px;
+  font:13px var(--mono);
+}
+.framesOnly .airGrid {grid-template-columns:30px minmax(0,1.65fr) minmax(140px,2fr) minmax(80px,.7fr) minmax(106px,.7fr) minmax(90px,.85fr) 16px}
+.framesOnly .airFrames,.airExtra {display:none}
+.airGrid > :is(:nth-child(-n+3),.airPattern) {text-align:left}
+.airHeaders {color:var(--muted);font:500 12px Arial,sans-serif;background:#0f141e;padding-block:10px}
+#airRows details {border-top:1px solid var(--line)}
+#airRows summary {cursor:pointer;list-style:none;outline-offset:-2px}
+#airRows summary::-webkit-details-marker {display:none}
+#airRows details:first-child {background:linear-gradient(90deg,#53e4c309,transparent)}
+#airRows details[open],#airRows summary:hover {background-color:#19212e}
+.airRank,.airMeter b {color:var(--tone)}
+#airRows details:nth-child(n+5) :is(.airMeter b,.airRank) {color:#b3c0d3}
+.airRank {font-weight:600}
+.airIdentity {font:14px/1.4 Arial,sans-serif}
+.airIdentity svg {color:var(--tone);flex:none}
+.airIdentity span {min-width:0}
+.airIdentity b,.airIdentity small {display:block}
+.airIdentity small {font-size:12px;color:var(--muted);margin-top:2px}
+.airMeter > span {flex:1;height:9px;background:#232c3b;border-radius:3px}
+.airMeter i {display:block;height:100%;background:linear-gradient(90deg,color-mix(in srgb,var(--tone) 72%,#0b0e14),var(--tone));border-radius:3px}
+.airMeter b {min-width:6ch;text-align:right}
+.airAmount {font-size:14px}
+.airSpeed,.airFrames,.airChevron {color:#bcc8d8}
+summary .airPattern {height:28px;display:flex;align-items:end;gap:1px}
+.airPattern i {flex:1;background:var(--tone);border-radius:1px;opacity:.85}
+.airDetail {padding:8px 22px 16px 68px;gap:8px 22px}
+.airDetail span {overflow-wrap:anywhere}
+.airDetail button {margin-left:auto;min-height:26px}
+details[open] .airChevron {transform:rotate(90deg)}
+#airMore {margin:5px auto}
+.airHelp {margin:16px 0}
+.airHelp summary {cursor:pointer;width:fit-content}
+.airHelp p {max-width:95ch;margin-top:10px}
+@media(max-width:1080px) {
+  #airLeader {padding:18px;gap:16px}
+  #airTrend {padding:18px 16px}
+  .airOverview {grid-template-columns:minmax(335px,.9fr) minmax(0,1.55fr);gap:12px}
+  #airLegend {gap:10px}
+  #airBoard .airGrid {grid-template-columns:22px minmax(0,1.6fr) minmax(140px,2fr) 90px 108px 16px;padding-inline:14px;gap:10px}
+  #airBoard .airPattern,.airFrames {display:none}
+  .airExtra {display:block}
+}
+@media(max-width:840px) {
+  .airOverview {grid-template-columns:minmax(0,1fr)}
+  #airLeader {justify-content:center;gap:32px}
+  .airRing {width:122px}
+  .airWinner b {margin-top:6px;font-size:19px}
+  .airWinner h2 {font-size:22px}
+  #airControls {width:100%}
+  #airPeriod {margin-left:auto}
+  .airContext {font-size:12px;margin-bottom:14px}
+  .airBars {height:120px}
+  #airBoard .airGrid {grid-template-columns:22px minmax(0,1.6fr) minmax(110px,2fr) 86px 16px}
+  .airSpeed,.airHeaders > :nth-child(5) {display:none}
+  .airDetail {padding:4px 20px 16px 46px}
+}
+@media(max-width:610px) {
+  #airControls {gap:8px}
+  #airBand {flex:1;min-width:0}
+  #airPeriod {width:100%}
+  #airPeriod button {flex:1;padding-inline:4px}
+  #airTrend {padding:14px}
+  #airTrend h2 {font-size:14px}
+  #airResolution {font-size:11px}
+  #airChart {gap:8px;margin-top:14px}
+  .airTicks,.airAxis {font-size:10px}
+  #airLegend {flex-wrap:wrap;justify-content:flex-start;gap:4px 10px;font-size:11px}
+  #airLegend span {max-width:47%}
+  #airLeader {padding:14px;gap:18px}
+  .airWinner h2 {font-size:19px}
+  .airWinner span,.airWinner small {font-size:12px}
+  .airHeaders {display:none}
+  #airBoard summary.airGrid {
+    grid-template-columns:20px minmax(0,1fr) auto 14px;
+    padding:12px;
+    gap:6px 10px;
+  }
+  .airMeter {grid-row:2;grid-column:2/4;font-size:12px}
+  .airAmount {grid-column:3;grid-row:1}
+  .airRank {font-size:12px}
+  .airIdentity {gap:6px}
+  .airIdentity svg {width:15px}
+  .airDetail {padding-left:42px}
+  .airDetail button {margin:0}
+  .airSearch input {font-size:13px}
+  #airBoard h2 {font-size:14px}
+  .airRing {width:108px}
+  .airRing strong {font-size:20px}
+}

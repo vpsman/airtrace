@@ -119,6 +119,9 @@ pub struct Window {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel26: Option<bool>,
     pub at: u64,
+    // Written directly to the hourly summary, never needed for mesh replay.
+    #[serde(skip)]
+    pub airtime_us: BTreeMap<String, u64>,
     pub counts: BTreeMap<String, (usize, u64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub identity: BTreeMap<String, String>,
@@ -180,15 +183,17 @@ fn listen(a: &App, receiver: &Receiver, mhz: u16, ms: u64) -> Result<Window> {
         s.read_exact(&mut raw[previous..end])?;
         let hits = decode::batch(mhz, &raw[..end], previous, end == raw.len());
         previous = end;
-        for (i, id, meta, peer) in hits {
+        for hit in hits {
+            let (id, meta, peer) = hit.address;
             let ble = id.contains(':');
             if !ble && win.channel26 == Some(false) {
                 continue;
             }
-            let t = at + i as u64 / 4000;
+            let t = at + hit.offset as u64 / 4000;
             let v = win.counts.entry(id.clone()).or_default();
             v.0 += 1;
             v.1 = t;
+            *win.airtime_us.entry(id.clone()).or_default() += hit.us;
             if meta.is_some() {
                 let mut slot = win.identity.remove(&id);
                 merge(&mut slot, meta.as_deref(), ble);

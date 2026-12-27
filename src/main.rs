@@ -1,4 +1,5 @@
 mod activity;
+mod airtime;
 mod audio;
 mod decode;
 mod inventory;
@@ -659,11 +660,13 @@ fn router(a: Shared) -> Router {
  .route("/",get(||async{Html(include_str!("../web/index.html").replace(" data-standalone", ""))}))
  .route("/demo.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/demo.js"))}))
  .route("/topology.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/topology.js"))}))
+ .route("/airtime.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/airtime.js"))}))
  .route("/app.css",get(||async{([(header::CONTENT_TYPE,"text/css")],include_str!("../web/app.css"))}))
  .route("/profile.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/profile.js"))}))
  .route("/app.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/app.js"))}))
  .route("/api/live", get(live::stream))
  .route("/api/wifi/roaming", axum::routing::post(wifi::roaming::manage).layer(axum::extract::DefaultBodyLimit::max(16384)))
+ .route("/api/airtime",get(airtime::report))
  .route("/api/talkers",get(talkers::report)).route("/api/devices",get(devices)).route("/api/activity",get(activity))
  .route("/api/status",get(status)).route("/api/frames",get(data)).route("/api/events",get(events))
  .layer(axum::middleware::map_response(|mut r:axum::response::Response|async move{

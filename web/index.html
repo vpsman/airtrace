@@ -9,6 +9,7 @@
     <script defer src="./profile.js"></script>
     <script defer src="./demo.js"></script>
     <script defer src="./topology.js"></script>
+    <script defer src="./airtime.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
@@ -29,6 +30,7 @@
         >
         <nav>
           <button data-page="monitor"><i data-icon="pulse"></i>Monitor</button
+          ><button data-page="airtime"><i data-icon="bars"></i>Airtime</button
           ><button data-page="topology"><i data-icon="topology"></i>Topology</button
           ><button data-page="devices">
             <i data-icon="antenna"></i>Devices</button
@@ -68,6 +70,14 @@
         <div>
           <div class="kicker" id="mode">2.4 GHz · ISM BAND</div>
           <h1 id="title">Spectrum monitor</h1>
+        </div>
+        <div id="airControls" hidden>
+          <div id="airMetric" class="airSwitch" role="group" aria-label="Rank senders by">
+            <button data-metric="us" aria-pressed="true">Airtime</button>
+            <button data-metric="count" aria-pressed="false">Frames</button>
+          </div>
+          <select id="airBand" aria-label="Filter by radio or channel"></select>
+          <div id="airPeriod" class="airSwitch" role="group" aria-label="History period"></div>
         </div>
         <div id="topControls" hidden>
           <span id="topStatus" role="status">Connecting</span>
@@ -122,6 +132,49 @@
       </div>
       <div id="workspace">
         <section>
+          <div id="airtime" hidden>
+            <div class="airContext">
+              <span id="airScope"></span>
+              <span id="airDates"></span>
+            </div>
+            <p id="airMessage" role="status">Loading sender history…</p>
+            <div id="airReport" hidden>
+              <div class="airOverview">
+                <article id="airLeader"></article>
+                <article id="airTrend">
+                  <div class="between">
+                    <h2 id="airTrendTitle"></h2>
+                    <span id="airResolution"></span>
+                  </div>
+                  <div id="airChart"></div>
+                  <div id="airLegend"></div>
+                  <div id="airTip" hidden></div>
+                </article>
+              </div>
+              <article id="airBoard">
+                <div class="cap">
+                  <h2>Top senders <span id="airCount"></span></h2>
+                  <label class="airSearch">
+                    <i data-icon="search"></i>
+                    <input type="search" id="airSearch" aria-label="Find a ranked sender" placeholder="Find sender" autocomplete="off"/>
+                  </label>
+                </div>
+                <div class="airGrid airHeaders">
+                  <span>#</span><span>Sender</span><span id="airShare"></span>
+                  <span id="airValue"></span><span id="airRate"></span>
+                  <span class="airFrames">Frames</span><span class="airPattern">Activity</span><span></span>
+                </div>
+                <div id="airRows"></div>
+                <button id="airMore" class="link" hidden>Show more senders</button>
+              </article>
+            </div>
+            <details class="airHelp">
+              <summary>How are senders ranked?</summary>
+              <p>Airtime adds up the transmission time of decoded 802.15.4 frames and Bluetooth LE advertisements, using packet lengths and radio speeds. Share is each sender’s fraction of that total within the selected radio filter. The bars compare senders with the leader.</p>
+              <p>Frames also includes Wi-Fi and wireless audio, which only report counts. Audio counts primary packets and confirmed acknowledgements. Each receiver counts what it hears, so sampling can miss or repeat transmissions. Compare rates on the same channel when listening times differ.</p>
+              <p>History starts with the first new sample after upgrading. Times follow your local clock, independent of sweep playback. The current hour is still in progress. Stripes indicate gaps in sampling.</p>
+            </details>
+          </div>
           <div id="topology" hidden>
             <div class="topPanel">
               <div class="topToolbar">
@@ -260,6 +313,7 @@
                 <button class="link" id="matchLive">
                   Match devices <i data-icon="arrow"></i>
                 </button>
+                <button class="link" data-go="airtime">Airtime <i data-icon="arrow"></i></button>
                 <button class="link" data-go="devices">Rankings <i data-icon="arrow"></i></button>
               </div>
             </article>

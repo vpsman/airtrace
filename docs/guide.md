@@ -1,6 +1,6 @@
 # Airtrace user guide
 
-[Setup and hardware requirements](../README.md) · [Find interference](#find-interference) · [Devices](#devices-and-signals) · [Wi-Fi](#wi-fi-activity) · [MQTT](#home-assistant-and-mqtt) · [API](#read-only-api-endpoints)
+[Setup and hardware requirements](../README.md) · [Find interference](#find-interference) · [Airtime](#airtime-leaders) · [Devices](#devices-and-signals) · [Wi-Fi](#wi-fi-activity) · [MQTT](#home-assistant-and-mqtt) · [API](#read-only-api-endpoints)
 
 Links to the dashboard use the default loopback address. For a DNS name or reverse proxy, follow [Privacy and access](../README.md#privacy-and-access) to configure `allowed_hosts` and substitute your server address. The examples use synthetic names and identifiers.
 
@@ -109,6 +109,20 @@ Open [Monitor](http://127.0.0.1:8787/). A moving dot on each trace shows the lat
 The collector keeps the latest 8,192 verified Bluetooth and Zigbee frames and 512 Wi-Fi listening windows in memory. Heavy Bluetooth or Zigbee traffic can push older frames out before five minutes have passed. The Wi-Fi buffer can fill sooner with more receivers, more channels per cycle or shorter sweeps, even on a quiet network. In either case, a sender can disappear early if its last observation leaves the buffer.
 
 The read-only server-sent event endpoint `/api/live?interval_ms=1000` sends a snapshot immediately and then at the selected interval. The server limits intervals to 250–10,000 ms and defaults to 250 ms for clients that omit the parameter. If you use a reverse proxy, disable buffering for that endpoint. The `radios` array contains individual scan starts, scan flags, tuned frequencies and errors in the same order as `bins`. The decoder processes 100 ms blocks with overlap to avoid losing or counting frames twice at block boundaries. Real-time observations from a window interrupted by a radio fault may disappear without entering history.
+
+### Airtime leaders
+
+Open [Airtime](http://127.0.0.1:8787/#airtime) from the navigation bar or the bottom of Live senders. [Try the simulation](http://127.0.0.1:8787/?demo#airtime) to compare a week of activity with the last day. On a live system, enable [packet listening](#most-active-senders) to record airtime. Recording continues with the browser closed. Earlier versions saved counts without lengths, so history begins with new samples after upgrading.
+
+**Airtime** ranks senders by the total time their decoded packets took to transmit. The ring shows the leader’s share of all decoded airtime in the period and radio filter. For example, a sender with 12 seconds of a 30-second total has a 40% share, even if the receiver listened for hours. The chart shows the top four individually and combines the rest. Hover or use the arrow keys to inspect an interval. Stripes mark intervals without listening time. A blank interval with coverage means no matching frames were decoded.
+
+- Compare senders on the same channel. Multiple receivers can hear the same frame, and uneven listening times can favour some channels. The **ms / sampled s** column divides a sender’s decoded milliseconds by seconds listened, including quiet visits. Bluetooth LE uses all three primary advertising channels. Sampling misses traffic between visits and packets that fail decoding.
+- Search narrows the list while preserving rank and share. Expand a row for the peak interval, last observation and sampled time. **Name sender** uses the same local labels as Live senders. Short addresses can be reassigned and BLE addresses can rotate.
+- **Frames** ranks by sampled count and includes Wi-Fi and wireless audio. Those counters lack packet timing. Wi-Fi combines tunings by role and MAC. Audio counts primary packets and confirmed acknowledgements separately.
+
+For [2.4 GHz IEEE 802.15.4](https://labs.ece.uw.edu/funlab/802_15/802.15.4-std.pdf#page=52), Airtrace counts 32 µs per octet of the checksum-verified frame plus six physical-layer octets. For [legacy Bluetooth LE advertising](https://www.bluetooth.com/blog/bluetooth-low-energy-it-starts-with-advertising/), it counts 8 µs per payload octet plus ten octets for the preamble, access address, header and CRC. Neither includes gaps between packets. The total covers supported transmissions only.
+
+The page refreshes once a minute, independent of sweep playback. Periods include the current partial hour and end at the latest refresh. **7d** is the default when available. Hourly totals follow `retention_days` (14 in the example configuration) with cleanup at startup and hourly. They include sender addresses, channel, role, counts, duration, timestamps, and available BLE names or Zigbee identities. Wi-Fi network names, client links and Zigbee hops stay out of the hourly totals. Imported and manual labels stay in the browser.
 
 ### Live network topology
 
@@ -274,7 +288,7 @@ This experimental integration requires a separate wireless-audio transmitter and
 
 - Monitor keeps the audio pair visible for five minutes after the last counter update. Counts use whole counter intervals in the trailing minute. Each bar records the change at the end of an interval, typically two seconds. The footer separates TX packets, ACKs and sampled SDR frames. Select **Named** or **Wireless audio** to find the link.
 - TX counts completed primary packets (`ok` + `fail`) from the transmitter's cumulative `tx seq` statistics. RX counts the acknowledgements confirmed by TX (`ok`). Lost acknowledgements, repeated attempts and late repair packets mean these totals cannot measure all transmissions or airtime.
-- Airtrace stores only interval totals, duration and end time for ranking, retained for 24 hours plus hourly cleanup. The 5-minute, hour and day views use whole intervals within the period. Rates divide by tracked time. Last seen uses the latest interval with activity for that role. A reset, a gap over eight seconds or a service restart starts a new baseline. The display marks stale telemetry after ten seconds. No counts are backfilled from earlier rate snapshots.
+- Airtrace keeps detailed audio intervals for 24 hours plus hourly cleanup. [Hourly sender totals](#airtime-leaders) follow sweep retention. The 5-minute, hour and day views use whole intervals within the period. Rates divide by tracked time. Last seen uses the latest interval with activity for that role. A reset, a gap over eight seconds or a service restart starts a new baseline. The display marks stale telemetry after ten seconds. No counts are backfilled from earlier rate snapshots.
 - The HTTP monitor alone provides rounded live rates and link status. The ranking requires cumulative counters.
 
 To display the adaptive hop map, set `log` to a readable copy of the transmitter console log. Airtrace reads the last 8 KiB and checks the channel count and file freshness. For the packaged service, expose a read-only copy outside home directories, for example at `/run/airtrace-dk.log`. Omit `log` when the file is unavailable.
@@ -302,3 +316,5 @@ Airtrace publishes retained discovery for peak level, peak frequency, busy perce
 GET /api/status provides configuration without passwords, receiver progress, errors and available times. GET /api/frames returns up to 120 chronological sweeps. Each live record contains one completed receiver row and nulls for others. The optional `demo=true` API fixtures contain multiple rows. These fixtures are independent of the browser simulation. The recorder serializes writes with a bounded 256-item queue. A full queue logs and drops recordings to keep radios running. Add before or after in Unix milliseconds for backward or forward playback. GET /api/events returns candidates for up to 120 event timestamps, newest first. Each endpoint supports demo=true. Bin i is centred on 2400 + (i + 0.5) × 0.05 MHz. Missing receivers have a null row. The app stores spectral summaries, never raw I/Q or packet payloads.
 
 GET /api/devices returns current wireless-audio telemetry and the enabled broker inventories. GET /api/activity accepts before in Unix milliseconds and returns signal candidates, timestamps and timing coverage. Both accept demo=true. Browser imports stay local except for the optional server-side roaming inventory.
+
+GET `/api/airtime?days=7` accepts whole days from 1 through `retention_days`. The response contains `start`, `now` and `step` in milliseconds, the number of intervals (`size`), per-radio channel `coverage` in milliseconds, and `senders`. Each sender includes a frame count, sampled milliseconds (`ms`), last observation and total airtime (`us`, null for counts-only radios). The sparse `series` maps zero-based interval numbers to pairs of frame count and decoded microseconds. The simulator generates this report locally.

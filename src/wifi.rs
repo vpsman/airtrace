@@ -84,6 +84,23 @@ struct Entry {
     bssid: Option<String>,
 }
 
+impl Window {
+    pub fn record_history(&self, db: &rusqlite::Connection) -> Result<()> {
+        let sample = airtime::Sample::new(db, self.at, "wifi", self.ch.into(), self.ms.into())?;
+        for row in &self.rows {
+            sample.add(
+                if row.ap { "ap" } else { "client" },
+                &row.id,
+                u64::from(row.data) + u64::from(row.beacons),
+                0,
+                self.at + u64::from(row.offset),
+                None,
+            )?;
+        }
+        Ok(())
+    }
+}
+
 fn mac(bytes: &[u8]) -> String {
     bytes
         .iter()

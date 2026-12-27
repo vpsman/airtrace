@@ -1,0 +1,317 @@
+"use strict";
+
+function createAirtime() {
+  const tones = ["#53e4c3", "#8aaaff", "#ffb36a", "#c59aff", "#61728b"];
+  const tone = (i) => tones[Math.min(i, 4)];
+  const band = $("airBand"), search = $("airSearch"), message = $("airMessage");
+  let data, days, metric = "us", seq = 0, next = 0, limit = 25;
+  const sum = (list) => list.reduce((a, b) => a + b, 0);
+  const number = (n) => n.toLocaleString("en-GB");
+  const compact = new Intl.NumberFormat("en-GB", { notation: "compact", maximumFractionDigits: 1 });
+  const duration = (us) => {
+    if (us < 1000) return Math.round(us) + " µs";
+    if (us < 1e6) return +(us / 1000).toFixed(2) + " ms";
+    if (us < 60e6) return +(us / 1e6).toFixed(2) + " s";
+    if (us < 3600e6) return Math.floor(us / 60e6) + "m " + Math.floor((us % 60e6) / 1e6) + "s";
+    return Math.floor(us / 3600e6) + "h " + Math.floor((us % 3600e6) / 60e6) + "m";
+  };
+  const value = (n) => metric === "us" ? duration(n) : number(n);
+  const share = (v) => v < 0.0005 ? "&lt;0.1%" :
+    v > 0.9995 && v < 1 ? "&gt;99.9%" : +(v * 100).toFixed(1) + "%";
+  const shortDate = (t) => dateTime(t).slice(0, -3);
+  const eligible = (r) => metric === "count" || ["zigbee", "ble"].includes(r.band);
+  const matches = (r) => eligible(r) && (!band.value || band.value === r.band ||
+    (r.band === "zigbee" && band.value === String(r.channel)));
+
+  function controls() {
+    const air = metric === "us";
+    titles.airtime = air ? "Airtime leaders" : "Frame leaders";
+    if (page === "airtime") {
+      $("title").textContent = titles.airtime;
+      document.title = "Airtrace · " + titles.airtime;
+    }
+    $("airScope").textContent = air
+      ? "Decoded 802.15.4 and Bluetooth LE airtime. Wi-Fi and audio report frames only."
+      : "Sampled frame counts across all radios. Each receiver counts independently.";
+    for (const b of $("airMetric").children)
+      b.setAttribute("aria-pressed", b.dataset.metric === metric);
+    const selected = band.value;
+    band.replaceChildren(new Option("All radios", ""), new Option("802.15.4", "zigbee"),
+      new Option("Bluetooth LE", "ble"));
+    if (!air) band.append(new Option("Wi-Fi", "wifi"), new Option("Wireless audio", "audio"));
+    for (const ch of info.zigbee_channels || [])
+      band.add(new Option("802.15.4 · Ch " + ch, ch));
+    band.value = selected;
+    if (band.selectedIndex < 0) band.selectedIndex = 0;
+    $("airBoard").classList.toggle("framesOnly", !air);
+    $("airShare").textContent = air ? "Airtime share" : "Frame share";
+    $("airValue").textContent = air ? "Airtime" : "Frames";
+    $("airRate").textContent = air ? "ms / sampled s" : "Frames / s";
+  }
+  async function refresh() {
+    if (!days) {
+      const max = demo ? 30 : info.days;
+      days = Math.min(7, max);
+      for (const n of new Set([1, 7, 14, 30, 90, max])) {
+        if (n > max) continue;
+        const button = document.createElement("button");
+        button.dataset.days = n;
+        button.textContent = n === 1 ? "24h" : n + "d";
+        button.setAttribute("aria-pressed", n === days);
+        $("airPeriod").append(button);
+      }
+      controls();
+    }
+    if (Date.now() < next || document.hidden) return;
+    next = Date.now() + 60000;
+    const request = ++seq;
+    try {
+      const result = await api("airtime", { days });
+      if (request !== seq) return;
+      data = result;
+      message.hidden = true;
+      draw();
+    } catch (e) {
+      if (request !== seq) return;
+      message.textContent = "Could not refresh sender history · " + e.message;
+      message.hidden = false;
+      next = Date.now() + 10000;
+    }
+  }
+  $("airPeriod").onclick = (e) => {
+    const n = +e.target.dataset.days;
+    if (!n || n === days) return;
+    days = n;
+    for (const b of $("airPeriod").children)
+      b.setAttribute("aria-pressed", +b.dataset.days === days);
+    data = null;
+    $("airReport").hidden = true;
+    $("airDates").textContent = "";
+    message.textContent = "Loading sender history…";
+    message.hidden = false;
+    next = 0;
+    resetList();
+    refresh();
+  };
+  $("airMetric").onclick = (e) => {
+    const m = e.target.dataset.metric;
+    if (!m || m === metric) return;
+    metric = m;
+    controls();
+    resetList();
+    draw();
+  };
+  function resetList() {
+    limit = 25;
+    search.value = "";
+  }
+  band.onchange = () => {
+    resetList();
+    draw();
+  };
+
+  function identify(r, pans) {
+    if (r.audio) {
+      r.name = r.audio === "tx" ? "Audio transmitter" : "Audio receiver";
+      r.subtitle = r.audio === "tx" ? "Primary packets" : "Acknowledgements";
+      r.icon = "audio";
+      r.key = "audio-" + r.audio;
+      return;
+    }
+    const label = lookup(r, pans);
+    r.name = streamer ? streamerTitle(r, label) : label?.name || displayId(r);
+    r.key = rowKey(r);
+    r.subtitle = r.wifi ? (r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client") :
+      r.channel ? "802.15.4" : "Bluetooth LE";
+    if (r.channel) r.subtitle += " · Ch " + r.channel;
+    if (label?.tag === "Possible match") r.subtitle += " · Possible match";
+    r.icon = r.wifi ? (r.wifi === "ap" ? "wifi" : "client") : r.channel ? "mesh" : "bluetooth";
+  }
+
+  let ranked = [], total;
+  function draw() {
+    if (!data) return;
+    const pans = observedPans();
+    ranked = data.senders.filter((r) => matches(r) && r[metric] > 0)
+      .sort((a, b) => b[metric] - a[metric] || b.last - a.last);
+    ranked.forEach((r, i) => {
+      identify(r, pans);
+      r.rank = i + 1;
+    });
+    $("airDates").textContent = shortDate(data.start) + " – " + shortDate(data.now);
+    $("airReport").hidden = !ranked.length;
+    message.hidden = !!ranked.length;
+    if (!ranked.length) {
+      message.textContent = !info.zigbee_channels && metric === "us"
+        ? "Enable [talkers] to collect decoded airtime. Choose Frames to see other radios."
+        : "No senders recorded for this selection yet. History starts with new listening windows after upgrading.";
+      return;
+    }
+    total = sum(ranked.map((r) => r[metric]));
+    const groups = ranked.slice(0, 4).map((r) => ({ name: r.name, amount: r[metric] }));
+    if (ranked.length > 4)
+      groups.push({ name: "Others", amount: total - sum(groups.map((g) => g.amount)) });
+    for (const g of groups) g.values = Array(data.size).fill(0);
+    ranked.forEach((r, i) => {
+      const g = groups[Math.min(i, 4)];
+      for (const [slot, pair] of Object.entries(r.series))
+        g.values[slot] += pair[metric === "us" ? 1 : 0];
+    });
+    leader(groups);
+    chart(groups);
+    rows();
+  }
+
+  function leader(groups) {
+    const first = ranked[0], second = ranked[1];
+    let offset = 0;
+    const arcs = groups.map((g, i) => {
+      const size = 100 * g.amount / total;
+      const arc = `<circle cx="90" cy="90" r="74" pathLength="100" stroke="${tone(i)}"
+        stroke-dasharray="${groups.length === 1 ? 100 : Math.max(size - 0.65, size * 0.6)} 100"
+        stroke-dashoffset="-${offset}"/>`;
+      offset += size;
+      return arc;
+    }).join("");
+    const ratio = second && first[metric] / second[metric];
+    const comparison = !second ? "Only sender heard" : ratio === 1 ? "Tied for first" :
+      ratio < 1.05 ? "Just ahead of #2" : +ratio.toFixed(1) + "× the runner-up";
+    $("airLeader").innerHTML = `
+      <div class="airRing">
+        <svg viewBox="0 0 180 180" fill="none" stroke-width="14" aria-hidden="true">
+          <circle cx="90" cy="90" r="87" pathLength="100" stroke="#435863" stroke-width="3" stroke-dasharray=".21 1.79"/>
+          ${arcs}
+        </svg>
+        <strong>${share(first[metric] / total)}</strong>
+        <small>of ${metric === "us" ? "airtime" : "frames"}</small>
+      </div>
+      <div class="airWinner">
+        <div class="kicker">#1 SENDER</div>
+        <h2>${esc(first.name)}</h2>
+        <span>${svg(first.icon)}${esc(first.subtitle)}</span>
+        <b>${value(first[metric])}${metric === "count" ? " frames" : ""}</b>
+        <small>${comparison}</small>
+      </div>`;
+  }
+
+  function chart(groups) {
+    const { start, step, size, now } = data;
+    const coverage = data.coverage.filter(matches);
+    const amounts = Array.from({ length: size }, (_, i) => sum(groups.map((g) => g.values[i])));
+    const max = Math.max(...amounts);
+    const unit = metric === "us" ? "airtime" : "frames";
+    $("airTrendTitle").textContent = "Captured " + unit + " · " + value(total);
+    $("airResolution").textContent = step / 3600000 + "h intervals";
+    const tip = $("airTip");
+    tip.hidden = true;
+    const columns = amounts.map((amount, i) => {
+      const from = start + i * step, to = Math.min(now, from + step);
+      const gap = !coverage.some((c) => c.ms[i] > 0);
+      const label = shortDate(from) + " – " + shortDate(to);
+      const details = groups.map((g, index) =>
+        `<span style="--tone:${tone(index)}"><i></i>${esc(g.name)} <b>${value(g.values[i])}</b></span>`).join("");
+      const html = `<b>${label}</b>` + (gap ? "<span>No samples</span>" :
+        details + `<span class="airTipTotal">Total <b>${value(amount)}</b></span>`);
+      const segments = groups.map((g, index) => g.values[i] ?
+        `<i style="height:${g.values[i] / max * 100}%;background:${tone(index)}"></i>` : "").join("");
+      return { html, bar: `<button data-slot="${i}" tabindex="${i ? -1 : 0}" class="${gap ? "gap" : ""}"
+        aria-label="${label} · ${gap ? "No samples" : value(amount) + " " + unit}">${segments}</button>` };
+    });
+    const labels = Array.from({ length: 5 }, (_, i) => {
+      const t = i === 4 ? now : start + i * size * step / 4;
+      return `<span>${days === 1 ? clock(t).slice(0, 5) : dateTime(t).split(" ").slice(0, 2).join(" ")}</span>`;
+    });
+    const scale = [max, max / 2, 0].map((n) =>
+      `<span>${n ? metric === "us" ? duration(n) : compact.format(n) : "0"}</span>`);
+    const plot = $("airChart");
+    refreshButtons(plot, `<div class="airAxis">${scale.join("")}</div>
+      <div class="airBars">${columns.map((c) => c.bar).join("")}</div>
+      <div class="airTicks">${labels.join("")}</div>`);
+    $("airLegend").innerHTML = groups.map((g, i) =>
+      `<span style="--tone:${tone(i)}"><i></i>${esc(g.name)}</span>`).join("");
+    function inspect(e) {
+      const b = e.target.closest("button");
+      if (!b) return;
+      tip.innerHTML = columns[+b.dataset.slot].html;
+      tip.hidden = false;
+      const panel = $("airTrend").getBoundingClientRect();
+      const x = b.getBoundingClientRect().left - panel.left;
+      tip.style.left = Math.max(5, Math.min(x + 18, panel.width - tip.offsetWidth - 8)) + "px";
+    }
+    plot.onpointerover = inspect;
+    plot.onpointerleave = () => (tip.hidden = true);
+    for (const b of plot.querySelectorAll("button")) {
+      b.onfocus = inspect;
+      b.onblur = () => (tip.hidden = true);
+    }
+    plot.onkeydown = (e) => {
+      if (e.key === "Escape") tip.hidden = true;
+      const target = e.key === "ArrowRight" ? e.target.nextElementSibling :
+        e.key === "ArrowLeft" ? e.target.previousElementSibling : null;
+      if (target) {
+        e.preventDefault();
+        e.target.tabIndex = -1;
+        target.tabIndex = 0;
+        target.focus();
+      }
+    };
+  }
+
+  function row(r) {
+    const amount = r[metric], color = tone(r.rank - 1), air = metric === "us";
+    const perSecond = (air ? amount : amount * 1000) / r.ms;
+    const series = Array.from({ length: data.size }, (_, i) => r.series[i]?.[air ? 1 : 0] || 0);
+    const peak = Math.max(...series);
+    const pattern = series.map((v) => `<i style="height:${100 * v / peak}%"></i>`).join("");
+    const peakTime = data.start + series.indexOf(peak) * data.step;
+    const detail = [
+      !streamer && !r.audio && displayId(r),
+      "Last heard " + shortDate(r.last),
+      "Peak interval " + shortDate(peakTime) + " · " + value(peak) + (air ? "" : " frames"),
+      duration(r.ms * 1000) + " sampled",
+      air && duration(r.us / r.count) + " per frame",
+    ].filter(Boolean);
+    return `<details style="--tone:${color}">
+      <summary class="airGrid" data-section="${esc(r.key)}">
+        <span class="airRank">${String(r.rank).padStart(2, "0")}</span>
+        <span class="airIdentity">${svg(r.icon)}<span><b>${esc(r.name)}</b><small>${esc(r.subtitle)}</small></span></span>
+        <span class="airMeter"><span><i style="width:${100 * amount / ranked[0][metric]}%"></i></span>
+          <b>${share(amount / total)}</b></span>
+        <b class="airAmount">${value(amount)}</b>
+        <span class="airSpeed">${perSecond < 0.01 ? perSecond.toPrecision(2) : perSecond.toFixed(2)}</span>
+        <span class="airFrames">${number(r.count)}</span>
+        <span class="airPattern" aria-hidden="true">${pattern}</span>
+        <i class="airChevron">${svg("forward")}</i>
+      </summary>
+      <div class="airDetail">${detail.map((d) => `<span>${esc(d)}</span>`).join("")}
+        <span class="airExtra">${number(r.count)} frames · ${+perSecond.toPrecision(3)} ${air ? "ms" : "frames"} / sampled s</span>
+        ${streamer || r.audio ? "" : `<button class="link" data-sender="${esc(r.key)}">Name sender ${svg("arrow")}</button>`}
+      </div></details>`;
+  }
+
+  function rows() {
+    const query = search.value.trim().toLowerCase();
+    const found = !query ? ranked : ranked.filter((r) =>
+      [r.name, r.subtitle, streamer ? "" : r.id].join(" ").toLowerCase().includes(query));
+    $("airCount").textContent = query ? found.length + " of " + ranked.length : ranked.length;
+    refreshButtons($("airRows"), found.slice(0, limit).map(row).join("") ||
+      '<p class="hint">No matching senders.</p>');
+    $("airMore").hidden = found.length <= limit;
+  }
+  search.oninput = () => {
+    limit = 25;
+    rows();
+  };
+  $("airMore").onclick = () => {
+    limit += 25;
+    rows();
+  };
+  $("airRows").onclick = (e) => {
+    const key = e.target.closest("button")?.dataset.sender;
+    if (key && !streamer) {
+      const sender = ranked.find((r) => r.key === key);
+      if (sender) openSender(sender);
+    }
+  };
+  return { refresh, draw };
+}

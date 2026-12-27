@@ -5,6 +5,7 @@ listen = "127.0.0.1:8787"
 # If connecting via a trusted DNS name, list it here without a scheme or port.
 # allowed_hosts = ["airtrace.example.invalid"]
 database = "airtrace.sqlite3"
+# Applies to sweeps, events and hourly sender totals including radio addresses.
 retention_days = 14
 settle_ms = 20
 dwell_ms = 16

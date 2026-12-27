@@ -23,7 +23,7 @@ try {
   // Emulate a static project site under a subdirectory, with no backend.
   await p.route("https://example.test/**", (route) => {
     const path = new URL(route.request().url()).pathname;
-    const file = path.match(/^\/airtrace\/(app\.css|app\.js|profile\.js|demo\.js|topology\.js)?$/);
+    const file = path.match(/^\/airtrace\/(app\.css|app\.js|profile\.js|demo\.js|airtime\.js|topology\.js)?$/);
     if (!file) return route.abort();
     return route.fulfill({ path: "web/" + (file[1] || "index.html") });
   });

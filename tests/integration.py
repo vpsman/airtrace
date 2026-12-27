@@ -570,6 +570,18 @@ def run():
             assert radio_counts['senders'][0]['id'] == '06:05:04:03:02:01'
             assert radio_counts['senders'][0]['count'] >= 1
             assert len(fetch('talkers?minutes=60&demo=true')['senders']) == 5
+            history = fetch('airtime?days=7')
+            adv = next(r for r in history['senders'] if r['band'] == 'ble')
+            assert adv['us'] == adv['count'] * 128 > 0
+            assert sum(pair[1] for pair in adv['series'].values()) == adv['us']
+            assert {r['wifi'] for r in history['senders'] if r['band'] == 'wifi' and not r['us']} == {'client', 'ap'}
+            assert '02:00:00:00:00:99' not in json.dumps(history)
+            for days in [0, 15]:
+                try:
+                    fetch(f'airtime?days={days}')
+                    raise AssertionError('Invalid history period accepted')
+                except HTTPError as e:
+                    assert e.code == 400
             matched = track()
             assert matched["names"]["0"][1] == "Test"
             assert matched["last"]["0"][1] == 0
