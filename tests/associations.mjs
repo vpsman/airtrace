@@ -150,11 +150,18 @@ try {
   await p.click('#rankStatus [data-status="other"]');
   assert.equal(await p.locator(".sender").count(), 2);
   await p.selectOption("#senderGroup", "all");
-  await p.click("#panSettings summary");
-  await p.waitForFunction(
-    () => document.querySelector("#panZHA").value === "1234",
-  );
-  await p.fill("#panZigbee2MQTT", "ffff");
+  // Enter the first edit before the browser delivers the queued toggle.
+  await p.evaluate(async () => {
+    const settings = document.querySelector("#panSettings");
+    const toggled = new Promise((resolve) =>
+      settings.addEventListener("toggle", () => resolve(), { once: true }),
+    );
+    settings.querySelector("summary").click();
+    await Promise.resolve();
+    document.querySelector("#panZigbee2MQTT").value = "ffff";
+    await toggled;
+  });
+  assert.equal(await p.inputValue("#panZHA"), "1234");
   await p.click("#panForm button");
   assert.match(await p.innerText("#panMessage"), /four hexadecimal/);
   await p.fill("#panZigbee2MQTT", "0x4321");

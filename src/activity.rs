@@ -14,15 +14,19 @@ pub struct Burst {
 // cut off at either edge since the receiver may still be settling.
 pub fn measure(hop: usize, iq: &[u8]) -> Option<Burst> {
     const SAMPLES: usize = 16; // 64 us at 250 kS/s
-    let pairs = iq.chunks_exact(2);
+    let (pairs, _) = iq.as_chunks::<2>();
     let n = pairs.len() as f32;
-    let (i, q) = pairs.fold((0., 0.), |(i, q), p| (i + p[0] as f32, q + p[1] as f32));
+    let (i, q) = pairs
+        .iter()
+        .fold((0., 0.), |(i, q), p| (i + p[0] as f32, q + p[1] as f32));
     let (i, q) = (i / n, q / n);
-    let powers: Vec<f32> = iq
-        .chunks_exact(2 * SAMPLES)
+    let powers: Vec<f32> = pairs
+        .as_chunks::<SAMPLES>()
+        .0
+        .iter()
         .map(|block| {
             block
-                .chunks_exact(2)
+                .iter()
                 .map(|p| (p[0] as f32 - i).powi(2) + (p[1] as f32 - q).powi(2))
                 .sum::<f32>()
                 / SAMPLES as f32

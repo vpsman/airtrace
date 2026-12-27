@@ -4190,12 +4190,13 @@ function loadPanFields() {
   for (const src of zigbeeSources) $("pan" + src).value = saved[src]?.pan || "";
 }
 if (!streamer && !demo) loadPanFields();
-$("panSettings").ontoggle = () => {
+// The queued toggle event can arrive after the first edit and erase it.
+new MutationObserver(() => {
   if ($("panSettings").open && !streamer && !demo) {
     loadPanFields();
     $("panMessage").textContent = "";
   }
-};
+}).observe($("panSettings"), { attributeFilter: ["open"] });
 $("panForm").onsubmit = (e) => {
   e.preventDefault();
   if (streamer || demo) return;
@@ -4405,7 +4406,7 @@ function showDevices() {
     ? paused
       ? "No audio telemetry recorded with this sweep."
       : "Waiting for the optional wireless-audio monitor."
-    : (paused ? "Sweep start" : "Transmitter") +
+    : (paused ? "Sweep completion" : "Transmitter") +
       " · " +
       (hops.length
         ? `${hops.length} of 40 frequencies in the hop map. Select MHz to inspect.${adv.length ? " Shares BLE advertising channel " + adv.join(", ") + "." : ""}`

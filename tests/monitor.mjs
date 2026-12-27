@@ -302,6 +302,7 @@ try {
   await p.click("#pause");
   assert(await p.isHidden("#spectrum"));
   assert(await p.isVisible("#senderSnapshot"));
+  await p.unrouteAll({ behavior: "wait" });
   assert.deepEqual(errors, []);
   console.log(
     "PASS monitor sizing, paging, focus, responsive layout, saved settings and playback",

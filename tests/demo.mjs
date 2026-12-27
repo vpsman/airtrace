@@ -74,6 +74,33 @@ try {
     await p.waitForSelector("#liveRows .heard");
     await p.click("[data-page=devices]");
     await p.waitForSelector("#signals .signal");
+    const { oldest, recent, events } = await p.evaluate(() => {
+      const { now, first, last } = simulation.read("status", {});
+      const original = Date.now;
+      try {
+        Date.now = () => now;
+        return {
+          oldest: simulation.read("activity", { before: first }),
+          recent: simulation.read("activity", { before: last }),
+          events: simulation.read("events", { before: last }).slice(0, 60),
+        };
+      } finally {
+        Date.now = original;
+      }
+    });
+    assert.equal(oldest.times.length, 1);
+    assert.equal(oldest.signals.length, 1);
+    assert.equal(oldest.coverage.reduce((sum, r) => sum + r.rows, 0), 1);
+    assert.equal(recent.signals.reduce((sum, s) => sum + s.hits, 0), events.length);
+    for (const s of recent.signals) {
+      const hits = events.filter((e) => e.rx === s.rx && e.peak === s.peak);
+      assert.equal(s.hits, hits.length);
+      assert.equal(s.last, hits[0].t);
+      assert.equal(s.t, hits.sort((a, b) => b.db - a.db)[0].t);
+    }
+    await p.click("#pause");
+    assert.match(await p.innerText("#hopHint"), /Sweep completion/);
+    await p.click("#pause");
     await p.waitForSelector("#ranking .sender");
     assert(await p.isHidden("#roamPanel"));
     await p.click("[data-page=events]");

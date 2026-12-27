@@ -263,17 +263,24 @@ function createDemo() {
           wifi: { coverage: { 1: 10000 * minutes, 6: 10000 * minutes, 11: 10000 * minutes } },
         };
       case "activity": {
-        const times = Array.from({ length: 60 }, (_, i) => end - (59 - i) * step);
-        const signals = times
-          .slice(-bursts.length)
-          .reverse()
-          .map((t) => ({
-            ...bursts[(t / step) % bursts.length],
-            ...frame(t).events[0],
-            last: t,
-            hits: times.length / bursts.length,
-          }));
-        return { times, signals, coverage: receivers.map(() => ({ timed: 30, rows: 30 })) };
+        const times = [], tracks = new Map();
+        const coverage = receivers.map(() => ({ timed: 0, rows: 0 }));
+        for (let t = Math.max(first, end - 59 * step); t <= end; t += step) {
+          times.push(t);
+          const event = frame(t).events[0];
+          const { rx, peak } = event;
+          coverage[rx].rows++;
+          coverage[rx].timed++;
+          const key = rx + ":" + peak;
+          if (!tracks.has(key))
+            tracks.set(key, { ...bursts[(t / step) % bursts.length], hits: 0 });
+          const track = tracks.get(key);
+          if (!track.hits || event.db >= track.db) Object.assign(track, event);
+          track.hits++;
+          track.last = t;
+        }
+        const signals = [...tracks.values()].sort((a, b) => b.hits - a.hits || b.last - a.last);
+        return { times, signals, coverage };
       }
       default:
         throw Error("Unknown simulated data source");

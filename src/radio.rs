@@ -50,8 +50,8 @@ pub fn sweep(
         }
         let mut sum = [0f64; 4];
         let mut count = [0u32; 4];
-        for part in data.chunks_exact(2 * FFT) {
-            for (j, iq) in part.chunks_exact(2).enumerate() {
+        for part in data.as_chunks::<{ 2 * FFT }>().0 {
+            for (j, iq) in part.as_chunks::<2>().0.iter().enumerate() {
                 samples[j] = C::new(iq[0] as f32 - 127.5, iq[1] as f32 - 127.5) * (win[j] / 128.);
             }
             fft.process(&mut samples);
@@ -189,7 +189,7 @@ pub fn demo_frame(t: u64, c: &Config) -> Frame {
         }
         let mut bursts = vec![];
         for (center, period, us) in [(2, 4, 320), (5, 3, 1152), (26, 5, 256), (80, 4, 320)] {
-            if n % period != 0 {
+            if !n.is_multiple_of(period) {
                 continue;
             }
             let hop = center * 5 - 1 + ((n / period) % 2) as usize;

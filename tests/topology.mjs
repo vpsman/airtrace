@@ -212,7 +212,7 @@ try {
   await node("Guest laptop").locator("text").nth(1).waitFor({ state: "attached" });
   assert.equal(await node("Guest laptop").locator("text").count(), 2);
   assert.equal(
-    (await node("Guest laptop").locator("text").allTextContents()).join(" "),
+    (await node("Guest laptop").locator("text:not(.topSub)").allTextContents()).join(" "),
     "Guest laptop",
   );
   // Exercise the live EventSource path with controlled observations.
