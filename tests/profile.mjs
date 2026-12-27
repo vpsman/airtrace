@@ -407,6 +407,26 @@ try {
   await p.waitForSelector(".heard");
   assert.match(await p.innerText("#liveRows"), /PrivateLabel/);
   assert.equal(await p.evaluate(() => positions[0][0]), 17);
+  await p.click("[data-page=map]");
+  const plan = await p.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    c.getContext("2d").fillRect(0, 0, 32, 64);
+    return c.toDataURL().split(",")[1];
+  });
+  await p.setInputFiles("#image", {
+    name: "plan.png", mimeType: "image/png", buffer: Buffer.from(plan, "base64"),
+  });
+  await p.waitForFunction(() => profile.map.ratio === 1);
+  const [wall, background] = await p.evaluate(async () => {
+    const image = new Image();
+    image.src = Profiles.load().map.image;
+    await image.decode();
+    const ctx = document.createElement("canvas").getContext("2d");
+    ctx.drawImage(image, 0, 0);
+    return [16, 48].map((x) => ctx.getImageData(x, 32, 1, 1).data[0]);
+  });
+  assert(wall < 10 && background > 245);
   assert.deepEqual(errors, []);
   console.log(
     "PASS: migration, export, validation, restore, privacy across all views and unmasking",

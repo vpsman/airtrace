@@ -136,16 +136,18 @@ function createDemo() {
     lost: 0,
     rssi: -67,
     channels: [
-      2402, 2404, 2410, 2412, 2414, 2420, 2424, 2426, 2430, 2436, 2442, 2448, 2452, 2468, 2470,
+      2404, 2406, 2410, 2412, 2414, 2420, 2422, 2428, 2430, 2436, 2442, 2448, 2452, 2468, 2470,
       2472,
     ],
   });
   const bursts = [
     { mhz: 2402, kind: "ble", channel: 37, why: "Short advertising burst" },
     { mhz: 2425, kind: "zigbee", channel: 15, why: "Narrow burst on a Zigbee channel" },
+    { mhz: 2426, kind: "ble", channel: 38, why: "Short advertising burst" },
+    { mhz: 2442, kind: "unknown", why: "Near an active wireless-audio hop" },
     { mhz: 2444.5, kind: "unknown", why: "Narrow peak between channels" },
     { mhz: 2475, kind: "zigbee", channel: 25, why: "Narrow burst on a Zigbee channel" },
-    { mhz: 2480, kind: "ble", channel: 39, why: "Short advertising burst" },
+    { mhz: 2480, kind: "unknown", why: "Shared spectrum · Zigbee 26 and BLE advertising 39" },
   ];
   const cache = new Map();
   function frame(t) {
@@ -267,19 +269,33 @@ function createDemo() {
         const coverage = receivers.map(() => ({ timed: 0, rows: 0 }));
         for (let t = Math.max(first, end - 59 * step); t <= end; t += step) {
           times.push(t);
-          const event = frame(t).events[0];
+          const sweep = frame(t);
+          const event = sweep.events[0];
           const { rx, peak } = event;
           coverage[rx].rows++;
           coverage[rx].timed++;
           const key = rx + ":" + peak;
           if (!tracks.has(key))
-            tracks.set(key, { ...bursts[(t / step) % bursts.length], hits: 0 });
+            tracks.set(key, { ...bursts[(t / step) % bursts.length], hits: 0, audio: 0 });
           const track = tracks.get(key);
+          if (sweep.audio.channels.some((fc) => Math.abs(fc - track.mhz) <= 1))
+            track.audio++;
           if (!track.hits || event.db >= track.db) Object.assign(track, event);
           track.hits++;
           track.last = t;
         }
         const signals = [...tracks.values()].sort((a, b) => b.hits - a.hits || b.last - a.last);
+        for (const s of signals) {
+          // As in live activity, require repeated evidence on both BLE channels.
+          const paired = s.kind !== "ble" || signals.some((other) =>
+            other.rx === s.rx && other.kind === "ble" && other.channel !== s.channel &&
+            other.hits >= 3 && !other.audio);
+          if (s.audio || (s.kind !== "unknown" && (s.hits < 3 || !paired))) {
+            s.kind = "unknown";
+            delete s.channel;
+            s.why = s.audio ? "Near an active wireless-audio hop" : "Insufficient burst evidence";
+          }
+        }
         return { times, signals, coverage };
       }
       default:

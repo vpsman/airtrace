@@ -90,14 +90,31 @@ try {
     });
     assert.equal(oldest.times.length, 1);
     assert.equal(oldest.signals.length, 1);
+    assert.equal(oldest.signals[0].kind, "unknown");
     assert.equal(oldest.coverage.reduce((sum, r) => sum + r.rows, 0), 1);
     assert.equal(recent.signals.reduce((sum, s) => sum + s.hits, 0), events.length);
+    const hops = await p.evaluate(() => simulation.read("devices", {}).audio.channels);
     for (const s of recent.signals) {
       const hits = events.filter((e) => e.rx === s.rx && e.peak === s.peak);
       assert.equal(s.hits, hits.length);
       assert.equal(s.last, hits[0].t);
       assert.equal(s.t, hits.sort((a, b) => b.db - a.db)[0].t);
+      const overlap = hops.some((fc) => Math.abs(fc - s.mhz) <= 1);
+      assert.equal(s.audio, overlap ? s.hits : 0);
+      if (overlap || s.mhz === 2480) assert.equal(s.kind, "unknown");
     }
+    await p.selectOption("#kind", "overlap");
+    assert.match(await p.innerText("#signals"), /overlaps/);
+    await p.selectOption("#kind", "all");
+    await p.click("#moreSignals");
+    await p.focus("#types [data-kind=ble]");
+    await p.evaluate(() => {
+      reportTime = null;
+      refreshDevices();
+    });
+    await p.waitForFunction(() => reportTime === cur().t);
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.kind), "ble");
+    assert.equal(await p.innerText("#signalPage"), "13–14 of 14");
     await p.click("#pause");
     assert.match(await p.innerText("#hopHint"), /Sweep completion/);
     await p.click("#pause");

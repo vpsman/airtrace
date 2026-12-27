@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 const url = process.argv[2] || "http://127.0.0.1:18787/";
 const browser = await chromium.launch();
 try {
-  const p = await browser.newPage();
+  const context = await browser.newContext();
+  const p = await context.newPage();
   const errors = [];
   p.on("pageerror", (err) => errors.push(err.message));
   await p.addInitScript(() => {
@@ -165,6 +166,22 @@ try {
   await p.click("#panForm button");
   assert.match(await p.innerText("#panMessage"), /four hexadecimal/);
   await p.fill("#panZigbee2MQTT", "0x4321");
+  await p.selectOption("#channelZigbee2MQTT", "24");
+  await p.selectOption("#channelZigbee2MQTT", "25");
+  assert.equal(await p.inputValue("#panZigbee2MQTT"), "0x4321");
+  const other = await context.newPage();
+  await other.goto(url);
+  await other.evaluate(() => {
+    const profile = Profiles.load();
+    profile.networks.ZHA.pan = "ABCD";
+    Profiles.save(profile);
+  });
+  await p.waitForFunction(() => document.querySelector("#panZHA").value === "ABCD");
+  assert.equal(await p.inputValue("#panZigbee2MQTT"), "0x4321");
+  await p.click("#panForm button");
+  assert.equal(await p.evaluate(() => Profiles.load().networks.ZHA.pan), "ABCD");
+  await other.close();
+  await p.fill("#panZHA", "1234");
   await p.click("#panForm button");
   assert.match(await p.innerText("#matchStats"), /Saved PAN 4321/);
   assert.equal(
