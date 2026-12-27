@@ -657,7 +657,7 @@ function showSystem() {
   $("backupSummary").textContent = streamer ? "" : profileSummary(profile);
   $("system").innerHTML = !info
     ? "Waiting for server status."
-    : `<b>Data source</b><p>${demo ? "Simulated receivers and senders run in this tab. Reload to reset your changes." : "Live rtl_tcp · 250 kS/s per receiver. Each sweep samples 418 frequencies sequentially. Short bursts can be missed."}</p>
+    : `<b>Data source</b><p>${demo ? "Simulated receivers and senders run in this tab. Reload to reset your changes." : info.receivers.some((r) => r.wideband_sweeps) ? "Wideband receivers use nine FFT tunings per quick sweep. Conventional I/Q sweeps sample 418 frequencies and measure burst duration. Short bursts can be missed." : "Live rtl_tcp · 250 kS/s per receiver. Each sweep samples 418 frequencies sequentially. Short bursts can be missed."}</p>
  <b>Receiver connections</b>${info.receivers.map((r, i) => `<p>${name(i)} · ${esc(r.address)}<br>${esc(info.health[i].error || (info.health[i].connected ? "Receiving" : "Waiting"))}</p>`).join("")}
  <b>Measurements</b><p>50 kHz bins · busy at +${info.busy} dB · alert at +${info.threshold} dB above the median of each sweep. Relative power only. Live receivers use automatic gain.</p>${demo ? "" : `<b>Home Assistant</b><p>MQTT · ${esc(info.mqtt)}. Change receiver addresses and MQTT settings in the server TOML configuration.</p>`}
  <b>History</b><p>${demo ? "One day of simulated history." : info.days + " days retained on the server."} Times use your browser’s local timezone.</p>`;
@@ -2355,9 +2355,14 @@ function paintSenders(d) {
   if (focused?.isConnected && focused !== document.activeElement)
     focused.focus({ preventScroll: true });
 }
-function channelLabel(mhz) {
+function channelLabel(mhz, receiver) {
   if (mhz >= 2412 && mhz <= 2472 && (mhz - 2407) % 5 === 0)
     return "Wi-Fi " + (mhz - 2407) / 5;
+  if (mhz === 2480 && (
+    (info?.zigbee_fixed_channels ?? info?.zigbee_channels)?.includes(26) ||
+    info?.zigbee_survey_receivers?.includes(receiver)
+  ))
+    return "Zigbee 26 / BLE 39";
   return (
     { 2402: "BLE 37", 2426: "BLE 38", 2480: "BLE 39" }[mhz] ||
     groupTitle((mhz - 2405) / 5 + 11)
@@ -2366,7 +2371,7 @@ function channelLabel(mhz) {
 function listenerStatus(r, i) {
   const label = streamer ? "Receiver " + letter(i) : listenerName(r.receiver);
   const state = r.tuning
-    ? `${channelLabel(r.tuning)} · ${r.tuning} MHz`
+    ? `${channelLabel(r.tuning, r.receiver)} · ${r.tuning} MHz`
     : r.error
       ? streamer
         ? "Listener unavailable"
@@ -2402,7 +2407,7 @@ function paintNow() {
     .map((r, i) => {
       const n = d.bins[i].length;
       const value = r.tuning
-        ? channelLabel(r.tuning)
+        ? channelLabel(r.tuning, r.receiver)
         : r.scanning
           ? n
             ? Number(mhz(n - 1)).toFixed(1) + " MHz"
@@ -3579,7 +3584,10 @@ function drawTalkers() {
             ? " · Listener unavailable"
             : " · " + d.error
           : "");
-  const cards = groups.map((ch) => [ch, cov[center(ch)]]);
+  const cards = groups.map((ch) => [
+    ch,
+    ch === 26 ? (d.channel26_ms ?? cov[2480]) : cov[center(ch)],
+  ]);
   const bleTime = [2402, 2426, 2480].reduce((n, k) => n + (cov[k] || 0), 0);
   if (bleTime) cards.push([0, bleTime]);
   let cardMarkup =

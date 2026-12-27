@@ -11,6 +11,8 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub channels: Vec<u8>,
+    #[serde(default = "one_round")]
+    pub rounds: usize,
     #[serde(default)]
     pub receivers: Vec<String>,
     #[serde(default)]
@@ -22,6 +24,7 @@ pub struct Settings {
 }
 impl Settings {
     pub fn validate(&self, cfg: &Config) -> Result<()> {
+        ensure!((1..=4).contains(&self.rounds), "wifi.rounds must be 1..4");
         ensure!(
             !self.roaming || self.broadcast_names,
             "Roaming needs broadcast_names"
@@ -221,78 +224,93 @@ fn decode_report(
     }
     Ok(w)
 }
-fn sample(
-    addr: SocketAddr,
-    rx: usize,
-    ch: u8,
-    names: bool,
-    scope: Option<&roaming::Scope>,
-    discover: bool,
-) -> Result<Window> {
+fn connect(addr: SocketAddr) -> Result<TcpStream> {
     let timeout = Duration::from_secs(2);
-    let mut s = TcpStream::connect_timeout(&addr, timeout)?;
+    let s = TcpStream::connect_timeout(&addr, timeout)?;
     s.set_read_timeout(Some(timeout))?;
     s.set_write_timeout(Some(timeout))?;
-    if let Some(scope) = scope {
-        scope.send(&mut s, ch, discover)?;
-    } else {
-        s.write_all(&[if names { 0xe3 } else { 0xe2 }, 0, 0, 0, ch])?;
-    }
-    decode_report(&mut s, rx, ch, scope, discover)
+    s.set_nodelay(true)?;
+    Ok(s)
 }
 pub fn collect(a: &App, i: usize, tx: &Recorder) {
     let r = &a.cfg.receiver[i];
     let Some(cfg) = a.cfg.wifi.as_ref().filter(|c| c.enabled(r)) else {
         return;
     };
+    let result = collect_channels(a, i, tx, cfg, &cfg.channels);
+    a.radios[i].lock().unwrap().wifi_error = result.err().map(|e| e.to_string());
+}
+pub fn collect_channels(
+    a: &App,
+    i: usize,
+    tx: &Recorder,
+    cfg: &Settings,
+    channels: &[u8],
+) -> Result<()> {
+    let r = &a.cfg.receiver[i];
     let state = &a.radios[i];
-    for &ch in &cfg.channels {
+    let mut stream = None;
+    for (index, &ch) in channels.iter().enumerate() {
+        let first = r.wifi_batch && index == 0 && channels.len() > 1;
         state.lock().unwrap().tuning = Some(2407 + 5 * ch as u16);
-        let scope = roaming::current(a);
-        let discover = cfg.discover_receivers.contains(&r.name)
-            && scope.as_ref().is_some_and(|s| s.discovery_enabled());
-        // A discovery-only session needs no inventory. Other receivers
-        // continue to collect ordinary counters until there are managed pairs.
-        let scope = scope.filter(|s| discover || s.has_pairs());
-        match sample(
-            r.address,
-            i,
-            ch,
-            cfg.broadcast_names,
-            scope.as_deref(),
-            discover,
-        ) {
-            Ok(mut w) => {
-                if let Some(scope) = scope {
-                    roaming::record(a, &scope, &w);
-                    for row in &mut w.rows {
-                        row.bssid = None;
-                    }
-                }
-                let mut live = a.live.lock().unwrap();
-                while live.wifi.len() >= 512
-                    || live
-                        .wifi
-                        .front()
-                        .is_some_and(|x| x.at + live::SENDER_MS < w.at)
-                {
-                    live.wifi.pop_front();
-                }
-                live.wifi.push_back(Arc::new(w.clone()));
-                drop(live);
-                submit(tx, Recording::Wifi(w));
+        let sample = |s: &mut TcpStream, prefix: bool| -> Result<Window> {
+            // Tracking may have stopped or changed while a failed batch was in flight.
+            let scope = roaming::current(a);
+            let discover = cfg.discover_receivers.contains(&r.name)
+                && scope.as_ref().is_some_and(|s| s.discovery_enabled());
+            let scope = scope.filter(|s| discover || s.has_pairs());
+            let mut request = Vec::new();
+            if prefix {
+                request.extend([0xe8, 0, 0, 0, channels.len() as u8]);
             }
-            Err(e) => {
-                let mut s = state.lock().unwrap();
-                s.wifi_error = Some(format!("Wi-Fi ch {ch} · {e}"));
-                s.tuning = None;
-                return;
+            if let Some(scope) = &scope {
+                scope.send(&mut request, ch, discover)?;
+            } else {
+                request.extend([if cfg.broadcast_names { 0xe3 } else { 0xe2 }, 0, 0, 0, ch]);
             }
+            s.write_all(&request)?;
+            let mut w = decode_report(s, i, ch, scope.as_deref(), discover)?;
+            if let Some(scope) = scope {
+                roaming::record(a, &scope, &w);
+                for row in &mut w.rows {
+                    row.bssid = None;
+                }
+            }
+            Ok(w)
+        };
+        let result = (|| {
+            if first || stream.is_some() {
+                // Send the prefix and request in one write. On a reset, even
+                // during the first dwell, retry only the unfinished channel.
+                let mut s = match stream.take() {
+                    Some(s) => s,
+                    None => connect(r.address)?,
+                };
+                if let Ok(w) = sample(&mut s, first) {
+                    stream = Some(s);
+                    return Ok(w);
+                }
+            }
+            // Older firmware closes after one report. Finish this group with
+            // ordinary single requests, without a sequence prefix.
+            sample(&mut connect(r.address)?, false)
+        })();
+        state.lock().unwrap().finish_window(result.is_ok());
+        let w = result.map_err(|e| anyhow::anyhow!("Wi-Fi ch {ch} · {e}"))?;
+        let mut live = a.live.lock().unwrap();
+        while live.wifi.len() >= 512
+            || live
+                .wifi
+                .front()
+                .is_some_and(|x| x.at + live::SENDER_MS < w.at)
+        {
+            live.wifi.pop_front();
         }
+        live.wifi.push_back(Arc::new(w.clone()));
+        drop(live);
+        submit(tx, Recording::Wifi(w));
     }
-    let mut s = state.lock().unwrap();
-    s.tuning = None;
-    s.wifi_error = None;
+    Ok(())
 }
 
 #[derive(Default)]

@@ -94,6 +94,8 @@ pub struct Radio {
     pub bins: Vec<i8>,
     pub scanning: bool,
     pub tuning: Option<u16>,
+    pub window_completed: bool,
+    pub survey_channel: u16,
     pub error: Option<String>,
     pub wifi_error: Option<String>,
     pub health: Health,
@@ -115,6 +117,19 @@ impl App {
     }
 }
 impl Radio {
+    pub fn finish_window(&mut self, success: bool) {
+        self.tuning = None;
+        if success {
+            // Even a quiet window confirms the receiver is responding.
+            self.window_completed = true;
+            self.health.connected = true;
+        } else if self.health.error.is_some() && !self.window_completed {
+            // A failed spectrum and a failed listen are enough to report an
+            // outage. A later success can still restore connectivity.
+            self.health.connected = false;
+        }
+    }
+
     fn status(&self, a: &App, i: usize) -> Value {
         json!({"start":self.start,"scanning":self.scanning,"tuning":self.tuning,"error":self.error.as_ref().or(self.wifi_error.as_ref()),"wifi_error":self.wifi_error,
             "receiver":a.cfg.receiver[i].name,"connected":self.health.connected,
@@ -326,6 +341,23 @@ pub async fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packet_windows_confirm_outages_and_recovery() {
+        let mut radio = Radio::default();
+        radio.health.connected = true;
+        radio.finish_window(false);
+        assert!(radio.health.connected); // The spectrum scan succeeded.
+
+        radio.health.error = Some("scan failed".into());
+        radio.finish_window(false);
+        assert!(!radio.health.connected);
+        radio.finish_window(true);
+        assert!(radio.health.connected);
+        radio.finish_window(false);
+        assert!(radio.health.connected && radio.window_completed);
+        assert_eq!(radio.health.error.as_deref(), Some("scan failed"));
+    }
 
     #[test]
     fn audio_uses_complete_intervals_and_expires() {

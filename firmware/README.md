@@ -36,7 +36,7 @@ python3 poe/test_ota.py
 
 The build produces a merged USB image and a signed application for OTA updates. The tests check buffer rotation, transport, the image layout and simulated updates. An intentional signature failure for a corrupted image is expected in the test output. Check the final test result.
 
-**Validation status.** We cross-compiled this revision for the ESP32-S3 with the pinned dependencies. Signature verification, both image checksums, three host tests and nine OTA client tests passed. Two receivers installed the signed update over the air. Both confirmed the new slot after checks of I/Q streaming, phase capture and Wi-Fi reports on channels 1–13. Hardware rollback, power loss and RF performance remain unverified.
+**Validation status.** We cross-compiled the standard and wideband profiles for the ESP32-S3 with pinned dependencies. Signature verification, image checksums, four host tests and nine OTA client tests passed. On 27 December 2026, two ESP32-S3 receivers installed the signed wideband build over the air. Both confirmed their new slots after live I/Q and wideband sweeps and Wi-Fi connection reuse. Hardware rollback, power loss and RF performance remain unverified.
 
 Keep `keys/`, `build-poe/` and all images private. See [Wi-Fi activity](../docs/guide.md#wi-fi-activity) to enable optional discovery of additional clients.
 
@@ -59,6 +59,10 @@ Look for `sdr-poe` in DHCP leases or read the USB Serial/JTAG log. Reserve the a
 ## Receiving
 
 Connect one rtl_tcp client to TCP 1234. Start at 2412 MHz, 250000 complex samples/s and automatic gain. The minimal server implements frequency and sample-rate commands, unsigned 8-bit interleaved I/Q, and automatic gain. Frequency requests from 2204 to 2804 MHz are truncated to 1 kHz steps. Actual lock and sensitivity depend on the RF hardware. The other supported rates are 125000 and 62500. Unsupported commands leave settings unchanged.
+
+The [wideband FFT experiment](poe/fft-bench.md) adds an optional dual-core mode to the normal receiver protocol. The standard build leaves it disabled.
+
+Receivers with a `wifi_reused` status counter accept a five-byte prefix `0xe8 00 00 00 count` for 2–13 Wi-Fi requests on one TCP connection. Send a normal Wi-Fi command and any inventory for each channel. Read the complete response before sending the next command. Each response includes its own RTL0 greeting and counter report. Only the first response can have queued I/Q blocks. Inventory and counters reset between channels. Each command, including the first after the prefix, must arrive within 500 ms of the receiver starting to read it. The receiver closes after the final report or on an invalid command.
 
 ### Continuous capture
 

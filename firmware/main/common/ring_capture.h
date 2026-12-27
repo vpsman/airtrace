@@ -31,6 +31,8 @@
 #endif
 #if !CONFIG_IDF_TARGET_ESP32S3
 #define RING_SPEC_NFFT_MAX 256u
+#elif defined(AIRTRACE_WIDEBAND)
+#define RING_SPEC_NFFT_MAX 1024u /* leave SRAM for the Ethernet worker */
 #else
 #define RING_SPEC_NFFT_MAX 2048u /* SPEC FFT sizes: 256, 512, 1024, 2048 */
 

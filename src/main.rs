@@ -7,6 +7,7 @@ mod mqtt;
 mod radio;
 mod store;
 mod talkers;
+mod wideband;
 mod wifi;
 use anyhow::{ensure, Context, Result};
 use axum::{
@@ -60,6 +61,15 @@ struct Receiver {
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
     address: SocketAddr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wideband_sweeps: Option<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    whole_sweeps: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wifi_batch: bool,
+}
+fn one_round() -> usize {
+    1
 }
 impl Config {
     fn validate(&self) -> Result<()> {
@@ -88,6 +98,14 @@ impl Config {
                         .iter()
                         .any(|v| v.address == r.address || v.name == r.name),
                 "Unique receiver names and addresses required"
+            );
+            ensure!(
+                r.wideband_sweeps.unwrap_or_default() <= 4,
+                "wideband_sweeps must be 0..4"
+            );
+            ensure!(
+                !r.whole_sweeps || r.wideband_sweeps == Some(1),
+                "whole_sweeps alternates one wideband and one I/Q sweep. Set wideband_sweeps = 1"
             );
             if let Some(description) = &r.description {
                 ensure!(
@@ -139,6 +157,9 @@ fn demo_config() -> &'static Config {
             .map(|(i, name)| Receiver {
                 name: name.into(),
                 description: None,
+                wideband_sweeps: None,
+                whole_sweeps: false,
+                wifi_batch: false,
                 address: ([127, 0, 0, 1], 1234 + i as u16).into(),
             })
             .collect(),
@@ -157,6 +178,8 @@ fn example() -> Config {
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Signal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wideband: Option<wideband::Timing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bursts: Option<Vec<activity::Burst>>,
     bins: Vec<i8>,
@@ -214,13 +237,67 @@ fn submit(tx: &Recorder, item: Recording) {
     }
 }
 
+// In whole-sweep mode all packet rounds run between complete spectra.
+// Divide each round across the three BLE advertising frequencies.
+fn packet_rounds(a: &App, i: usize, tx: &Recorder, failed: bool) {
+    let phase = a.cfg.talkers.as_ref();
+    let wifi = a
+        .cfg
+        .wifi
+        .as_ref()
+        .filter(|w| w.enabled(&a.cfg.receiver[i]));
+    let phases = phase.map_or(0, |p| p.rounds);
+    let scans = wifi.map_or(0, |w| w.rounds);
+    let rounds = phases.max(scans);
+    if rounds == 0 {
+        if failed {
+            a.radios[i].lock().unwrap().health.connected = false;
+        }
+        std::thread::sleep(Duration::from_millis(if failed { 6000 } else { 250 }));
+        return;
+    }
+    let groups = phase.map(talkers::Settings::groups);
+    let started = Instant::now();
+    a.radios[i].lock().unwrap().window_completed = false;
+    for n in 0..rounds {
+        let do_phase = (n + 1) * phases / rounds != n * phases / rounds;
+        let do_wifi = (n + 1) * scans / rounds != n * scans / rounds;
+        let mut phase_error = None;
+        let mut wifi_error = None;
+        for g in 0..3 {
+            if let Some(parts) = groups.as_ref().filter(|_| do_phase) {
+                if let Err(e) = talkers::collect_group(a, i, tx, parts[g].iter().copied(), g == 2) {
+                    phase_error = Some(e.to_string());
+                }
+            }
+            if let Some(w) = wifi.filter(|_| do_wifi) {
+                let len = w.channels.len();
+                let channels = &w.channels[g * len / 3..(g + 1) * len / 3];
+                if let Err(e) = wifi::collect_channels(a, i, tx, w, channels) {
+                    wifi_error = Some(e.to_string());
+                }
+            }
+        }
+        let mut state = a.radios[i].lock().unwrap();
+        if do_phase {
+            state.error = phase_error;
+        }
+        if do_wifi {
+            state.wifi_error = wifi_error;
+        }
+    }
+    if failed && !a.radios[i].lock().unwrap().window_completed {
+        // A refused connection can fail every window immediately.
+        std::thread::sleep(Duration::from_secs(6).saturating_sub(started.elapsed()));
+    }
+}
+
 fn receiver_loop(a: Shared, i: usize, tx: Recorder) {
     let r = &a.cfg.receiver[i];
     let state = &a.radios[i];
-    // Stagger the first cycle with useful listening instead of idle time.
-    if i % 2 == 1 {
-        talkers::collect(&a, i, &tx);
-    }
+    let wideband_count = r.wideband_sweeps.unwrap_or_default();
+    let mut remaining = wideband_count;
+    // Start each location with the same sweep. No barrier on slower peers.
     loop {
         let start = now();
         {
@@ -230,33 +307,81 @@ fn receiver_loop(a: Shared, i: usize, tx: Recorder) {
             s.bins.clear();
             s.health.progress = 0;
         }
-        let result = radio::sweep(r.address, &a.cfg, |bins| {
+        let progress = |bins: &[i8]| {
             let mut s = state.lock().unwrap();
             s.bins.clear();
             s.bins.extend_from_slice(bins);
             s.health.connected = true;
             s.health.progress = bins.len();
             s.health.error = None;
-        });
+        };
+        let listen = |round: &radio::Round| {
+            state.lock().unwrap().scanning = false;
+            if round.phase {
+                talkers::collect(&a, i, &tx);
+            }
+            if round.wifi {
+                wifi::collect(&a, i, &tx);
+            }
+            state.lock().unwrap().scanning = true;
+        };
+        let wide = remaining > 0;
+        let result = if wide {
+            match wideband::sweep(r, &a.cfg, progress, listen) {
+                Ok((bins, timing)) => {
+                    remaining -= 1;
+                    Ok((bins, None, Some(timing)))
+                }
+                Err(e) => {
+                    // Discard the entire partial sweep. Restart on a fresh I/Q
+                    // connection even if a receiver reverted to older firmware.
+                    eprintln!("Receiver {i} wideband scan failed, using I/Q: {e}");
+                    remaining = 0;
+                    if !r.whole_sweeps {
+                        continue;
+                    }
+                    Err(e)
+                }
+            }
+        } else {
+            radio::sweep(r, &a.cfg, progress, listen).map(|(bins, bursts)| {
+                remaining = wideband_count;
+                (bins, Some(bursts), None)
+            })
+        };
         {
             let mut s = state.lock().unwrap();
             s.scanning = false;
             if let Err(e) = &result {
                 s.bins.clear();
-                s.health.connected = false;
+                // Whole-sweep mode checks the listeners before going offline.
+                if !r.whole_sweeps {
+                    s.health.connected = false;
+                }
                 s.health.progress = 0;
                 s.health.error = Some(e.to_string());
             } else {
                 s.health.last = Some(now());
             }
         }
-        if let Ok((bins, bursts)) = result {
+        if let Ok((bins, bursts, timing)) = result {
             let mut row = radio::analyse(bins, now().saturating_sub(start), a.cfg.busy_db);
-            row.bursts = Some(bursts);
+            row.bursts = bursts;
+            row.wideband = timing;
             submit(&tx, Recording::Sweep(i, row, audio::current(&a)));
-            talkers::collect(&a, i, &tx);
-            wifi::collect(&a, i, &tx);
-            std::thread::sleep(Duration::from_millis(250));
+            if r.whole_sweeps {
+                packet_rounds(&a, i, &tx, false);
+            } else {
+                talkers::collect(&a, i, &tx);
+                wifi::collect(&a, i, &tx);
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        } else if r.whole_sweeps {
+            // Drop incomplete data and keep listening even after a broken I/Q stream.
+            if !wide {
+                remaining = wideband_count;
+            }
+            packet_rounds(&a, i, &tx, true);
         } else {
             std::thread::sleep(Duration::from_secs(6));
         }
@@ -298,7 +423,8 @@ fn collect(a: Shared) -> Result<()> {
     std::thread::Builder::new()
         .name("recorder".to_owned())
         .spawn(move || {
-            let mut previous = vec![None; a.radios.len()];
+            // A persistent signal can have different contrast in I/Q and wideband.
+            let mut previous = vec![[None, None]; a.radios.len()];
             let interval = Duration::from_secs(3600);
             let mut deadline = Instant::now() + interval;
             while let Some(item) = receive_until_cleanup(&rx, &mut deadline, interval, || {
@@ -331,10 +457,11 @@ fn collect(a: Shared) -> Result<()> {
                             rows: vec![None; a.radios.len()],
                             events: vec![],
                         };
+                        let prior = &mut previous[i][usize::from(row.wideband.is_some())];
                         f.rows[i] = Some(row);
-                        radio::detect(&mut f, previous[i].as_ref(), &a.cfg);
+                        radio::detect(&mut f, prior.as_ref(), &a.cfg);
                         let result = a.db.lock().unwrap().put(&f);
-                        previous[i] = Some(f);
+                        *prior = Some(f);
                         result
                     }
                 };
@@ -380,7 +507,9 @@ async fn status(State(a): State<Shared>, Query(p): Query<Params>) -> Web {
     Ok(Json(json!({
         "now": now(), "demo": false, "first": first, "last": last,
         "receivers": a.cfg.receiver, "health": a.health(),
-        "zigbee_channels": a.cfg.talkers.as_ref().map(|t| &t.channels),
+        "zigbee_channels": a.cfg.talkers.as_ref().map(|t| t.channels()),
+        "zigbee_fixed_channels": a.cfg.talkers.as_ref().map(|t| t.fixed_channels()),
+        "zigbee_survey_receivers": a.cfg.talkers.as_ref().map(|t| &t.survey_receivers),
         "roaming": a.roaming.lock().unwrap().is_some(),
         "can_discover": a.cfg.wifi.as_ref().is_some_and(|w| !w.discover_receivers.is_empty()),
         "busy": a.cfg.busy_db, "threshold": a.cfg.event_db, "days": a.cfg.retention_days,
@@ -553,6 +682,9 @@ async fn main() -> Result<()> {
     let cfg: Config =
         toml::from_str(&std::fs::read_to_string(&path).with_context(|| format!("Read {path}"))?)?;
     cfg.validate()?;
+    if std::env::args().nth(2).as_deref() == Some("--check") {
+        return Ok(());
+    }
     let socket = tokio::net::TcpListener::bind(cfg.listen).await?;
     let db = Store::open(&cfg.database)?;
     // Expire old records before accepting the first API request after downtime.
@@ -567,7 +699,7 @@ async fn main() -> Result<()> {
     wifi::roaming::expire_guests(&db, &roaming, now())?;
     let mut live = live::Live::default();
     if let Some(talkers) = &cfg.talkers {
-        live.restore_mesh(&db, &talkers.channels, now())?;
+        live.restore_mesh(&db, talkers.channels(), now())?;
     }
     let a = Arc::new(App {
         db: Mutex::new(db),
