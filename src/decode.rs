@@ -8,7 +8,7 @@ fn scan(mhz: u16, data: &[u8]) -> Vec<Hit> {
         .flat_map(|b| (0..8).rev().map(move |i| (b >> i) & 1))
         .collect();
     let mut out = Vec::new();
-    if (2405..=2480).contains(&mhz) && mhz % 5 == 0 {
+    if (2405..=2480).contains(&mhz) && mhz.is_multiple_of(5) {
         zigbee(&bits, &mut out)
     }
     if let Some(channel) = match mhz {
@@ -327,7 +327,9 @@ pub fn batch(mhz: u16, data: &[u8], previous: usize, finished: bool) -> Vec<Hit>
 mod tests {
     use super::*;
     fn bytes(bits: &[u8]) -> Vec<u8> {
-        bits.chunks_exact(8)
+        bits.as_chunks::<8>()
+            .0
+            .iter()
             .map(|x| x.iter().fold(0, |w, &b| w * 2 + b))
             .collect()
     }

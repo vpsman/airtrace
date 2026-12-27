@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 const url = process.argv[2] || "http://127.0.0.1:18787/";
 const browser = await chromium.launch();
 try {
-  const p = await browser.newPage();
+  const context = await browser.newContext();
+  const p = await context.newPage();
   const errors = [];
   p.on("pageerror", (err) => errors.push(err.message));
   await p.addInitScript(() => {
@@ -150,14 +151,37 @@ try {
   await p.click('#rankStatus [data-status="other"]');
   assert.equal(await p.locator(".sender").count(), 2);
   await p.selectOption("#senderGroup", "all");
-  await p.click("#panSettings summary");
-  await p.waitForFunction(
-    () => document.querySelector("#panZHA").value === "1234",
-  );
-  await p.fill("#panZigbee2MQTT", "ffff");
+  // Enter the first edit before the browser delivers the queued toggle.
+  await p.evaluate(async () => {
+    const settings = document.querySelector("#panSettings");
+    const toggled = new Promise((resolve) =>
+      settings.addEventListener("toggle", () => resolve(), { once: true }),
+    );
+    settings.querySelector("summary").click();
+    await Promise.resolve();
+    document.querySelector("#panZigbee2MQTT").value = "ffff";
+    await toggled;
+  });
+  assert.equal(await p.inputValue("#panZHA"), "1234");
   await p.click("#panForm button");
   assert.match(await p.innerText("#panMessage"), /four hexadecimal/);
   await p.fill("#panZigbee2MQTT", "0x4321");
+  await p.selectOption("#channelZigbee2MQTT", "24");
+  await p.selectOption("#channelZigbee2MQTT", "25");
+  assert.equal(await p.inputValue("#panZigbee2MQTT"), "0x4321");
+  const other = await context.newPage();
+  await other.goto(url);
+  await other.evaluate(() => {
+    const profile = Profiles.load();
+    profile.networks.ZHA.pan = "ABCD";
+    Profiles.save(profile);
+  });
+  await p.waitForFunction(() => document.querySelector("#panZHA").value === "ABCD");
+  assert.equal(await p.inputValue("#panZigbee2MQTT"), "0x4321");
+  await p.click("#panForm button");
+  assert.equal(await p.evaluate(() => Profiles.load().networks.ZHA.pan), "ABCD");
+  await other.close();
+  await p.fill("#panZHA", "1234");
   await p.click("#panForm button");
   assert.match(await p.innerText("#matchStats"), /Saved PAN 4321/);
   assert.equal(

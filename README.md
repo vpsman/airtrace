@@ -70,10 +70,11 @@ Each receiver runs independently. Start with the spectrum alone, then enable opt
 
 ## Install on Debian 13
 
-Stop any foreground collector first. The package may start the service during installation using loopback defaults on a new system. Build on the architecture you intend to run. The script runs the Rust tests and writes a Debian package for the server, a source archive containing both programs and checksums to `dist/`.
+Stop any foreground collector first. The package may start the service during installation using loopback defaults on a new system. Build on the architecture you intend to run. The bundled SQLite dependency requires Rust 1.89 or later. On Debian 13, enable [trixie-backports](https://backports.debian.org/Instructions/) for Rust and Cargo. The script runs the Rust tests and writes a Debian package for the server, a source archive containing both programs and checksums to `dist/`.
 
 ```sh
-sudo apt install build-essential rustc cargo dpkg-dev python3
+sudo apt install build-essential dpkg-dev python3
+sudo apt install -t trixie-backports rustc cargo
 bash packaging/build.sh
 (cd dist && sha256sum -c SHA256SUMS)
 sudo apt install "./dist/airtrace_0.23.0_$(dpkg --print-architecture).deb"
@@ -98,7 +99,7 @@ Removing or purging the Debian package leaves the database in place. When retiri
 
 ## Development
 
-The server and signal processing live in [src](src/). The dashboard in [web](web/) is embedded at compile time. Rebuild the Rust server after editing it. For a foreground build, use Rust 1.85 or later, Cargo and a C compiler. On Debian 13, install the build tools with `sudo apt install build-essential rustc cargo`. Running Airtrace requires no JavaScript build step or external database.
+The server and signal processing live in [src](src/). The dashboard in [web](web/) is embedded at compile time. Rebuild the Rust server after editing it. For a foreground build, use Rust 1.89 or later, Cargo and a C compiler. On Debian 13, use the [build dependencies above](#install-on-debian-13). Running Airtrace requires no JavaScript build step or external database.
 
 ```sh
 cargo test --locked --release

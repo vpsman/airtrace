@@ -189,7 +189,16 @@ try {
   await p.click("[data-page=channels]");
   assert(await p.isHidden("#liveInterval"));
   await p.selectOption("#protocol", "Bluetooth LE");
-  await p.click("#channelsList [data-fc='2480']");
+  await p.focus("#channelsList [data-fc='2480']");
+  await p.keyboard.down("Space");
+  await p.evaluate(() => {
+    const previous = info.busy;
+    info.busy = 70;
+    render();
+    info.busy = previous;
+  });
+  assert.equal(await p.evaluate(() => document.activeElement.dataset.fc), "2480");
+  await p.keyboard.up("Space");
   assert.equal(await p.inputValue("#range"), "ble39");
   await p.click("#channelGuide [data-range=zigbee26]");
   assert.equal(await p.inputValue("#range"), "zigbee26");
@@ -285,6 +294,11 @@ try {
   );
   await p.evaluate(() => window.emit(2)); // A queued message from the closed stream.
   await p.click("#prev");
+  assert.equal(await p.evaluate(() => {
+    const t = cur().t + 845;
+    $("date").value = iso(t);
+    return $("date").validity.stepMismatch || Date.parse($("date").value) !== t;
+  }), false, "History preserves the exact sweep time");
   await p.click("[data-page=channels]");
   await p.click("[data-page=monitor]");
   assert.deepEqual(await rows.allInnerTexts(), snapshot);
@@ -302,6 +316,7 @@ try {
   await p.click("#pause");
   assert(await p.isHidden("#spectrum"));
   assert(await p.isVisible("#senderSnapshot"));
+  await p.unrouteAll({ behavior: "wait" });
   assert.deepEqual(errors, []);
   console.log(
     "PASS monitor sizing, paging, focus, responsive layout, saved settings and playback",

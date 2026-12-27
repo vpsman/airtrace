@@ -74,6 +74,111 @@ try {
     await p.waitForSelector("#liveRows .heard");
     await p.click("[data-page=devices]");
     await p.waitForSelector("#signals .signal");
+    await p.waitForSelector("#ranking button[data-label]");
+    await p.click("#wifiNetworks > summary");
+    assert(await p.evaluate(() => {
+      const lists = () => [...document.querySelectorAll("#networkRows details details > summary")]
+        .filter((s) => s.textContent === "1 client records");
+      const [first, second] = lists();
+      first.closest("#networkRows > details").open = true;
+      first.click();
+      first.focus();
+      counts.senders.find((s) => s.wifi === "ap").count++;
+      drawTalkers();
+      const open = lists().filter((s) => s.parentElement.open);
+      return !!second && open.length === 1 && open[0] === document.activeElement &&
+        open[0].closest("#networkRows > details").open;
+    }), "Keep only the selected network's client list open and focused");
+    await p.click("#wifiNetworks > summary");
+    for (const selector of ["#coverageStats [data-group=wifi]", "#ranking button[data-label]", "#ranking [data-audio=tx]"]) {
+      const preserved = await p.evaluate((selector) => {
+        const button = document.querySelector(selector);
+        button.focus();
+        counts.wifi.coverage[1] += 1000;
+        counts.audio.tx++;
+        drawTalkers();
+        return document.activeElement.matches(selector) &&
+          JSON.stringify(document.activeElement.dataset) === JSON.stringify(button.dataset);
+      }, selector);
+      assert(preserved, selector);
+    }
+    await p.keyboard.press("Tab");
+    await p.focus("#signals .signal");
+    assert(await p.evaluate(() => {
+      const { time, peak } = document.activeElement.dataset;
+      reportTime = null;
+      refreshDevices();
+      return document.activeElement.dataset.time === time &&
+        document.activeElement.dataset.peak === peak;
+    }), "Keep the focused result while the report is loading");
+    await p.waitForFunction(() => reportTime === cur().t);
+    assert(await p.evaluate(() => document.activeElement.matches("#signals .signal")));
+    // A new sweep can move the last row on page one onto page two.
+    assert(await p.evaluate(() => {
+      const row = document.querySelectorAll("#signals .signal")[11];
+      row.focus();
+      const key = row.dataset.signal;
+      const signals = report.signals;
+      [signals[11], signals[12]] = [signals[12], signals[11]];
+      showSignals(true);
+      if (offset !== 12 || document.activeElement.dataset.signal !== key) return false;
+      document.activeElement.scrollIntoView({ block: "center" });
+      [signals[11], signals[12]] = [signals[12], signals[11]];
+      showSignals(true);
+      const rect = document.activeElement.getBoundingClientRect();
+      return offset === 0 && document.activeElement.dataset.signal === key &&
+        rect.top >= -1 && rect.bottom <= innerHeight + 1;
+    }), "Follow the focused signal across pages");
+    const { oldest, recent, events } = await p.evaluate(() => {
+      const { now, first, last } = simulation.read("status", {});
+      const original = Date.now;
+      try {
+        Date.now = () => now;
+        return {
+          oldest: simulation.read("activity", { before: first }),
+          recent: simulation.read("activity", { before: last }),
+          events: simulation.read("events", { before: last }).slice(0, 60),
+        };
+      } finally {
+        Date.now = original;
+      }
+    });
+    assert.equal(oldest.times.length, 1);
+    assert.equal(oldest.signals.length, 1);
+    assert.equal(oldest.signals[0].kind, "unknown");
+    assert.equal(oldest.coverage.reduce((sum, r) => sum + r.rows, 0), 1);
+    assert.equal(recent.signals.reduce((sum, s) => sum + s.hits, 0), events.length);
+    const hops = await p.evaluate(() => simulation.read("devices", {}).audio.channels);
+    for (const s of recent.signals) {
+      const hits = events.filter((e) => e.rx === s.rx && e.peak === s.peak);
+      assert.equal(s.hits, hits.length);
+      assert.equal(s.last, hits[0].t);
+      assert.equal(s.t, hits.sort((a, b) => b.db - a.db)[0].t);
+      const overlap = hops.some((fc) => Math.abs(fc - s.mhz) <= 1);
+      assert.equal(s.audio, overlap ? s.hits : 0);
+      if (overlap || s.mhz === 2480) assert.equal(s.kind, "unknown");
+    }
+    await p.selectOption("#kind", "overlap");
+    assert.match(await p.innerText("#signals"), /overlaps/);
+    await p.selectOption("#kind", "all");
+    await p.click("#moreSignals");
+    await p.focus("#types [data-kind=ble]");
+    await p.evaluate(() => {
+      reportTime = null;
+      refreshDevices();
+    });
+    await p.waitForFunction(() => reportTime === cur().t);
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.kind), "ble");
+    assert.equal(await p.innerText("#signalPage"), "13–14 of 14");
+    await p.click("#pause");
+    assert.match(await p.innerText("#hopHint"), /Sweep completion/);
+    await p.click("#prev");
+    await p.waitForFunction(() => reportTime === cur().t && reportTime < info.last);
+    assert(await p.evaluate(() => {
+      $("pause").click();
+      return !paused && !document.querySelector("#signals .signal") && !report;
+    }), "Clear historical candidates before live data arrives");
+    await p.waitForFunction(() => reportTime === cur()?.t && !!report);
     await p.waitForSelector("#ranking .sender");
     assert(await p.isHidden("#roamPanel"));
     await p.click("[data-page=events]");

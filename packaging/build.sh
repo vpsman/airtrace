@@ -12,6 +12,8 @@ for mapping in "$HOME=/build/home" "${CARGO_HOME:-$HOME/.cargo}=/build/cargo" "$
 done
 cargo test --locked --release
 cargo build --locked --release
+# Package directories must remain traversable even after a private foreground run.
+umask 022
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 arch=$(dpkg --print-architecture)
 name="airtrace-$version"

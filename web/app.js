@@ -114,7 +114,11 @@ function senderAlias(r) {
 const rowKey = (r) => (streamer ? senderAlias(r) : senderKey(r));
 // Only a scoped, opaque token enters the DOM while a radio address is masked.
 // A changing sort order or a new address on the same row cannot inherit a reveal.
-const addressTokens = new Map();
+const tokens = new Map();
+function opaqueToken(identity) {
+  if (!tokens.has(identity)) tokens.set(identity, String(tokens.size + 1));
+  return tokens.get(identity);
+}
 let revealed = null,
   hideTimer;
 function streamName(value, fallback) {
@@ -145,10 +149,7 @@ function radioAddress(r) {
 }
 function maskButton(scope, key, address) {
   if (!streamer || !address) return "";
-  const identity = scope + "|" + key + "|" + address;
-  if (!addressTokens.has(identity))
-    addressTokens.set(identity, String(addressTokens.size + 1));
-  const token = addressTokens.get(identity),
+  const token = opaqueToken(scope + "|" + key + "|" + address),
     open = token === revealed;
   const type = address.includes(":")
     ? "MAC"
@@ -172,6 +173,39 @@ function setReveal(token) {
   if (progress) paintSenders(progress);
   if (counts) drawTalkers();
   else if (page === "devices") showInventory();
+}
+// Keep keyboard focus and expanded sections on the same items across polls.
+function refreshButtons(el, html) {
+  cancelAnimationFrame(el.pendingRender);
+  if (el.rendered === html) return;
+  // Replacing a pressed button cancels its native click on release.
+  // Never delay concealing a revealed address.
+  const visible = el.querySelector('[data-reveal][aria-pressed="true"]');
+  if ((!visible || visible.dataset.reveal === revealed) && el.querySelector("button:active, summary:active")) {
+    el.pendingRender = requestAnimationFrame(() => refreshButtons(el, html));
+    return;
+  }
+  const active = document.activeElement;
+  // A signal's strongest sweep can change without changing its identity.
+  const identity = (b) => b.dataset.signal ?? JSON.stringify(b.dataset);
+  const key = el.contains(active) && active.matches("button, summary") && identity(active);
+  let follow = false;
+  if (key && active.matches(":focus-visible")) {
+    const row = active.getBoundingClientRect(), panel = el.getBoundingClientRect();
+    follow = row.bottom > Math.max(0, panel.top) && row.top < Math.min(innerHeight, panel.bottom);
+  }
+  const expanded = new Set(
+    [...el.querySelectorAll("details[open] > summary[data-section]")].map(identity),
+  );
+  el.innerHTML = html;
+  el.rendered = html;
+  if (expanded.size)
+    for (const summary of el.querySelectorAll("summary[data-section]"))
+      if (expanded.has(identity(summary))) summary.parentElement.open = true;
+  if (!key) return;
+  const next = [...el.querySelectorAll("button, summary")].find((b) => identity(b) === key);
+  next?.focus({ preventScroll: true });
+  if (follow) next?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 function refreshMarkup(el, html) {
   const button = document.activeElement;
@@ -299,6 +333,7 @@ window.addEventListener("storage", (e) => {
   profile = next;
   saved = profile.networks;
   labels = profile.overrides;
+  if ($("panSettings").open && !streamer) loadPanFields(true);
   if (groupsChanged) {
     syncApGroups();
     drawGroupEditor();
@@ -356,7 +391,7 @@ const clock = (t) => new Date(t).toLocaleTimeString("en-GB"),
 const iso = (t) =>
   new Date(t - new Date(t).getTimezoneOffset() * 60000)
     .toISOString()
-    .slice(0, 19);
+    .slice(0, -1);
 const titles = {
   monitor: "Spectrum monitor",
   topology: "Network topology",
@@ -579,7 +614,7 @@ function refreshReceiverLabels() {
   render();
   if (page === "monitor" && progress) paintNow();
   if (page === "events" && evt.length)
-    $("eventList").innerHTML = evt.map(eventHTML).join("");
+    refreshButtons($("eventList"), evt.map(eventHTML).join(""));
   if (page === "devices") {
     drawTalkers();
     showSignals();
@@ -648,6 +683,7 @@ async function resume() {
   $("timeline").hidden = true;
   frames = [];
   idx = -1;
+  clearSignals();
   oldest = 0;
   latestEvents = 0;
   await tick();
@@ -807,12 +843,13 @@ function render() {
  ${ok && !paused ? `<div class="line" title="Sweep progress"><b style="--c:${colors[i]};width:${h.progress / 16.7}%"></b></div>` : ""}</div>`;
     })
     .join("");
-  $("legend").innerHTML = info.receivers
+  const legend = info.receivers
     .map(
       (r, i) =>
         `<button data-show="${i}" aria-pressed="${!hide.has(i)}"><b style="--c:${colors[i]}"></b>${name(i)}</button>`,
     )
     .join("");
+  refreshButtons($("legend"), legend);
   $("stamp").textContent = f ? dateTime(f.t) : "No sweep";
   if (f && paused) {
     $("when").textContent = dateTime(f.t);
@@ -822,7 +859,7 @@ function render() {
     $("date").min = iso(info.first);
     $("date").max = iso(info.last);
   }
-  $("recent").innerHTML =
+  const recent =
     frames
       .slice(0, idx + 1)
       .reverse()
@@ -830,6 +867,7 @@ function render() {
       .slice(0, 4)
       .map(eventHTML)
       .join("") || '<p class="hint">No events in these sweeps.</p>';
+  refreshButtons($("recent"), recent);
   summary();
   if (page === "monitor") draw();
   if (page === "channels") channels();
@@ -1877,11 +1915,12 @@ function renderNetworks(rows, choice) {
     " AP addresses" +
     (streamer ? "" : " · " + shown.length + " client records");
   const sum = (list, field) => list.reduce((s, r) => s + r[field], 0);
-  const sorted = [...groups.values()].sort(
-    (a, b) => sum(b, "count") - sum(a, "count"),
+  const sorted = [...groups].sort(
+    ([, a], [, b]) => sum(b, "count") - sum(a, "count"),
   );
+  const section = (key) => `<details><summary data-section="${opaqueToken("network|" + key)}">`;
   const networks = sorted
-    .map((group, index) => {
+    .map(([key, group], index) => {
       const r = group[0];
       const caption = streamer
         ? "Network " + (index + 1)
@@ -1902,7 +1941,7 @@ function renderNetworks(rows, choice) {
             `<div class="apLine"><span><b>${esc(title)}</b>${!streamer && ap.label ? " · " + esc(ap.id) : ""}
         <small>Ch ${ap.channel} · ${ap.count} frames · ${esc(senderStatus(ap))}</small></span>${control}</div>` +
             (records.length
-              ? `<details><summary>${records.length} client records</summary>${linkRows(records)}</details>`
+              ? `${section("clients-" + ap.id)}${records.length} client records</summary>${linkRows(records)}</details>`
               : streamer
                 ? ""
                 : '<small class="noClients">No client links recorded</small>')
@@ -1914,32 +1953,21 @@ function renderNetworks(rows, choice) {
         networkOnly.length +
         group.reduce((n, ap) => n + (byRadio.get(ap.id)?.length || 0), 0);
       const extra = networkOnly.length
-        ? `<details><summary>SSID match only · ${networkOnly.length} records</summary>${linkRows(networkOnly)}</details>`
+        ? `${section("only-" + r.ssid)}SSID match only · ${networkOnly.length} records</summary>${linkRows(networkOnly)}</details>`
         : "";
-      return `<details><summary><b>${esc(caption)}</b> · ${group.length} AP${group.length === 1 ? "" : "s"} · ${streamer ? "" : clients + " client records · "}${sum(group, "data")} data · ${sum(group, "beacons")} beacons</summary>${details}${extra}</details>`;
+      return `${section(key)}<b>${esc(caption)}</b> · ${group.length} AP${group.length === 1 ? "" : "s"} · ${streamer ? "" : clients + " client records · "}${sum(group, "data")} data · ${sum(group, "beacons")} beacons</summary>${details}${extra}</details>`;
     })
     .join("");
   const standalone = [...byName]
     .map(
       ([name, items], i) =>
-        `<details><summary>${streamer ? "AP " + (i + 1) : esc(name)} · ${items.length} client records</summary>${linkRows(items)}</details>`,
+        `${section("saved-" + name)}${streamer ? "AP " + (i + 1) : esc(name)} · ${items.length} client records</summary>${linkRows(items)}</details>`,
     )
     .join("");
   const html =
     networks +
     (standalone ? "<h3>Other saved connections</h3>" + standalone : "");
-  const node = $("networkRows");
-  if (node.rendered !== html) {
-    const expanded = new Set(
-      [...node.querySelectorAll("details[open]")].map(
-        (el) => el.firstChild.textContent.split(" · ")[0],
-      ),
-    );
-    node.innerHTML = html;
-    node.rendered = html;
-    for (const el of node.querySelectorAll("details"))
-      el.open = expanded.has(el.firstChild.textContent.split(" · ")[0]);
-  }
+  refreshButtons($("networkRows"), html);
 }
 // Keep the editor outside the frequently refreshed sender rows.
 let editingAp = null, renamingGroup = null;
@@ -2770,10 +2798,7 @@ function summary() {
       })
       .join("") +
     "<small>Highest occupancy across receivers · all signals</small>";
-  if ($("summary").rendered !== html) {
-    $("summary").innerHTML = html;
-    $("summary").rendered = html;
-  }
+  refreshButtons($("summary"), html);
 }
 function channels() {
   const wifi = $("protocol").value === "Wi-Fi",
@@ -2781,7 +2806,7 @@ function channels() {
   $("channelHint").textContent =
     `Share of sampled 50 kHz bins at least ${info.busy} dB above each receiver’s floor over up to 20 sweeps. ${wifi ? "20 MHz Wi-Fi" : ble ? "2 MHz Bluetooth LE" : "2 MHz 802.15.4"} windows show all energy in the channel, regardless of its source. Select a row to inspect the spectrum.`;
   const band = wifi ? "wifi" : ble ? "ble" : "zigbee";
-  $("channelsList").innerHTML = channelPlans[band]
+  const html = channelPlans[band]
     .map(([ch, fc]) => {
       return `<div class="chan"><div><b>Ch ${ch}${ble && ch >= 37 ? " · Adv" : ""}</b><div class="sub">${fc} MHz</div></div><div>${info.receivers
         .map((r, i) => {
@@ -2793,6 +2818,7 @@ function channels() {
         )}</div><button data-range="${band + ch}" data-fc="${fc}">Inspect</button></div>`;
     })
     .join("");
+  refreshButtons($("channelsList"), html);
 }
 $("summary").onclick =
   $("channelsList").onclick =
@@ -2808,7 +2834,7 @@ $("summary").onclick =
       scrollTo(0, 0);
     };
 function eventHTML(e) {
-  return `<button class="event" data-time="${e.t}" data-peak="${e.peak}"><span class="stripe" style="--c:${colors[e.rx]}"></span><div><b>${mhz(e.peak)} MHz</b>
+  return `<button class="event" data-time="${e.t}" data-rx="${e.rx}" data-peak="${e.peak}"><span class="stripe" style="--c:${colors[e.rx]}"></span><div><b>${mhz(e.peak)} MHz</b>
  <small>${name(e.rx)} · ${dateTime(e.t)}</small></div>${page === "events" ? `<small>${((e.hi - e.lo + 1) / 20).toFixed(2)} MHz wide</small>` : ""}<em>+${e.db} dB</em><i>${svg("arrow")}</i></button>`;
 }
 let eventSeq = 0;
@@ -2823,9 +2849,10 @@ async function loadEvents(t) {
     evt = list;
     $("eventHint").textContent =
       `New peaks at least ${info.threshold} dB above the sweep median. Select an event to replay it. Width is estimated from neighbouring active bins. New sweeps are timestamped on completion.`;
-    $("eventList").innerHTML =
+    const html =
       evt.map(eventHTML).join("") ||
       '<p class="hint">No events in this interval.</p>';
+    refreshButtons($("eventList"), html);
     $("older").disabled =
       !evt.length || evt.at(-1).t <= info.first || (!demo && evt.length < 120);
     $("export").disabled = !evt.length;
@@ -2956,7 +2983,11 @@ $("image").onchange = async (e) => {
     const c = document.createElement("canvas");
     c.width = img.width * s;
     c.height = img.height * s;
-    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    // JPEG discards alpha. Keep dark walls visible on transparent plans.
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(img, 0, 0, c.width, c.height);
     img.close();
     updateProfile({
       map: {
@@ -3551,7 +3582,7 @@ function drawTalkers() {
   const cards = groups.map((ch) => [ch, cov[center(ch)]]);
   const bleTime = [2402, 2426, 2480].reduce((n, k) => n + (cov[k] || 0), 0);
   if (bleTime) cards.push([0, bleTime]);
-  $("coverageStats").innerHTML =
+  let cardMarkup =
     cards
       .map(([ch, ms]) => {
         const rows = d.senders.filter((r) => !r.wifi && r.channel === ch),
@@ -3566,12 +3597,9 @@ function drawTalkers() {
     const wifiRows = d.senders.filter((r) => r.wifi);
     const apCount = wifiRows.filter((r) => r.wifi === "ap").length;
     const coverage = Object.entries(d.wifi.coverage);
-    const card = document.createElement("button");
-    card.dataset.group = "wifi";
-    card.setAttribute("aria-pressed", String(chosen === "wifi"));
-    card.innerHTML = `<b>Wi-Fi · 2.4 GHz</b><strong>${apCount} <span>APs</span> ${wifiRows.length - apCount} <span>clients</span></strong><small>${coverage.length ? seconds(coverage.reduce((n, [, ms]) => n + ms, 0)) + " sampled" : "Waiting for samples"}</small>`;
-    $("coverageStats").append(card);
+    cardMarkup += `<button data-group="wifi" aria-pressed="${chosen === "wifi"}"><b>Wi-Fi · 2.4 GHz</b><strong>${apCount} <span>APs</span> ${wifiRows.length - apCount} <span>clients</span></strong><small>${coverage.length ? seconds(coverage.reduce((n, [, ms]) => n + ms, 0)) + " sampled" : "Waiting for samples"}</small></button>`;
   }
+  refreshButtons($("coverageStats"), cardMarkup);
   matchedRows = new Map();
   const pans = observedPans();
   const labelled = d.senders.map((r) => describeSender(r, pans));
@@ -3652,7 +3680,7 @@ function drawTalkers() {
     (chosen === "audio" && !d.audio
       ? '<div class="hint">No transmitter counter samples in this period. Check the DK console log.</div>'
       : '<div class="hint">No verified senders in this selection yet.</div>');
-  if ($("ranking").innerHTML !== html) refreshMarkup($("ranking"), html);
+  refreshButtons($("ranking"), html);
   showInventory();
 }
 function refreshTalkers() {
@@ -3938,7 +3966,7 @@ async function saveNetwork(src, data, suffix = "") {
   try {
     if (src === "UniFi" && !data) await stopRoaming();
     commitNetworks({ ...saved, [src]: data });
-    if ($("panSettings").open) loadPanFields();
+    if ($("panSettings").open) loadPanFields(true);
     $("importStatus").textContent = data?.devices?.length
       ? `${src} · ${data.devices.length} saved in this browser` + suffix
       : "";
@@ -4186,22 +4214,28 @@ $("wifiDownload").onclick = () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
-function loadPanFields() {
-  for (const src of zigbeeSources) $("pan" + src).value = saved[src]?.pan || "";
+function loadPanFields(preserveEdits = false) {
+  for (const src of zigbeeSources) {
+    const field = $("pan" + src);
+    if (preserveEdits && field.value !== field.defaultValue) continue;
+    field.value = field.defaultValue = saved[src]?.pan || "";
+  }
 }
 if (!streamer && !demo) loadPanFields();
-$("panSettings").ontoggle = () => {
+// The queued toggle event can arrive after the first edit and erase it.
+new MutationObserver(() => {
   if ($("panSettings").open && !streamer && !demo) {
     loadPanFields();
     $("panMessage").textContent = "";
   }
-};
+}).observe($("panSettings"), { attributeFilter: ["open"] });
 $("panForm").onsubmit = (e) => {
   e.preventDefault();
   if (streamer || demo) return;
   const next = { ...saved };
   for (const src of zigbeeSources) {
     const field = $("pan" + src);
+    if (field.value === field.defaultValue) continue;
     const pan = field.value.trim().replace(/^0x/i, "").toUpperCase();
     if (field.value.trim() && (!/^[0-9A-F]{4}$/.test(pan) || pan === "FFFF")) {
       $("panMessage").textContent =
@@ -4405,7 +4439,7 @@ function showDevices() {
     ? paused
       ? "No audio telemetry recorded with this sweep."
       : "Waiting for the optional wireless-audio monitor."
-    : (paused ? "Sweep start" : "Transmitter") +
+    : (paused ? "Sweep completion" : "Transmitter") +
       " · " +
       (hops.length
         ? `${hops.length} of 40 frequencies in the hop map. Select MHz to inspect.${adv.length ? " Shares BLE advertising channel " + adv.join(", ") + "." : ""}`
@@ -4434,24 +4468,31 @@ const kinds = {
   ble: "Bluetooth LE",
   unknown: "Unknown",
 };
-function showSignals() {
+const signalKey = (s) => [s.rx, s.kind, s.channel ?? Math.floor(s.peak / 4)].join(":");
+function showSignals(followFocus = false) {
   const kind = $("kind").value;
   const list = report?.signals || [],
     times = report?.times || [];
   const filtered = list.filter(
     (s) => kind === "all" || (kind === "overlap" ? s.audio : s.kind === kind),
   );
-  $("types").innerHTML = Object.entries(kinds)
+  const types = Object.entries(kinds)
     .map(
       ([k, v]) =>
         `<button data-kind="${k}" aria-pressed="${kind === k}">${v}<b>${list.filter((s) => s.kind === k).length}</b></button>`,
     )
     .join("");
+  refreshButtons($("types"), types);
   $("coverage").textContent = times.length
     ? `${times.length} sweeps · ${clock(times[0])} – ${clock(times.at(-1))} · Timed sweeps by receiver · ${report.coverage.map((r, i) => letter(i) + " " + r.timed + "/" + r.rows).join(" · ")}`
     : "Waiting for observations…";
-  if (offset >= filtered.length) offset = 0;
-  $("signals").innerHTML =
+  const focused = followFocus && document.activeElement.dataset.signal;
+  if (focused) {
+    const rank = filtered.findIndex((s) => signalKey(s) === focused);
+    if (rank >= 0) offset = Math.floor(rank / 12) * 12;
+  }
+  if (report && offset >= filtered.length) offset = 0;
+  const html =
     filtered
       .slice(offset, offset + 12)
       .map((s) => {
@@ -4459,13 +4500,14 @@ function showSignals() {
           s.kind === "zigbee"
             ? zigbeeSources.filter((src) => networkChannel(src) === s.channel)
             : [];
-        return `<button class="signal" data-time="${s.t}" data-peak="${s.peak}">
+        return `<button class="signal" data-signal="${esc(signalKey(s))}" data-time="${s.t}" data-peak="${s.peak}">
  <span><b>${kinds[s.kind]}${s.channel ? " · Ch " + s.channel : ""}</b> ${networks.length ? " · " + networks.join(" + ") : ""}<small>${box(s.rx, name(s.rx))} · ${mhz(s.peak)} MHz · ${s.db > 0 ? "+" : ""}${s.db} dB</small></span>
  <span>${esc(s.why)}<small>${s.us ? `${s.bursts} bursts · strongest ${s.us} µs (+${s.rise} dB)` : "Peak only"}${s.audio ? " · " + s.audio + " overlaps" : ""}</small></span>
  <span><b>${s.hits} sweep${s.hits === 1 ? "" : "s"}</b><small>${clock(s.last)}</small></span></button>`;
       })
       .join("") ||
     '<div class="hint">No matching observations in this window.</div>';
+  refreshButtons($("signals"), html);
   $("pagination").hidden = filtered.length <= 12;
   $("signalPage").textContent =
     `${offset + 1}–${Math.min(offset + 12, filtered.length)} of ${filtered.length}`;
@@ -4491,6 +4533,11 @@ $("moreSignals").onclick = () => {
   offset += 12;
   showSignals();
 };
+function clearSignals() {
+  reportTime = null;
+  report = null;
+  showSignals();
+}
 function refreshDevices() {
   refreshTalkers();
   if (!fetching) {
@@ -4512,18 +4559,18 @@ function refreshDevices() {
   }
   showDevices();
   const t = cur()?.t;
-  if (t === reportTime || t === pendingTime) return;
-  reportTime = null;
-  report = null;
-  showSignals();
-  if (!t) return;
+  if (t === reportTime) return;
+  // Keep live results visible during a poll, but never show another
+  // sweep's candidates when the user moves the playback cursor.
+  if (paused || !t) clearSignals();
+  if (!t || t === pendingTime) return;
   pendingTime = t;
   api("activity", { before: t })
     .then((d) => {
       if (t === cur()?.t) {
         reportTime = t;
         report = d;
-        showSignals();
+        showSignals(!paused);
       }
     })
     .catch(problem)
