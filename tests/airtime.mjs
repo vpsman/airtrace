@@ -266,6 +266,19 @@ try {
   await p.click("#airRows button[data-sender]");
   assert.match(await p.innerText("#senderId"), /Wi-Fi AP · Ch 6 ·/);
   await p.click("#cancelLabel");
+  // A near-total share must stay distinct from a sole sender's 100%.
+  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
+    start: now - 3600000, now, size: 1, step: 3600000, networks: {},
+    coverage: [{ band: "wifi", channel: 1, ms: [60000] }],
+    senders: [1999, 1].map((count, i) => ({
+      band: "wifi", wifi: "client", id: "02:00:00:00:00:0" + (i + 1), channel: 1,
+      count, us: null, ms: 60000, last: now, series: [[count, 0]],
+    })),
+  } }));
+  await p.click('[data-days="7"]');
+  await p.waitForSelector('.airWinner b:text("1,999 frames")');
+  assert.equal(await p.innerText(".airRing strong"), ">99.9%");
+  assert.equal(await rows.first().locator(".airMeter b").innerText(), ">99.9%");
   assert.deepEqual(errors, []);
   console.log("PASS airtime ranking, trends, periods, search, labels, navigation and privacy");
 } finally {

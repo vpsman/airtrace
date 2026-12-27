@@ -17,7 +17,7 @@ function createAirtime() {
   };
   const value = (n) => metric === "us" ? duration(n) : number(n);
   const share = (v) => v < 0.0005 ? "&lt;0.1%" :
-    v > 0.9995 && v < 1 ? "&gt;99.9%" : +(v * 100).toFixed(1) + "%";
+    v >= 0.9995 && v < 1 ? "&gt;99.9%" : +(v * 100).toFixed(1) + "%";
   const shortDate = (t) => dateTime(t).slice(0, -3);
   const eligible = (r) => metric === "count" || r.band !== "audio";
   const wifiTiming = (r) => metric === "us" && r.band === "wifi";

@@ -42,7 +42,7 @@ For example, if a Zigbee sensor drops out every evening, select its channel and 
 
 ## Connect a receiver
 
-**Hardware status.** All four host tests and nine OTA client tests passed. On 27 December 2026, two ESP32-S3 receivers installed the signed wideband build over the air. Both confirmed their new slots after live I/Q and wideband sweeps and Wi-Fi connection reuse. Hardware rollback, power loss and RF performance remain unverified. See the [firmware guide](firmware/README.md) for build and test instructions.
+**Hardware status.** On 27 December 2026, two ESP32-S3 receivers installed an earlier signed wideband build over the air. Both confirmed their new slots after live I/Q and wideband sweeps and Wi-Fi connection reuse. Hardware rollback, power loss and v6 receiver accuracy remain unverified. See the [firmware guide](firmware/README.md#build-and-test) for build instructions and current test results.
 
 For a Waveshare **ESP32-S3-POE-ETH** with 16 MiB flash and 8 MiB octal PSRAM, follow the [receiver guide](firmware/README.md) to build the firmware, generate your own signing key, install over USB and test signed updates with rollback. Our Ethernet receiver is based on [ESP-SDR](https://github.com/ESPARGOS/esp-sdr). This project provides source and build instructions only. Each installation generates and keeps its own update key. Connect Ethernet, find `sdr-poe` in your DHCP leases and use its address on TCP port 1234. Keep the receiver and its HTTP management port on a trusted network.
 
