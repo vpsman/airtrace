@@ -1,0 +1,241 @@
+use crate::{now, Config, Frame, Signal, N};
+use anyhow::{ensure, Result};
+use rustfft::{num_complex::Complex32 as C, FftPlanner};
+use std::{
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+    time::Duration,
+};
+
+// Keep the central 200 kHz of a 250 kS/s complex stream. Each output
+// value represents the mean spectral density in a 50 kHz sub-band.
+fn tune(stream: &mut impl Write, cmd: u8, n: u32) -> Result<()> {
+    let mut buf = [cmd; 5];
+    buf[1..].copy_from_slice(&n.to_be_bytes());
+    stream.write_all(&buf)?;
+    Ok(())
+}
+
+const FFT: usize = 512;
+pub fn sweep(
+    addr: SocketAddr,
+    cfg: &Config,
+    progress: impl Fn(&[i8]),
+) -> Result<(Vec<i8>, Vec<crate::activity::Burst>)> {
+    let timeout = Duration::from_secs(3);
+    let mut s = TcpStream::connect_timeout(&addr, timeout)?;
+    s.set_read_timeout(Some(timeout))?;
+    s.set_write_timeout(Some(timeout))?;
+    s.set_nodelay(true)?;
+    let mut hdr = [0; 12];
+    s.read_exact(&mut hdr)?;
+    ensure!(hdr.starts_with(b"RTL0"), "Expected an rtl_tcp RTL0 header");
+    tune(&mut s, 2, 250000)?;
+    let fft = FftPlanner::new().plan_fft_forward(FFT);
+    let mut bursts = Vec::new();
+    let mut bins = Vec::with_capacity(N + 2);
+    let win: Vec<_> = (0..FFT)
+        .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT as f32).cos())
+        .collect();
+    let mut discard = vec![0; cfg.settle_ms * 500];
+    let mut data = vec![0; (cfg.dwell_ms * 250).div_ceil(FFT) * 2 * FFT];
+    let mut samples = [C::default(); FFT];
+    for i in 0..N.div_ceil(4) {
+        tune(&mut s, 1, 2_400_100_000 + i as u32 * 200000)?;
+        // No tune acknowledgement in rtl_tcp. Drain old samples and PLL settling.
+        s.read_exact(&mut discard)?;
+        s.read_exact(&mut data)?;
+        if let Some(b) = crate::activity::measure(i, &data) {
+            bursts.push(b)
+        }
+        let mut sum = [0f64; 4];
+        let mut count = [0u32; 4];
+        for part in data.chunks_exact(2 * FFT) {
+            for (j, iq) in part.chunks_exact(2).enumerate() {
+                samples[j] = C::new(iq[0] as f32 - 127.5, iq[1] as f32 - 127.5) * (win[j] / 128.);
+            }
+            fft.process(&mut samples);
+            for (k, z) in samples.iter().enumerate() {
+                let bin = (k as i32 + 256) % 512 - 256;
+                if bin.abs() < 3 || bin.abs() > 204 {
+                    continue;
+                }
+                let group = ((bin * 250 + 51200) / 25600) as usize;
+                sum[group] += z.norm_sqr() as f64;
+                count[group] += 1;
+            }
+        }
+        for k in 0..4 {
+            // Hann equivalent noise bandwidth. Sum power per sub-band,
+            // normalised to unit complex sinusoid, correcting skipped DC bins.
+            let p = sum[k] * 102.4 / (count[k] as f64 * 0.375 * (FFT * FFT) as f64);
+            bins.push((10. * p.log10()).round().clamp(-110., 0.) as i8);
+        }
+        if i % 2 == 0 || bins.len() >= N {
+            progress(&bins[..bins.len().min(N)]);
+        }
+    }
+    bins.truncate(N);
+    Ok((bins, bursts))
+}
+
+fn median(bins: &[i8]) -> i8 {
+    let mut tmp = bins.to_vec();
+    *tmp.select_nth_unstable(bins.len() / 2).1
+}
+
+pub fn analyse(bins: Vec<i8>, elapsed: u64, busy_db: i8) -> Signal {
+    let floor = median(&bins);
+    let busy = (100 * bins.iter().filter(|&&x| x >= floor + busy_db).count() / N) as u8;
+    Signal {
+        bursts: None,
+        bins,
+        elapsed,
+        floor,
+        busy,
+    }
+}
+
+// Join short notches, retain the strongest four distinct peaks per receiver.
+// A sustained signal remains visible on the plots without a new alert each sweep.
+pub fn detect(f: &mut Frame, previous: Option<&Frame>, cfg: &Config) {
+    for (rx, row) in f.rows.iter().enumerate() {
+        let Some(s) = row else { continue };
+        let prev = previous
+            .filter(|p| f.t.saturating_sub(p.t) < 180_000)
+            .and_then(|p| p.rows.get(rx))
+            .and_then(Option::as_ref);
+        let mut hits = vec![];
+        let mut i = 0;
+        while i < N {
+            if s.bins[i] - s.floor < cfg.event_db {
+                i += 1;
+                continue;
+            }
+            let lo = i;
+            let mut hi = i;
+            let mut peak = i;
+            i += 1;
+            while i < N && i <= hi + 4 {
+                if s.bins[i] - s.floor >= cfg.event_db - 4 {
+                    hi = i;
+                }
+                if s.bins[i] > s.bins[peak] {
+                    peak = i;
+                }
+                i += 1;
+            }
+            let db = s.bins[peak] - s.floor;
+            if prev.is_some_and(|p| {
+                p.bins[lo..=hi]
+                    .iter()
+                    .any(|x| *x - p.floor >= cfg.event_db - 3 && *x - p.floor > db - 8)
+            }) {
+                continue;
+            }
+            hits.push(crate::Event {
+                t: f.t,
+                rx,
+                lo,
+                hi,
+                peak,
+                db,
+            });
+        }
+        hits.sort_by_key(|e| -e.db);
+        f.events.extend(hits.into_iter().take(4));
+    }
+}
+
+pub const STEP: u64 = 2000;
+pub fn demo_frame(t: u64, c: &Config) -> Frame {
+    let n = t / STEP;
+    let mut f = Frame {
+        audio: None,
+        t,
+        rows: vec![],
+        events: vec![],
+    };
+    f.audio = Some(crate::audio::demo(t));
+    for r in 0..c.receiver.len() {
+        let mut z = (n + 1) * 32347 + r as u64;
+        let mut bins = vec![];
+        let pulse = |x: f64, mu: f64, w: f64| (-((x - mu) / w).powi(2)).exp();
+        for i in 0..N {
+            z ^= z << 13;
+            z ^= z >> 7;
+            z ^= z << 17;
+            let x = (i as f64 + 0.5) * 0.05;
+            let a = r % 2 == 0;
+            let noise = ((z % 1000) as f64 / 100. - 5.) + 1.7 * (x * 3. + n as f64).sin();
+            let mut v = -84. + noise + if a { 0. } else { 2. };
+            for (mu, w, h) in [
+                (12., 6.7, if a { 21. } else { 12. }),
+                (37., 7., if a { 11. } else { 20. }),
+                (62., 6., if a { 17. } else { 12. }),
+            ] {
+                v += pulse(x, mu, w) * h * (0.7 + 0.32 * (n as f64 * 0.41 + mu).sin());
+            }
+            v += pulse(x, 19.75, 0.32) * if a { 31. } else { 19. };
+            v += pulse(x, 44.5, 0.44) * if a { 39. } else { 21. };
+            v += pulse(x, 73., 0.62) * if a { 14. } else { 32. };
+            if n % 16 < 6 {
+                v += pulse(x, 51., 3.) * if a { 17. } else { 33. };
+            }
+            if n % 7 < 2 {
+                v += pulse(x, ((n / 7 * 19) % 78 + 2) as f64, 0.67) * 27.;
+            }
+            bins.push(v.round().clamp(-105., -10.) as i8);
+        }
+        let mut bursts = vec![];
+        for (center, period, us) in [(2, 4, 320), (5, 3, 1152), (26, 5, 256), (80, 4, 320)] {
+            if n % period != 0 {
+                continue;
+            }
+            let hop = center * 5 - 1 + ((n / period) % 2) as usize;
+            bursts.push(crate::activity::Burst { hop, us, rise: 24 });
+            for v in &mut bins[4 * hop..4 * hop + 4] {
+                *v = (*v + 20).min(-10)
+            }
+        }
+        let mut row = analyse(bins, 1700, c.busy_db);
+        row.bursts = Some(bursts);
+        f.rows.push(Some(row));
+    }
+    f
+}
+pub fn demo_time() -> u64 {
+    now() / STEP * STEP
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wire_format() {
+        let mut b = vec![];
+        tune(&mut b, 1, 2_412_000_000).unwrap();
+        assert_eq!(&b[1..], &2412000000u32.to_be_bytes());
+        assert_eq!(b[0], 1)
+    }
+    #[test]
+    fn edges_and_persistence() {
+        let c = crate::example();
+        let mut b = vec![-70; N];
+        b[0] = -40;
+        b[N - 1] = -48;
+        let mut f = Frame {
+            audio: None,
+            t: 12345,
+            rows: vec![Some(analyse(b, 123, c.busy_db)), None],
+            events: vec![],
+        };
+        detect(&mut f, None, &c);
+        assert_eq!(f.events.len(), 2);
+        let p = f.clone();
+        f.t += 100;
+        f.events.clear();
+        detect(&mut f, Some(&p), &c);
+        assert!(f.events.is_empty());
+    }
+}

@@ -1,0 +1,228 @@
+// Run against a local Airtrace test instance with Playwright and Chromium.
+import { chromium } from "playwright";
+import assert from "node:assert/strict";
+const url = process.argv[2] || "http://127.0.0.1:18787/";
+const browser = await chromium.launch();
+try {
+  const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  p.on("pageerror", (err) => {
+    console.log(err.message);
+    errors.push(err.message);
+  });
+  p.setDefaultTimeout(5500);
+  await p.route(/\/api\/(status|frames)\?/, async (route) => {
+    const r = await route.fetch({
+      url: route.request().url().replace("demo=false", "demo=true"),
+    });
+    const data = await r.json();
+    if (data.receivers) {
+      data.receivers.forEach((rx, i) => {
+        rx.name = "Receiver " + String.fromCharCode(65 + i);
+        rx.address = "192.0.2." + (i + 1) + ":1234";
+      });
+      data.health.forEach((h) => (h.connected = true));
+    }
+    return route.fulfill({ json: data });
+  });
+  await p.addInitScript(() => {
+    const names = [
+      "Studio north",
+      "Kitchen speaker",
+      "Hallway motion",
+      "Living room TV",
+      "Garden office",
+      "Window contact",
+      "Reading light",
+      "Bedroom climate",
+      "Desk headphones",
+      "Lounge",
+      "Dining room",
+      "Entry sensor",
+    ];
+    const now = Date.now(),
+      labels = {};
+    const senders = Array.from({ length: 124 }, (_, i) => {
+      const wifi = ["ap", "client", null, "client", "ap", null][i % 6];
+      const channel = wifi ? [1, 6, 11][i % 3] : i % 4 ? 15 : 0;
+      const id =
+        !wifi && channel
+          ? "1234/" + (4096 + i).toString(16).toUpperCase()
+          : "02:00:00:00:00:" + i.toString(16).padStart(2, "0").toUpperCase();
+      if (names[i] && i !== 9) labels[(wifi || channel) + "-" + id] = names[i];
+      const count = Math.floor(1200 / (1 + i * 0.29));
+      return {
+        id,
+        channel,
+        wifi,
+        mhz: wifi ? 2407 + channel * 5 : channel ? 2425 : 2402,
+        count,
+        data: count,
+        retries: 0,
+        beacons: 0,
+        last: now - 700 * i,
+        history: Array.from({ length: 60 }, (_, sec) => [
+          sec,
+          (1 + (((i + 7) * (sec + 2) * 31) % 47) / 2) | 0,
+        ]).filter(([sec]) => (sec * (i + 5) + i) % 13 < 9 - (i % 7)),
+      };
+    });
+    if (!localStorage.getItem("airtrace.profile.v1"))
+      localStorage.setItem("airtrace.senderNames.v1", JSON.stringify(labels));
+    window.EventSource = class {
+      constructor() {
+        const bins = [1090, 820].map((n, k) =>
+          Array.from({ length: n }, (_, i) =>
+            Math.round(
+              -88 +
+                Math.sin(i * 113) * 4 +
+                Math.cos(i * 5.2) * 2 +
+                Math.pow(Math.sin(i / 145 + k * 0.1), 8) * 23 +
+                Math.pow(Math.cos(i / 70), 60) * 15,
+            ),
+          ),
+        );
+        const radios = bins.map((_, i) => ({
+          receiver: "Receiver " + (i ? "B" : "A"),
+          enabled: true,
+          connected: true,
+          scanning: true,
+          start: now,
+        }));
+        window.emit = (n = 124) =>
+          this.onmessage({
+            data: JSON.stringify({
+              now,
+              bins,
+              radios,
+              senders: senders.slice(0, n),
+            }),
+          });
+        this.timer = setInterval(() => window.emit(), 1000);
+      }
+      close() {
+        clearInterval(this.timer);
+      }
+    };
+  });
+  await p.goto(url, { waitUntil: "domcontentloaded" });
+  await p.waitForSelector("#liveRows .heard");
+  const rows = p.locator("#liveRows .heard");
+  async function aligned() {
+    await p.waitForFunction(() => {
+      const bottom = (selector) =>
+        document.querySelector(selector).getBoundingClientRect().bottom;
+      return (
+        Math.abs(bottom("#instruments .chart:last-child") - bottom("#airNow")) <
+          1 &&
+        [...document.querySelectorAll("#instruments canvas")].every(
+          (el) =>
+            el.clientHeight >= 160 &&
+            el.height === Math.floor(el.clientHeight * devicePixelRatio),
+        )
+      );
+    });
+  }
+  assert.equal(await p.locator("#range option").count(), 70);
+  assert.match(await rows.nth(8).innerText(), /Bluetooth LE · Ch 37/);
+  assert.equal(await p.locator("#channelGuide .ble button").count(), 3);
+  for (const [key, fc] of [
+    ["wifi6", 2437],
+    ["zigbee15", 2425],
+    ["zigbee25", 2475],
+    ["ble38", 2426],
+  ]) {
+    const item = p.locator(`#summary [data-range="${key}"]`);
+    assert.equal(await item.getAttribute("data-fc"), String(fc));
+    await item.locator(".line").click();
+    assert.equal(await p.inputValue("#range"), key);
+    await p.click(`#channelGuide [data-range="${key}"]`);
+    assert.equal(await p.inputValue("#range"), "0");
+  }
+  await p.selectOption("#range", "ble11");
+  assert.deepEqual(await p.evaluate(() => span()), [460, 660]);
+  await p.selectOption("#range", "ble37");
+  assert.deepEqual(await p.evaluate(() => span()), [0, 140]);
+  await p.click("#channelGuide [data-range=zigbee11]");
+  assert.equal(await p.inputValue("#range"), "zigbee11");
+  await p.click("[data-page=channels]");
+  await p.selectOption("#protocol", "Bluetooth LE");
+  await p.click("#channelsList [data-fc='2480']");
+  assert.equal(await p.inputValue("#range"), "ble39");
+  await p.click("#channelGuide [data-range=zigbee26]");
+  assert.equal(await p.inputValue("#range"), "zigbee26");
+  await p.selectOption("#range", "0");
+  await p.evaluate(() => window.scrollTo(0, 0));
+  const widths = [1440, 1280, 1080, 1024, 1000, 820, 620, 390, 320];
+  for (const width of widths) {
+    await p.setViewportSize({ width, height: 900 });
+    await p.waitForTimeout(120);
+    if (width >= 1000) await aligned();
+    if (process.env.MONITOR_SHOTS && [1440, 1080, 390].includes(width))
+      await p.screenshot({
+        path: "/tmp/airtrace-monitor-" + width + ".png",
+        fullPage: width === 390,
+      });
+    assert(
+      await p.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      "overflow at " + width,
+    );
+  }
+  await p.setViewportSize({ width: 1440, height: 900 });
+  assert.equal(await rows.count(), 12);
+  for (const size of ["8", "16", "24", "40", "12"]) {
+    await p.selectOption("#liveSize", size);
+    await aligned();
+  }
+  assert(
+    await p
+      .locator("#liveRows")
+      .evaluate((el) => el.scrollHeight === el.clientHeight),
+  );
+  await p.click("#liveNext");
+  assert.match(await p.innerText("#liveRange"), /13–24 of 124/);
+  await p.selectOption("#liveSize", "100");
+  assert.equal(await rows.count(), 100);
+  await aligned();
+  await p.locator("#liveRows").evaluate((el) => (el.scrollTop = 720));
+  await p.evaluate(() => window.scrollTo(0, 1200));
+  assert(
+    await p
+      .locator("#liveNext")
+      .evaluate((el) => el.getBoundingClientRect().top >= 0),
+  );
+  await p.click("#liveNext");
+  assert.equal(await rows.count(), 24);
+  assert.equal(await p.locator("#liveRows").evaluate((el) => el.scrollTop), 0);
+  assert(
+    await rows.first().evaluate((el) => el.getBoundingClientRect().top >= 0),
+  );
+  await p.evaluate(() => window.emit(4));
+  assert.equal(await rows.count(), 4);
+  await aligned();
+  assert(await p.isDisabled("#liveBack"));
+  await p.evaluate(() => window.emit());
+  await p.selectOption("#liveSize", "16");
+  await p.click("#liveNext");
+  await p.selectOption("#liveSort", "name");
+  assert(await p.isDisabled("#liveBack"));
+  await p.click("#liveFocus");
+  assert(await p.isHidden("#spectrum"));
+  await p.keyboard.press("Escape");
+  assert(await p.isVisible("#spectrum"));
+  await p.reload({ waitUntil: "domcontentloaded" });
+  await p.waitForSelector(".heard", { timeout: 11000 });
+  assert.equal(await p.inputValue("#liveSize"), "16");
+  assert.equal(await rows.count(), 16);
+  await p.click("#pause");
+  assert(await p.isHidden("#airNow"));
+  assert(await p.isVisible("#waterfall"));
+  assert.deepEqual(errors, []);
+  console.log(
+    "PASS monitor sizing, paging, focus, responsive layout, saved settings and playback",
+  );
+} finally {
+  await browser.close();
+}

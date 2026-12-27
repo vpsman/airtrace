@@ -1,0 +1,184 @@
+// Exercise the production TCP loop with short writes and fragmented commands.
+#include <assert.h>
+#include <errno.h>
+#include <string.h>
+#include <arpa/inet.h>
+#include <netinet/tcp.h>
+#include "iq_queue.h"
+#include "wifi_counts.h"
+
+static atomic_bool pause_requested, poe_streaming;
+static atomic_uint poe_errors, poe_batches;
+static iq_queue_t poe_iq;
+static unsigned starts, stops, received, polls, writes;
+static uint8_t output[12 + 2 * IQ_BLOCK_BYTES];
+static uint8_t request[] = {0, 0, 1, 1, 6, 2,0,0,0,0,1, 2,0,0,0,0,2};
+static size_t consumed;
+static int64_t esp_timer_get_time(void) { return polls * 100; }
+static void vTaskDelay(unsigned ticks) { assert(ticks == 1); }
+
+static size_t poe_wifi_report(unsigned ch, bool names, wifi_inventory_t inv, uint8_t *out, size_t cap) {
+    assert(request[0] && ch == 6 && names && !poe_streaming);
+    assert(inv.clients == 1 && inv.aps == 1 && inv.discover == (request[0] == 0xe5));
+    assert(cap >= 2 && !memcmp(inv.addresses, request + 5, sizeof(request) - 5));
+    memcpy(out, "OK", 2);
+    return 2;
+}
+static bool poe_radio_start(uint32_t hz, unsigned rate) {
+    assert(!poe_streaming && hz == 2412000000u);
+    assert(rate == (starts ? 125000 : 250000));
+    starts++;
+    poe_streaming = true;
+    iq_reset(&poe_iq);
+    for (int i = 0; i < IQ_BLOCK_BYTES / 2; i++) iq_push(&poe_iq, starts * 128, 0);
+    return true;
+}
+static void poe_radio_stop(void) {
+    assert(poe_streaming && received == 12 + starts * IQ_BLOCK_BYTES);
+    stops++;
+    poe_streaming = false;
+}
+static int control(void *data, size_t n) {
+    static const uint8_t command[] = {2, 0, 1, 0xe8, 0x48}; // 125000
+    assert(n && ++polls < 500);
+    if (request[0]) {
+        if (received == 12) {
+            errno = EAGAIN;
+            return -1;
+        }
+        // Deliver the header mid-block. Only read the following addresses
+        // once the I/Q block has been sent and the producer has stopped.
+        assert(consumed < sizeof(request));
+        if (consumed < 5) assert(received < 12 + IQ_BLOCK_BYTES && poe_streaming);
+        else assert(received == 12 + IQ_BLOCK_BYTES && !poe_streaming);
+        *(uint8_t *)data = request[consumed++];
+        return 1;
+    }
+    if (received > 12 && polls % 2 && polls <= 11) {
+        *(uint8_t *)data = command[(polls - 3) / 2];
+        return 1;
+    }
+    if (received == sizeof(output)) pause_requested = true;
+    errno = EAGAIN;
+    return -1;
+}
+static int transmit(const void *data, size_t n) {
+    if (++writes % 4 == 0) {
+        errno = EAGAIN;
+        return -1;
+    }
+    if (n > 37) n = 37;
+    if (received < 12 && n > 7) n = 7;
+    assert(received + n <= sizeof(output));
+    memcpy(output + received, data, n);
+    received += n;
+    return n;
+}
+#define setsockopt(...) ((void)one)
+#define recv(fd, data, n, flags) control(data, n)
+#define send(fd, data, n, flags) transmit(data, n)
+#include "transport.h"
+int main(void) {
+    wifi_counts_t named = {0};
+    uint8_t b[74] = {0x80};
+    b[10] = b[16] = 2;
+    b[37] = 32;
+    memset(b+38, 'x', 32);
+    count_wifi(&named,b,sizeof(b)-1,0);
+    assert(named.row[0].ssid_len == 0);
+    count_wifi(&named,b,sizeof(b),1);
+    assert(named.row[0].ssid_len == 32 && named.row[0].ssid[31] == 'x');
+    b[37] = 0;
+    count_wifi(&named,b,sizeof(b),2);
+    assert(named.row[0].ssid_len == WIFI_HIDDEN);
+    b[37] = 8;
+    memset(b+38,0,8);
+    count_wifi(&named,b,sizeof(b),3);
+    assert(named.row[0].ssid_len == WIFI_HIDDEN);
+    b[37] = 33;
+    count_wifi(&named,b,sizeof(b),4);
+    assert(named.row[0].ssid_len == WIFI_HIDDEN);
+    b[0] = 0x50;
+    b[37] = 3;
+    memcpy(b+38, "abc", 3);
+    count_wifi(&named,b,sizeof(b),5);
+    assert(named.row[0].ssid_len == WIFI_HIDDEN && named.row[0].beacons == 5);
+    wifi_counts_t counts = {0};
+    uint8_t h[28] = {0x80};
+    h[10] = 2;
+    count_wifi(&counts, h, sizeof(h), 2);
+    h[0] = 0x88;
+    h[1] = 2;
+    count_wifi(&counts, h, sizeof(h), 100);
+    h[1] = 9;
+    count_wifi(&counts, h, sizeof(h), 300);
+    count_wifi(&counts, h, 20, 300);
+    count_wifi(&counts, h, sizeof(h), 400);
+    h[1] = 3;
+    count_wifi(&counts, h, sizeof(h), 301);
+    h[0] = 0x40;
+    count_wifi(&counts, h, sizeof(h), 304);
+    assert(counts.n == 2 && counts.row[0].beacons == 1 && counts.row[0].data == 1);
+    assert(counts.row[1].role == 2 && counts.row[1].retries == 1 && counts.row[1].data == 1);
+    h[0] = 8;
+    h[1] = 1;
+    for (unsigned i=1; i<=WIFI_ROWS; i++) {
+        h[15] = i;
+        count_wifi(&counts,h,sizeof(h),350);
+    }
+    assert(counts.n == WIFI_ROWS && counts.dropped == 2);
+    const uint8_t inventory[] = {2,0,0,0,0,1, 2,0,0,0,0,2, 2,0,0,0,0,3};
+    wifi_counts_t managed = {.inventory = {inventory, 1, 2}};
+    uint8_t up[28] = {8,1};
+    memcpy(up+10, inventory, 6);
+    memcpy(up+4, inventory+6, 6);
+    count_wifi(&managed, up, sizeof(up), 0);
+    assert(managed.row[0].approved_ap == 1);
+    up[9] = 3;
+    count_wifi(&managed, up, sizeof(up), 1);
+    assert(managed.row[0].approved_ap == 2 && managed.row[0].data == 2);
+    up[9] = 4;
+    count_wifi(&managed, up, sizeof(up), 2);
+    assert(!managed.row[0].approved_ap);
+    up[15] = 4;
+    up[9] = 2;
+    count_wifi(&managed, up, sizeof(up), 3);
+    assert(!managed.row[1].approved_ap);
+    managed.inventory.discover = true;
+    count_wifi(&managed,up,sizeof(up),4);
+    assert(!managed.row[1].approved_ap); // No deployment list.
+    managed.inventory.pinned = inventory+6;
+    managed.inventory.pinned_count = 1;
+    count_wifi(&managed,up,sizeof(up),5);
+    assert(managed.row[1].approved_ap == 1);
+    up[9] = 3; // Active inventory only.
+    count_wifi(&managed,up,sizeof(up),6);
+    assert(!managed.row[1].approved_ap);
+    up[9] = 2;
+    managed.inventory.aps = 0;
+    count_wifi(&managed,up,sizeof(up),7);
+    assert(!managed.row[1].approved_ap);
+    managed.inventory = (wifi_inventory_t){0};
+    up[15] = 1;
+    count_wifi(&managed, up, sizeof(up), 4);
+    assert(!managed.row[0].approved_ap);
+    serve_receiver(0);
+    assert(starts == 2 && stops == 2 && pause_requested && !poe_streaming);
+    assert(poe_batches == 2 && !poe_errors);
+    assert(!memcmp(output, "RTL0", 4));
+    for (unsigned j = 12; j < sizeof(output); j += 2) {
+        assert(output[j] == 129 + (j - 12) / IQ_BLOCK_BYTES);
+        assert(output[j+1] == 127);
+    }
+    for (unsigned mode = 0xe4; mode <= 0xe5; mode++) {
+        request[0] = mode;
+        consumed = starts = stops = received = polls = writes = 0;
+        pause_requested = false;
+        poe_batches = 0;
+        serve_receiver(0);
+        assert(consumed == sizeof(request) && starts == 1 && stops == 1);
+        assert(poe_batches == 1 && !poe_errors && !poe_streaming);
+        assert(received == 12 + IQ_BLOCK_BYTES + 2);
+        assert(!memcmp(output + received - 2, "OK", 2));
+    }
+}

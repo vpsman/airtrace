@@ -1,0 +1,122 @@
+# Airtrace
+
+**Find out when the 2.4 GHz band gets busy and where to look for interference.**
+
+Airtrace is a self-hosted spectrum monitor for networked radio receivers. Compare live traces, rewind the waterfall to a dropout, then check which channels were busy at the time. A single Rust process serves the dashboard and records measurements in SQLite. Collection continues when you close the browser.
+
+[Try the demo](#try-the-demo) · [Build the firmware](firmware/README.md) · [Connect a receiver](#connect-a-receiver) · [Install on Debian](#install-on-debian-13) · [User guide](docs/guide.md)
+
+The project includes two programs. The experimental **ESP32-S3 receiver** captures radio samples and streams them over Ethernet. The **Rust server** collects those samples, stores history and serves the dashboard. You can run the demo without hardware or use a compatible third-party receiver.
+
+## Try the demo
+
+You can explore Airtrace without a radio. From the project directory, use Rust 1.85 or later, Cargo and a C compiler. On Debian 13, install the build tools with `sudo apt install build-essential rustc cargo`.
+
+```sh
+cargo run --release --locked -- airtrace.example.toml
+```
+
+Open **[the local demo](http://127.0.0.1:8787/?demo)**. Select a peak under **Recent events**, then step through the surrounding sweeps in **History**. Try the channel numbers below the spectrum to zoom both plots.
+
+The example listens on loopback and points to two local receiver ports. Connection errors are expected if those ports are idle. The demo generates sample data on demand and keeps it out of the recording database. For a demo without existing recordings, start with a fresh working directory and a separate database. The demo uses two simulated receivers and keeps its streamer setting in the current tab. Live collection continues in the background. Anyone with access to the server can switch to live data, so use a separate example instance for public demonstrations.
+
+## What you can see
+
+| View | What to look for |
+| --- | --- |
+| Monitor | Compare receivers on the same frequency scale. A moving edge separates fresh samples from the previous sweep. |
+| Channels | Compare energy in overlapping Wi-Fi, Zigbee, Thread and Bluetooth LE channels. |
+| Events | Inspect new peaks in context and export the displayed events as CSV. |
+| Location | Place receivers on a floor plan and compare relative signal levels at a selected frequency. |
+| Devices | With compatible firmware, compare sampled sender counts and match addresses to local device names. |
+
+For example, if a Zigbee sensor drops out every evening, select its channel and check the waterfall around a dropout. Compare the same frequency at a second receiver. If one area consistently shows a stronger signal, move a receiver closer and repeat the measurement with a suspected source switched off.
+
+**Measurement limits.** A sweep samples one narrow slice at a time. At the default settings, a complete sweep takes at least 15 seconds. A faster dashboard refresh shows progress within that sweep. Short bursts can be missed. Channel occupancy measures energy from any source, and the map gives a relative comparison. Neither identifies a transmitter by itself.
+
+## Connect a receiver
+
+**Hardware status.** We cross-compiled this firmware for the ESP32-S3 and verified its signature and image checksums. All three host tests and eight OTA client tests passed. Flashing, live OTA, hardware rollback, power loss and RF performance remain untested on this revision. See the [firmware guide](firmware/README.md) for build and test instructions.
+
+For a Waveshare **ESP32-S3-POE-ETH** with 16 MiB flash and 8 MiB octal PSRAM, follow the [receiver guide](firmware/README.md) to build the firmware, generate your own signing key, install over USB and test signed updates with rollback. Our Ethernet receiver is based on [ESP-SDR](https://github.com/ESPARGOS/esp-sdr). This project provides source and build instructions only. Each installation generates and keeps its own update key. Connect Ethernet, find `sdr-poe` in your DHCP leases and use its address on TCP port 1234. Keep the receiver and its HTTP management port on a trusted network.
+
+| Capability | Receiver requirements |
+| --- | --- |
+| Spectrum, history, channel occupancy and events | An `rtl_tcp` endpoint with an `RTL0` greeting, 250 kS/s unsigned 8-bit I/Q and tuning across 2400–2483.5 MHz |
+| 802.15.4 and BLE advertising counts | Airtrace phase capture extension with `phase_msps = 4` |
+| Wi-Fi activity | Airtrace Wi-Fi counters. Version 2 adds broadcast names, version 3 adds managed client links and version 4 supports optional discovery on provisioned APs. |
+
+The optional extensions are specific to the companion firmware. Leave them disabled on a standard `rtl_tcp` source. Receiver support depends on tuning range and supported sample rates.
+
+1. For a foreground installation, run `umask 077` in your shell before creating any files. Copy [airtrace.example.toml](airtrace.example.toml) to `airtrace.toml`. Keep your settings in the copy. Set `database` to a path in a private directory outside the source tree. Check permissions on existing databases and backups separately.
+2. Configure one to eight receivers, each with a unique name and IP address/port pair. Remove unused receiver blocks. Keep the order stable because historical measurements use receiver indices.
+3. Run `cargo run --release --locked -- airtrace.toml` and open [Monitor](http://127.0.0.1:8787/).
+
+An example receiver block using a documentation address follows. Replace the address with your receiver's endpoint.
+
+```toml
+[[receiver]]
+name = "Receiver A"
+address = "192.0.2.10:1234"
+```
+
+Each receiver runs independently. Start with the spectrum alone, then enable optional features in the [user guide](docs/guide.md). It covers [device matching](docs/guide.md#automatic-device-matching), [Wi-Fi activity](docs/guide.md#wi-fi-activity), [Home Assistant and MQTT](docs/guide.md#home-assistant-and-mqtt), backups and the HTTP API.
+
+## Install on Debian 13
+
+Stop any foreground collector first. The package may start the service during installation using loopback defaults on a new system. Build on the architecture you intend to run. The script runs the Rust tests and writes a Debian package for the server, a source archive containing both programs and checksums to `dist/`.
+
+```sh
+sudo apt install build-essential rustc cargo dpkg-dev python3
+bash packaging/build.sh
+(cd dist && sha256sum -c SHA256SUMS)
+sudo apt install "./dist/airtrace_0.21.0_$(dpkg --print-architecture).deb"
+sudoedit /etc/airtrace/airtrace.toml
+sudo systemctl enable --now airtrace
+sudo systemctl restart airtrace
+```
+
+The service runs as the `airtrace` user. Its default database is `/var/lib/airtrace/airtrace.sqlite3`. Check `systemctl status airtrace` and `journalctl -u airtrace` if a receiver stays offline. The Ethernet receiver accepts one client at a time.
+
+The installed documentation under `/usr/share/doc/airtrace/` includes the README, user guide and project licence. Links to the firmware, its Apache notice, example configuration, source directories and tests refer to the source tree. To follow them, open the README in the checkout or the extracted `dist/airtrace-0.21.0-source.tar.gz` archive.
+
+Removing or purging the Debian package leaves the database in place. When retiring a server, review the configured database path, SQLite side files and backups for saved device and network data.
+
+## Privacy and access
+
+- **Keep the dashboard private.** Airtrace has no built-in login or TLS. It binds to loopback by default. For remote access, use a trusted tunnel or an authenticated HTTPS reverse proxy. Restrict receiver ports 80 and 1234 to trusted hosts. Anyone who can reach port 1234 can request radio samples and Wi-Fi reports containing sender addresses and broadcast network names.
+- The HTTP server accepts `localhost` and literal IP addresses by default. For a DNS name, add `allowed_hosts = ["airtrace.example.invalid"]` above the first TOML section, substituting your exact hostname without scheme, port or wildcard. Restart the server. Only add names you control. These checks limit DNS rebinding. They provide no authentication. Configure any reverse proxy to reject unexpected hostnames before forwarding requests, especially if it rewrites the Host header.
+- Monitor only equipment and networks you are authorised to observe. Optional sender summaries can contain radio addresses, broadcast names and timestamps. The application stores summaries without raw packet payloads or I/Q recordings.
+- Default sweep retention is 14 days. Sender summaries are kept for about a day. Cleanup runs at startup and hourly, even if all receivers are offline. Optional managed Wi-Fi tracking persists its inventory and most recent observations until stopped.
+- Browser profiles can contain device names, saved Wi-Fi connections, SSIDs, timestamps and a floor plan. Backups are unencrypted. Streamer mode masks selected dashboard details while leaving saved names visible. Review screenshots, logs and exports before sharing them.
+
+## Development
+
+The server and signal processing live in [src](src/). The dashboard in [web](web/) is embedded at compile time. Rebuild after editing it. Running Airtrace requires no JavaScript build step or external database.
+
+```sh
+cargo test --locked --release
+cargo build --locked --release
+python3 tests/integration.py
+TEST_DISCOVERY=1 python3 tests/integration.py
+```
+
+The integration tests start simulated receivers on loopback and use temporary databases. To test MQTT, run `TEST_MQTT=1 python3 tests/integration.py` with a disposable broker on `127.0.0.1:18884` that accepts anonymous local connections. This mode publishes test data and skips the restart checks. For the optional [browser tests](tests/), run the example instance in another terminal. Use a disposable checkout with Node.js and npm (tested with Node.js 24 and Playwright 1.66.1). Install Chromium's system dependencies first if your system lacks them.
+
+```sh
+npm install --no-save --package-lock=false playwright@1.66.1
+npx playwright install chromium
+for test in tests/*.mjs; do node "$test" http://127.0.0.1:8787/ || exit 1; done
+```
+
+The Debian recipe is for local installation. Review dependency licences and include the required sources and notices before redistributing any binaries.
+
+When reporting a problem, include the Airtrace version, receiver capabilities and steps to reproduce it with synthetic data where possible. Leave credentials, diagnostic dumps, device addresses and private network details out of public issues.
+
+## Licence
+
+Copyright © 2026 Airtrace contributors for original work. Copyright in the upstream firmware belongs to the ESP-SDR authors and other credited contributors.
+
+Airtrace is free software under the [GNU General Public License, version 3 or later](LICENSE) (`GPL-3.0-or-later`). This covers the server, dashboard, receiver firmware, tools, tests and documentation. Airtrace comes without warranty.
+
+The receiver builds on [ESPARGOS/ESP-SDR](https://github.com/ESPARGOS/esp-sdr). See [upstream credits and changes](firmware/README.md#licence-and-upstream). Third-party code retains its own terms, including the [Apache-2.0](firmware/LICENSE-Apache-2.0) ESP-DSP-derived FFT kernel.

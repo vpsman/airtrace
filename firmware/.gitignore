@@ -1,0 +1,13 @@
+/build/
+/build-*/
+/artifacts/
+/keys/
+/components/
+/managed_components/
+/sdkconfig*
+/.esp-idf/
+*.der
+*.elf
+*.map
+pinned_aps.h
+!/poe/partitions.csv

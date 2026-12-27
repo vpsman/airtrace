@@ -1,0 +1,49 @@
+# Copy to airtrace.toml before editing. The receiver endpoints below are
+# loopback placeholders. For hardware, use the IP and port of each receiver.
+# Keep the dashboard on loopback unless you have restricted access.
+listen = "127.0.0.1:8787"
+# If connecting via a trusted DNS name, list it here without a scheme or port.
+# allowed_hosts = ["airtrace.example.invalid"]
+database = "airtrace.sqlite3"
+retention_days = 14
+settle_ms = 20
+dwell_ms = 16
+busy_db = 9
+event_db = 17
+
+[[receiver]]
+name = "Receiver A"
+address = "127.0.0.1:1234"
+
+[[receiver]]
+name = "Receiver B"
+address = "127.0.0.1:1235"
+
+# Uncomment for Home Assistant MQTT discovery. Use a trusted local broker.
+# [mqtt]
+# host = "127.0.0.1"
+# port = 1883
+# id = "airtrace"
+# username = "airtrace"
+# password_file = "/etc/airtrace/mqtt.password"
+# Optional input topics under [mqtt]. Shared with anyone who can view Airtrace.
+# zigbee2mqtt = "zigbee2mqtt"
+# espresense = "espresense"
+
+# Experimental wireless-audio DK integration (separate hardware and monitor required).
+# [audio]
+# monitor = "127.0.0.1:8766"
+# log = "/run/airtrace-dk.log"
+
+# Optional frame counting on every receiver. Each S3 needs phase firmware.
+# [talkers]
+# channels = [15,25] # 802.15.4, plus BLE advertising 37/38/39 automatically
+# networks = { ZHA = 15, Zigbee2MQTT = 25 }
+
+# Optional Wi-Fi counters. Requires Wi-Fi-capable PoE firmware.
+# [wifi]
+# broadcast_names = true # enable after all participating radios report wifi_counts >= 2
+# roaming = true # requires broadcast_names and wifi_counts >= 3 on all participating receivers
+# discover_receivers = ["Receiver A"] # opt in only on v4 receivers provisioned with managed APs
+# channels = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+# receivers = ["Receiver A"] # omit to use all configured receivers

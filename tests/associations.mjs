@@ -1,0 +1,250 @@
+// Optional UI regression test. Run against an Airtrace instance with
+// Playwright and Chromium installed in the test environment.
+import { chromium } from "playwright";
+import assert from "node:assert/strict";
+
+const url = process.argv[2] || "http://127.0.0.1:18787/";
+const browser = await chromium.launch();
+try {
+  const p = await browser.newPage();
+  const errors = [];
+  p.on("pageerror", (err) => errors.push(err.message));
+  await p.addInitScript(() => {
+    window.EventSource = class {
+      constructor() {
+        const now = Date.now();
+        this.timer = setInterval(
+          () =>
+            this.onmessage({
+              data: JSON.stringify({
+                now,
+                start: now,
+                scanning: true,
+                bins: [[], []],
+                networks: { ZHA: 15, Zigbee2MQTT: 25 },
+                receiver: "Receiver B",
+                senders: [
+                  { channel: 15, id: "1234/0001", mhz: 2425 },
+                  { channel: 15, id: "1234/0002", mhz: 2425 },
+                  { channel: 25, id: "4321/F001", mhz: 2475 },
+                  { channel: 25, id: "4321/F002", mhz: 2475 },
+                  { channel: 25, id: "BBBB/F002", mhz: 2475 },
+                  { channel: 0, id: "11:22:33:44:55:66", mhz: 2402 },
+                  {
+                    channel: 0,
+                    id: "11:22:33:44:55:99",
+                    mhz: 2402,
+                    meta: "Fitness watch",
+                  },
+                ].map((r) => ({
+                  ...r,
+                  count: 1,
+                  last: now,
+                  history: [[0, 1]],
+                })),
+              }),
+            }),
+          500,
+        );
+      }
+      close() {
+        clearInterval(this.timer);
+      }
+    };
+    localStorage.setItem(
+      "airtrace.networks.v1",
+      JSON.stringify({
+        ZHA: { channel: 15, pan: "1234", devices: [{ name: "Contact model" }] },
+        Zigbee2MQTT: {
+          channel: 25,
+          devices: [
+            { name: "Old light", ieee: "0011223344556602", nwk: "F001" },
+            { name: "Hall", ieee: "0011223344556603", nwk: "F002" },
+          ],
+        },
+      }),
+    );
+  });
+  await p.route("**/api/talkers?*", (r) => {
+    const history =
+      new URL(r.request().url()).searchParams.get("minutes") === "1440";
+    const senders = [
+      {
+        channel: 15,
+        id: "1234/0001",
+        meta: history ? "0011223344556601" : null,
+      },
+      {
+        channel: 25,
+        id: "4321/F001",
+        meta: history ? "0011223344556602" : null,
+      },
+      { channel: 15, id: "1234/0002" },
+      { channel: 25, id: "4321/F002" },
+      { channel: 25, id: "BBBB/F002" },
+      { channel: 0, id: "11:22:33:44:55:66" },
+      { channel: 0, id: "11:22:33:44:55:99", meta: "Fitness watch" },
+    ].map((x) => ({ ...x, ms: 3000, count: 3, windows: 1, last: Date.now() }));
+    return r.fulfill({
+      json: {
+        receiver: "Receiver B",
+        networks: { ZHA: 15, Zigbee2MQTT: 25 },
+        senders,
+        coverage: { 2425: 3000, 2475: 3000, 2402: 500 },
+      },
+    });
+  });
+  await p.goto(url, { waitUntil: "domcontentloaded" });
+  await p.waitForSelector(".heard");
+  await p.click("#matchLive");
+  await p.waitForSelector(".sender");
+  await p.fill(
+    "#haResult",
+    JSON.stringify({
+      devices: [
+        {
+          source: "ZHA",
+          address: "00:11:22:33:44:55:66:01",
+          name: "Kitchen window",
+        },
+        {
+          source: "Zigbee2MQTT",
+          address: "0x0011223344556602",
+          name: "Desk light",
+        },
+        {
+          source: "Bluetooth",
+          address: "11-22-33-44-55-66",
+          name: "Fitness watch",
+        },
+      ],
+    }),
+  );
+  await p.click("#haImport");
+  assert.match(
+    await p.innerText("#haMessage"),
+    /1 ZHA · 1 Zigbee2MQTT · 1 Bluetooth/,
+  );
+  assert.deepEqual(await p.locator("#matchStats b").allTextContents(), [
+    "1 matched",
+    "2 matched",
+    "1 matched",
+    "0 matched",
+  ]);
+  const totals = (id) => p.locator("#" + id + " button span").allTextContents();
+  assert.deepEqual(await totals("rankStatus"), ["4", "3"]);
+  await p.selectOption("#senderGroup", "zigbee");
+  assert.deepEqual(await totals("rankStatus"), ["3", "1", "1", "0"]);
+  assert.match(await p.innerText("#matchStats"), /Inferred PAN 4321/);
+  assert.match(await p.innerText("#matchStats"), /1 short address only/);
+  await p.click('#rankStatus [data-status="home"]');
+  assert.equal(await p.locator(".sender").count(), 1);
+  assert.match(await p.innerText("#ranking"), /ZHA.*Ch 15/);
+  await p.click('#rankStatus [data-status="other"]');
+  assert.equal(await p.locator(".sender").count(), 1);
+  assert.doesNotMatch(await p.innerText("#ranking"), /Hall|Zigbee2MQTT/);
+  await p.selectOption("#senderGroup", "15");
+  assert.equal(await p.locator(".sender").count(), 2);
+  await p.click('#rankStatus [data-status="other"]');
+  assert.equal(await p.locator(".sender").count(), 0);
+  await p.click('#rankStatus [data-status="other"]');
+  assert.equal(await p.locator(".sender").count(), 2);
+  await p.selectOption("#senderGroup", "all");
+  await p.click("#panSettings summary");
+  await p.waitForFunction(
+    () => document.querySelector("#panZHA").value === "1234",
+  );
+  await p.fill("#panZigbee2MQTT", "ffff");
+  await p.click("#panForm button");
+  assert.match(await p.innerText("#panMessage"), /four hexadecimal/);
+  await p.fill("#panZigbee2MQTT", "0x4321");
+  await p.click("#panForm button");
+  assert.match(await p.innerText("#matchStats"), /Saved PAN 4321/);
+  assert.equal(
+    await p.evaluate(
+      () =>
+        JSON.parse(localStorage.getItem("airtrace.profile.v1")).networks
+          .Zigbee2MQTT.pan,
+    ),
+    "4321",
+  );
+  await p.fill("#panZigbee2MQTT", "");
+  await p.click("#panForm button");
+  assert.match(await p.innerText("#matchStats"), /Inferred PAN 4321/);
+  await p.selectOption("#senderGroup", "matched");
+  assert.equal(await p.locator(".sender").count(), 4);
+  assert.match(await p.innerText("#ranking"), /Recent IEEE/);
+  assert.doesNotMatch(await p.innerText("#ranking"), /BBBB|55:99/);
+  await p.click("[data-page=monitor]");
+  await p.waitForFunction(
+    () => document.querySelectorAll(".heard").length === 7,
+  );
+  assert.deepEqual(await totals("liveStatus"), ["4", "3"]);
+  await p.selectOption("#liveGroup", "zigbee");
+  assert.deepEqual(await totals("liveStatus"), ["3", "1", "1", "0"]);
+  await p.click('#liveStatus [data-status="other"]');
+  assert.equal(await p.locator(".heard").count(), 1);
+  assert.doesNotMatch(await p.innerText("#liveRows"), /Hall|Zigbee2MQTT/);
+  await p.click('#liveStatus [data-status="other"]');
+  await p.selectOption("#liveGroup", "matched");
+  await p.waitForFunction(
+    () => document.querySelectorAll(".heard").length === 4,
+  );
+  assert.deepEqual((await p.locator(".heard b").allTextContents()).sort(), [
+    "Desk light",
+    "Fitness watch",
+    "Hall",
+    "Kitchen window",
+  ]);
+  assert.equal(
+    await p.evaluate(() => saved.Zigbee2MQTT.devices[0].nwk),
+    "F001",
+  );
+  assert(
+    await p.evaluate(() => {
+      const r = { id: "1234/0001", channel: 15 };
+      remember([{ ...r, meta: "9999999999999999" }]);
+      return (
+        lookup(r) === null &&
+        lookup({ ...r, id: "5678/0001", meta: "0011223344556601" }) === null
+      );
+    }),
+  );
+  assert.deepEqual(
+    await p.evaluate(() => {
+      const status = (id) =>
+        describeSender({ channel: 25, id }, observedPans()).status;
+      const results = [status("BBBB/F002"), status("4321/F099")];
+      // Direct extended-address MAC senders also provide evidence. Contradictory
+      // PANs must disable inference and any inherited short-address name.
+      remember([{ channel: 25, id: "BBBB/0011223344556603" }]);
+      results.push(
+        status("BBBB/F002"),
+        status("4321/F099"),
+        status("FFFF/ABCD"),
+      );
+      saved.ZHA.channel = 25;
+      saved.Zigbee2MQTT.pan = "4321";
+      results.push(status("1234/1000"), status("CCCC/2000"));
+      delete saved.ZHA.pan;
+      results.push(status("CCCC/2000"));
+      return results;
+    }),
+    [
+      "other",
+      "home",
+      "unverified",
+      "unverified",
+      "unverified",
+      "home",
+      "other",
+      "unverified",
+    ],
+  );
+  assert.deepEqual(errors, []);
+  console.log(
+    "PASS: registry merge, recent IEEE, network isolation, BLE identity, conflict handling, Monitor and Devices",
+  );
+} finally {
+  await browser.close();
+}

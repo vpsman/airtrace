@@ -1,0 +1,25 @@
+[package]
+name = "airtrace"
+version = "0.21.0"
+edition = "2021"
+publish = false
+description = "Self-hosted 2.4 GHz spectrum monitor for networked receivers"
+license = "GPL-3.0-or-later"
+include = ["/src/**", "/web/**", "/README.md", "/LICENSE", "/Cargo.lock", "/airtrace.example.toml", "/docs/guide.md"]
+readme = "README.md"
+rust-version = "1.85"
+
+[dependencies]
+futures-util = {version="0.3",default-features=false,features=["std"]}
+anyhow = "1"
+axum = "0.8"
+tokio = {version="1", features=["rt-multi-thread","macros","net","time","signal"]}
+serde = {version="1",features=["derive"]}
+serde_json = "1"
+toml = "0.8"
+rusqlite = {version="0.32",features=["bundled"]}
+rustfft = "6"
+rumqttc = {version="0.24",default-features=false}
+
+[profile.release]
+strip = true

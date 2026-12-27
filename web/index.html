@@ -1,0 +1,747 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#0b0e14" />
+    <title>Airtrace · Spectrum monitor</title>
+    <link rel="stylesheet" href="/app.css" />
+    <script defer src="/profile.js"></script>
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <a class="brand" href="/"
+          ><svg
+            width="36"
+            height="34"
+            viewBox="0 0 36 34"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="3.1"
+            stroke-linecap="round"
+          >
+            <path d="M3 15v5M9 11v12M15 4v26M21 9v16M27 13v8M33 16v2" /></svg
+          >Airtrace</a
+        >
+        <nav>
+          <button data-page="monitor"><i data-icon="pulse"></i>Monitor</button
+          ><button data-page="devices">
+            <i data-icon="antenna"></i>Devices</button
+          ><button data-page="channels">
+            <i data-icon="layers"></i>Channels</button
+          ><button data-page="events"><i data-icon="bolt"></i>Events</button
+          ><button data-page="map"><i data-icon="map"></i>Location</button>
+        </nav>
+        <div class="right">
+          <button
+            id="privacyBadge"
+            hidden
+            aria-label="Streamer mode is on"
+            title="Streamer mode is on"
+          >
+            <i data-icon="private"></i><span>Streamer</span>
+          </button>
+          <button id="source" title="Switch data source">Connecting</button
+          ><button
+            class="icon"
+            id="settings"
+            title="Settings"
+            aria-label="Settings"
+          >
+            <i data-icon="settings"></i>
+          </button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <p id="profileWarning" class="hint" hidden>
+        Saved settings could not be loaded. Open Settings to restore a backup.
+        Existing data has been preserved.
+      </p>
+      <div id="notice" hidden></div>
+      <div class="heading">
+        <div>
+          <div class="kicker" id="mode">2.4 GHz · ISM BAND</div>
+          <h1 id="title">Spectrum monitor</h1>
+        </div>
+        <div class="tools">
+          <select aria-label="Frequency range" id="range">
+            <option value="0">Full band · 83.5 MHz</option>
+          </select>
+          <button id="history"><i data-icon="time"></i>History</button>
+          <button class="primary" id="pause">Pause</button>
+        </div>
+      </div>
+      <div class="timeline" id="timeline" hidden>
+        <input
+          aria-label="Jump to local date and time"
+          id="date"
+          type="datetime-local"
+          step="1"
+        /><button id="jump">Go</button>
+        <div class="pack">
+          <button id="prev" aria-label="Previous sweep">‹</button
+          ><button id="play">Play</button
+          ><button id="next" aria-label="Next sweep">›</button>
+        </div>
+        <input
+          id="scrub"
+          type="range"
+          aria-label="Sweep"
+          min="0"
+          max="119"
+        /><span id="when"></span>
+      </div>
+      <div id="empty" hidden>
+        <i data-icon="antenna"></i>
+        <h2>Waiting for receivers</h2>
+        <p id="emptyText"></p>
+        <button class="primary" id="demo">
+          Explore demo data <i data-icon="arrow"></i>
+        </button>
+      </div>
+      <div id="workspace">
+        <section>
+          <div id="monitor">
+            <div id="instruments">
+              <article class="chart">
+                <div class="cap">
+                  <h2><i data-icon="pulse"></i>Spectrum</h2>
+                  <div class="legend" id="legend"></div>
+                  <label id="cadence" class="liveControl" hidden
+                    >Refresh
+                    <select id="liveInterval" aria-label="Live refresh interval">
+                      <option value="250">250 ms</option>
+                      <option value="500">500 ms</option>
+                      <option value="1000" selected>1 s</option>
+                      <option value="2000">2 s</option>
+                      <option value="5000">5 s</option>
+                      <option value="10000">10 s</option>
+                    </select>
+                  </label>
+                </div>
+                <div id="sweepNow" hidden></div>
+                <div class="plot">
+                  <canvas
+                    id="spectrum"
+                    aria-label="Signal level by frequency"
+                  ></canvas>
+                </div>
+                <div id="channelGuide" role="group" aria-label="Channel centres for spectrum and waterfall"></div>
+                <div class="foot">
+                  <span id="cursor">Hover to inspect · Click to pin</span
+                  ><span id="stamp"></span>
+                </div>
+              </article>
+              <article class="chart">
+                <div class="cap">
+                  <h2><i data-icon="water"></i>Waterfall</h2>
+                  <select id="layer" aria-label="Waterfall receiver">
+                    <option value="-1">Strongest signal</option>
+                  </select>
+                </div>
+                <div class="plot">
+                  <canvas
+                    id="waterfall"
+                    aria-label="Waterfall with live sweep above recorded sweeps, newest first"
+                  ></canvas>
+                </div>
+                <div class="foot">
+                  <span id="waterTime">Newest at top</span
+                  ><span class="colorbar">−95 <b></b> −35 dBFS</span>
+                </div>
+              </article>
+            </div>
+            <article id="airNow">
+              <div class="senderToolbar">
+                <div class="cap">
+                  <h2><i data-icon="antenna"></i>Live senders <span id="senderCount"></span></h2>
+                  <div id="livePager" class="row" role="group" aria-label="Sender pages">
+                    <span id="liveRange"></span>
+                    <button id="liveBack" aria-label="Previous senders" disabled><i data-icon="back"></i></button>
+                    <button id="liveNext" aria-label="Next senders" disabled><i data-icon="forward"></i></button>
+                  </div>
+                  <button id="liveFocus" aria-label="Expand live senders" title="Expand live senders" aria-pressed="false"><i data-icon="expand"></i></button>
+                </div>
+                <div class="senderTools">
+                  <select id="liveGroup" aria-label="Live sender filter">
+                    <option value="all">All senders</option>
+                    <option value="named">Named</option>
+                    <option value="matched">Matched devices</option>
+                    <option value="wifi">Wi-Fi</option>
+                    <option value="wifiHome">My Wi-Fi</option>
+                    <option value="wifiOther">Other Wi-Fi</option>
+                    <option value="wifiLinked">Wi-Fi links</option>
+                    <option value="ap">Wi-Fi APs</option>
+                    <option value="client">Wi-Fi clients</option>
+                    <option value="zigbee">802.15.4</option>
+                    <option value="ble">Bluetooth LE</option>
+                    <option value="audio">Wireless audio</option>
+                  </select>
+                  <label class="liveControl" id="sortControl"
+                    >Sort
+                    <select id="liveSort" aria-label="Sort live senders">
+                      <option value="frames">Most frames</option>
+                      <option value="fewest">Fewest frames</option>
+                      <option value="recent">Last heard</option>
+                      <option value="name">Name A–Z</option>
+                      <option value="channel">Channel</option>
+                    </select>
+                  </label>
+                  <label class="liveControl" id="rowsControl">
+                    <select id="liveSize" aria-label="Live senders per page">
+                      <option value="8">8 rows</option><option value="12" selected>12 rows</option><option value="16">16 rows</option>
+                      <option value="24">24 rows</option><option value="40">40 rows</option><option value="100">100 rows</option>
+                    </select>
+                  </label>
+                </div>
+                <div
+                  class="senderFilters"
+                  id="liveStatus"
+                  role="group"
+                  aria-label="Filter live senders"
+                ></div>
+                <div class="senderColumns" aria-hidden="true">
+                  <span>Sender</span><span>Last 60 s</span
+                  ><span>Count</span><span>Heard</span>
+                </div>
+              </div>
+              <div id="liveRows"></div>
+              <div class="foot">
+                <span id="liveTotal"></span>
+                <button class="link" id="matchLive">
+                  Match devices <i data-icon="arrow"></i>
+                </button>
+                <button class="link" data-go="devices">Rankings <i data-icon="arrow"></i></button>
+              </div>
+            </article>
+          </div>
+          <div id="devices" hidden>
+            <article id="talkers">
+              <div class="cap">
+                <h2><i data-icon="antenna"></i>Most active senders</h2>
+                <select id="senderGroup" aria-label="Sender group">
+                  <option value="all">All senders</option>
+                  <option value="known">With names</option>
+                  <option value="matched">Matched devices</option>
+                  <option value="wifi">Wi-Fi</option>
+                  <option value="wifiData">Wi-Fi data only</option>
+                  <option value="wifiHome">My Wi-Fi</option>
+                  <option value="wifiOther">Other Wi-Fi</option>
+                  <option value="wifiLinked">Wi-Fi links</option>
+                  <option value="ap">Wi-Fi APs</option>
+                  <option value="client">Wi-Fi clients</option>
+                  <option value="zigbee">802.15.4</option>
+                  <option value="ble">Bluetooth LE</option>
+                </select>
+                <select id="period" aria-label="Counting period">
+                  <option value="5">Last 5 min</option>
+                  <option value="60" selected>Last hour</option>
+                  <option value="1440">Last 24 hours</option>
+                </select>
+              </div>
+              <div id="listener" class="hint">Checking receiver…</div>
+              <div id="coverageStats"></div>
+              <button id="matchDevices" class="link">
+                Match devices <i data-icon="arrow"></i>
+              </button>
+              <details id="wifiNetworks" hidden>
+                <summary>Wi-Fi networks <span id="networkCount"></span></summary>
+                <details id="clientPairs" hidden>
+                  <summary>Client → last AP <span id="pairCount"></span></summary>
+                  <div id="pairRows"></div>
+                </details>
+                <p>AP transmissions in this period, grouped by advertised name.
+                  Tick My AP to include a radio in My Wi-Fi. Unchecked radios appear in Other Wi-Fi.
+                  Clients follow their last linked AP. These filters only change the display.
+                  Select an AP in the sender list to see its clients and recent moves.</p>
+                <div id="roamPanel" hidden>
+                  <div class="row">
+                    <button id="roamToggle" class="primary">Start 24/7 tracking</button>
+                    <button id="roamApply" hidden>Apply changes</button>
+                    <span id="roamStatus" role="status"></span>
+                  </div>
+                  <p>Tracking continues with the browser closed. The server saves client MAC addresses,
+                    approved BSSIDs, broadcast network names, last-seen times and the last two APs
+                    observed per client. Your labels stay in this browser. Select <strong>Apply changes</strong> after
+                    updating your UniFi inventory. Select <strong>Stop tracking</strong> to delete the server’s tracking record.
+                    The ESP32s use their existing receive-only windows.</p>
+                  <div id="discoveryPanel" hidden>
+                    <div class="row">
+                      <button id="discoverToggle">Discover new clients</button>
+                      <span id="discoveryStatus"></span>
+                    </div>
+                    <p>Only radios approved in both the receiver build and the current list are eligible.
+                      Clients disappear from this list 24 hours after their last observation. The server removes expired records at startup and hourly.
+                      Turning discovery off clears this list.</p>
+                    <details id="discoveryList" hidden>
+                      <summary>Discovered clients · last 24 hours</summary>
+                      <div id="discoveredRows"></div>
+                    </details>
+                  </div>
+                </div>
+                <div id="networkRows"></div>
+              </details>
+              <div id="senderInfo" class="hint"></div>
+              <div
+                class="senderFilters"
+                id="rankStatus"
+                role="group"
+                aria-label="Filter ranked senders"
+              ></div>
+              <div class="rank labels">
+                <span>Sender · source</span><span id="rankRate">Rate / s</span
+                ><span id="rankCount">Count</span><span>Last seen</span>
+              </div>
+              <div id="ranking"></div>
+              <details id="explain">
+                <summary>How to match names and read these counts</summary>
+                <p>
+                  Select a count to narrow the list. Select it again to clear.
+                  Known senders have an address match or a manual label.
+                  In 802.15.4, Unknown here means the network ID matches a local network,
+                  Other PAN means it differs, and PAN unclear means the evidence is incomplete.
+                </p>
+                <p>
+                  My Wi-Fi includes checked APs and their linked clients.
+                  Other Wi-Fi includes unchecked APs and their linked clients.
+                  Clients without a recorded AP stay in Wi-Fi under No AP link.
+                  The last observed link can predate the current activity window.
+                  Wi-Fi counts infrastructure data frames (including null data),
+                  AP beacons and retries. Retries are already included in the
+                  totals. The channel shown is where each address was heard most
+                  often. Rates include quiet windows on channels where that
+                  address was heard. Nearby channels can overlap and two
+                  receivers can hear the same frame. Counts reflect sampled
+                  transmissions, not airtime or unique messages.
+                </p>
+                <p>
+                  Wireless audio uses counters from the transmitter's console.
+                  TX counts primary packets, including unacknowledged ones. RX
+                  counts their acknowledgements heard by TX. Retries and late
+                  repairs are excluded. The last update is the end of a sampling
+                  interval. Both endpoints share a radio address. Radios with
+                  different traffic patterns and sampling times can have very
+                  different rates at the same airtime.
+                </p>
+                <p>
+                  Select a sender to assign a saved device or type a label.
+                  Match the network (PAN) and short address (NWK) against your
+                  coordinator first. A channel can carry multiple networks. Use
+                  the Home Assistant template under Known devices to match all
+                  three imports.
+                </p>
+                <p>
+                  Import Zigbee2MQTT devices and Bluetooth diagnostics again if
+                  saved before address matching. BLE advertised names are
+                  self-reported. Short address matches without a confirmed PAN
+                  are marked possible. Addresses can change.
+                </p>
+                <p>
+                  Each receiver counts what it hears. Two receivers can count
+                  the same transmission twice. Rates use the total listening
+                  time across receivers. Counts include retries and relayed
+                  frames sent by a router. BLE counts include legacy
+                  advertisements and scan responses. Rotating addresses may
+                  appear separately. Missed packets and unsampled time mean
+                  these rates are estimates. The time selector is independent of
+                  spectrum playback.
+                </p>
+              </details>
+            </article>
+            <article
+              id="audioPanel"
+              tabindex="-1"
+              aria-label="Wireless audio link"
+            >
+              <div class="cap">
+                <h2><i data-icon="pulse"></i>Wireless audio</h2>
+                <span class="sub">nRF54 · ESB</span
+                ><strong id="audioState"></strong>
+              </div>
+              <div id="linkStats" class="audioStats"></div>
+              <div id="hops"></div>
+              <div id="hopHint" class="hint"></div>
+            </article>
+            <article id="knownDevices">
+              <div class="cap">
+                <h2>Known devices</h2>
+                <span class="sub" id="deviceCount"></span>
+              </div>
+              <div id="importPanel">
+                <div id="matching">
+                  <div id="matchStats"></div>
+                  <div class="hint">
+                    Matched devices in the selected period. Advertised names,
+                    manual labels and unconfirmed short addresses are excluded.
+                  </div>
+                </div>
+                <details id="wifiExport">
+                  <summary>Match Wi-Fi devices from UniFi</summary>
+                  <p>In UniFi Network → Client Devices, filter to Wi-Fi
+                    and include the MAC Address column. Paste the selection
+                    below, including any extra lines. No headings needed.
+                    Airtrace looks for names ending in the last two bytes of
+                    each MAC and for repeated UniFi aliases. Check each name
+                    below. Leave a field blank to skip it.</p>
+                  <textarea id="wifiPaste" rows="4" spellcheck="false" autocomplete="off"
+                    aria-label="Paste UniFi clients" placeholder="Kitchen speaker&#10;MAC address"></textarea>
+                  <div id="wifiPreview" role="status"></div>
+                  <div id="wifiReview" aria-label="Review UniFi names" role="group"></div>
+                  <div class="row">
+                    <button id="wifiSave" class="primary" disabled>Import names</button>
+                    <button id="wifiDownload" disabled>Download CSV</button>
+                    <button id="wifiReset">Clear paste</button>
+                  </div>
+                  <p>Download saves the parsed names and addresses only.
+                    Import names also keeps SSID and AP columns when present. You can also
+                    import a CSV or client JSON on the UniFi row below.</p>
+                  <h3>Client connections</h3>
+                  <p>Import a UniFi Wi-Fi event log (CEF), or a connection
+                    CSV with <code>MAC Address,AP Name,SSID,BSSID,Last Seen</code>.
+                    Include the client MAC and at least one of SSID, AP name or BSSID.
+                    The most recent record for each client is saved in this browser.
+                    For automatic updates, open Wi-Fi networks above and choose Start 24/7 tracking. Clearing connections also stops server tracking.</p>
+                  <div class="row">
+                    <button id="linkImport">Import connections</button>
+                    <button id="linkUnverified">Import unverified links</button>
+                    <button id="linkClear">Clear connections</button>
+                    <input id="linkFile" type="file" accept=".cef,.log,.txt,.csv,.tsv,.json" hidden />
+                  </div>
+                  <p>For unnamed devices on networks you manage, a CSV with
+                    <code>MAC Address,BSSID</code> is enough. Import unverified links
+                    keeps these records in your browser without adding the addresses
+                    to 24/7 tracking or assigning ownership.</p>
+                  <p id="linkMessage" role="status"></p>
+                  <p>For access points, use a separate CSV with columns
+                    <code>BSSID,Name</code>. Add one row per 2.4 GHz broadcast
+                    address. The AP’s Ethernet MAC can differ. Private client
+                    addresses may change.</p>
+                  <p>Names stay in this browser and are included in Airtrace
+                    configuration exports. Reimport to update names by address.</p>
+                </details>
+                <details id="zhaExport">
+                  <summary>Match devices from Home Assistant</summary>
+                  <p>
+                    Copy the template into Home Assistant → Developer tools →
+                    Template. Paste the rendered JSON below. This adds or
+                    updates names for ZHA, Zigbee2MQTT and Bluetooth devices
+                    with addresses and entities in Home Assistant. The list
+                    stays in this browser.
+                  </p>
+                  <textarea
+                    id="haTemplate"
+                    readonly
+                    aria-label="Home Assistant template"
+                    rows="5"
+                    spellcheck="false"
+                  >
+{%- set ns = namespace(devices=[], seen=[]) -%}
+{%- for entity in states -%}
+  {%- set dev = device_id(entity.entity_id) -%}
+  {%- if dev and dev not in ns.seen -%}
+    {%- set ns.seen = ns.seen + [dev] -%}
+    {%- set name = device_attr(dev, 'name_by_user') or device_attr(dev, 'name') -%}
+    {%- for domain, addr in device_attr(dev, 'identifiers') or [] -%}
+      {%- if domain == 'zha' and addr | length == 23 -%}
+        {%- set ns.devices = ns.devices + [dict(source='ZHA', address=addr, name=name)] -%}
+      {%- elif domain == 'mqtt' and addr[:14] == 'zigbee2mqtt_0x' -%}
+        {%- set ns.devices = ns.devices + [dict(source='Zigbee2MQTT', address=addr[12:], name=name)] -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {%- for kind, addr in device_attr(dev, 'connections') or [] -%}
+      {%- if kind == 'bluetooth' -%}
+        {%- set ns.devices = ns.devices + [dict(source='Bluetooth', address=addr, name=name)] -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+{%- endfor -%}
+{{ dict(devices=ns.devices) | to_json }}</textarea>
+                  <textarea
+                    id="haResult"
+                    aria-label="Rendered Home Assistant JSON"
+                    rows="2"
+                    placeholder="Paste the rendered JSON result here"
+                  ></textarea>
+                  <button id="haImport" class="primary">Match devices</button>
+                  <span id="haMessage" role="status"></span>
+                  <p>
+                    A Bluetooth device needs a matching advertiser address.
+                    Private addresses can rotate. Overlapping Zigbee networks
+                    and conflicting addresses can leave senders unmatched.
+                  </p>
+                </details>
+                <div class="hint">
+                  ZHA and Bluetooth diagnostics, Zigbee2MQTT bridge/devices JSON
+                  and Home Assistant names update the same inventory by address.
+                  Manual names take priority. Clear removes that network’s
+                  imports and keeps manual labels.
+                </div>
+                <div id="networks"></div>
+                <details id="panSettings">
+                  <summary>Zigbee network IDs</summary>
+                  <p>
+                    Airtrace can infer a network ID from saved devices heard on
+                    the channel. To confirm one, enter the four hexadecimal
+                    digits from your coordinator. Leave blank to use automatic
+                    detection.
+                  </p>
+                  <form id="panForm">
+                    <label
+                      >ZHA
+                      <input
+                        id="panZHA"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="Auto"
+                        maxlength="6"
+                    /></label>
+                    <label
+                      >Zigbee2MQTT
+                      <input
+                        id="panZigbee2MQTT"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="Auto"
+                        maxlength="6"
+                    /></label>
+                    <button type="submit">Save network IDs</button>
+                  </form>
+                  <div role="status" id="panMessage"></div>
+                </details>
+                <input
+                  id="deviceFile"
+                  type="file"
+                  accept=".json,application/json"
+                  hidden
+                />
+                <div role="status" id="importStatus"></div>
+              </div>
+              <div class="hint" id="feedHint"></div>
+              <div id="inventoryView" hidden>
+                <input
+                  id="deviceSearch"
+                  type="search"
+                  placeholder="Find by name, model, address or room"
+                  aria-label="Search known devices"
+                />
+                <div id="inventory"></div>
+              </div>
+            </article>
+            <article>
+              <div class="cap">
+                <h2>Signal candidates</h2>
+                <select id="kind" aria-label="Signal type">
+                  <option value="all">All signals</option>
+                  <option value="zigbee">Zigbee / Thread</option>
+                  <option value="ble">Bluetooth LE</option>
+                  <option value="unknown">Unknown</option>
+                  <option value="overlap">Audio overlap</option>
+                </select>
+              </div>
+              <div class="hint" id="coverage"></div>
+              <div id="types"></div>
+              <div class="hint">
+                Counts are per receiver and frequency group. Timing and
+                frequency suggest possible protocols. Short transmissions can be
+                missed. A shared frequency cannot identify the sender. Select a
+                result to replay its strongest peak.
+              </div>
+              <div id="signals"></div>
+              <div class="cap" id="pagination">
+                <button id="backSignals">Previous</button
+                ><span id="signalPage"></span
+                ><button id="moreSignals">Next</button>
+              </div>
+            </article>
+          </div>
+          <article id="channels" hidden>
+            <div class="cap">
+              <h2>Channel occupancy</h2>
+              <select id="protocol" aria-label="Protocol">
+                <option>Wi-Fi</option>
+                <option>Zigbee</option>
+                <option>Thread</option>
+                <option>Bluetooth LE</option>
+              </select>
+            </div>
+            <p class="hint" id="channelHint"></p>
+            <div class="inner" id="channelsList"></div>
+          </article>
+          <article id="events" hidden>
+            <div class="cap">
+              <h2>Interference events</h2>
+              <button id="export">Export CSV</button>
+            </div>
+            <p class="hint" id="eventHint"></p>
+            <div class="inner" id="eventList"></div>
+            <div class="cap">
+              <button id="newer">Latest</button
+              ><button id="older">Earlier events</button>
+            </div>
+          </article>
+          <article id="map" hidden>
+            <div class="cap">
+              <h2>Receiver positions</h2>
+              <label class="btn" for="image">Add floor plan</label
+              ><input
+                id="image"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                hidden
+              /><button id="resetMap">Reset</button>
+            </div>
+            <p class="hint" id="mapHelp">
+              Drag markers to position receivers. Settings → Export JSON
+              includes the plan and positions.
+            </p>
+            <div id="plan">
+              <div id="heat"></div>
+              <div id="pins"></div>
+            </div>
+            <div class="cap">
+              <label for="freq">Inspect MHz</label
+              ><input
+                id="freq"
+                type="number"
+                min="2400"
+                max="2483.499"
+                step=".025"
+                value="2444.5"
+              /><button id="strongest">Strongest peak</button>
+            </div>
+            <div class="inner" id="area"></div>
+            <p class="hint">
+              Shading highlights receivers with more energy above their own
+              floor. Automatic gain, reflections and different sampling times
+              limit this estimate. It cannot resolve a transmitter position.
+            </p>
+          </article>
+        </section>
+        <aside>
+          <article>
+            <div class="cap">
+              <h2>Receivers</h2>
+              <span id="count" class="tag"></span>
+            </div>
+            <div id="tuneNow" class="row" hidden></div>
+            <div id="radios"></div>
+          </article>
+          <article>
+            <div class="cap">
+              <h2>Recent events</h2>
+              <button class="link" data-go="events">
+                View all <i data-icon="arrow"></i>
+              </button>
+            </div>
+            <div id="recent"></div>
+          </article>
+          <article>
+            <div class="cap">
+              <h2>Channel activity</h2>
+              <button class="link" data-go="channels">All channels</button>
+            </div>
+            <div id="summary"></div>
+          </article>
+        </aside>
+      </div>
+      <footer>
+        <span>Airtrace · <span id="footMode"></span></span
+        ><span id="info"></span>
+      </footer>
+    </main>
+    <dialog id="labelSender">
+      <form id="labelForm">
+        <div class="cap">
+          <h2 id="senderHeading">Name this sender</h2>
+          <button type="button" id="cancelLabel">Close</button>
+        </div>
+        <div class="hint" id="senderId"></div>
+        <label class="myAp" id="apGroup" hidden>
+          <input type="checkbox" id="myApToggle" /> My AP
+          <small>Filters only · saved automatically</small>
+        </label>
+        <div id="apClients" hidden></div>
+        <div class="hint" id="associationReason"></div>
+        <div class="inner">
+          <label
+            >Device name<input
+              id="newName"
+              list="deviceOptions"
+              maxlength="120"
+              autocomplete="off"
+              placeholder="Choose an import or type a label"
+          /></label>
+          <datalist id="deviceOptions"></datalist>
+        </div>
+        <div class="hint">
+          Check the radio address first. This association is saved in this
+          browser.
+        </div>
+        <div class="cap">
+          <button id="forgetLabel" type="button">Remove label</button
+          ><button class="primary">Save label</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="dialog">
+      <div class="cap">
+        <h2>Settings</h2>
+        <button id="close" aria-label="Close">×</button>
+      </div>
+      <section class="preferences">
+        <label class="between" for="privacyToggle"
+          ><strong>Streamer mode</strong>
+          <input
+            type="checkbox"
+            role="switch"
+            id="privacyToggle"
+            autocomplete="off"
+            aria-describedby="privacyNote"
+          />
+        </label>
+        <p id="privacyNote">
+          Wi-Fi network names and connection details stay hidden. Saved names and manual labels stay visible. Blue address buttons
+          reveal one address for 10 seconds. Receiver details and your floor
+          plan stay hidden. Applies to this browser and reloads the dashboard.
+          Share just the tab to keep the address bar private.
+        </p>
+        <div id="backups" hidden>
+          <strong>Dashboard configuration</strong>
+          <p id="backupSummary"></p>
+          <div class="row">
+            <button id="backupExport">Export JSON</button
+            ><button id="backupImport">Import JSON</button>
+          </div>
+          <input
+            id="backupFile"
+            type="file"
+            accept=".json,application/json"
+            hidden
+          />
+          <p>
+            Includes device addresses, labels, UniFi connections, AP classifications, channels, display preferences and
+            map. Store this unencrypted file privately. Server settings and
+            recordings stay on the host.
+          </p>
+          <div id="restorePanel" hidden>
+            <strong>Replace this browser’s configuration?</strong>
+            <p id="restoreInfo"></p>
+            <div class="row">
+              <button id="restoreBackup" class="primary">
+                Replace and reload</button
+              ><button id="cancelRestore">Cancel</button>
+            </div>
+          </div>
+          <div role="status" id="backupMessage"></div>
+        </div>
+        <details>
+          <summary>System information</summary>
+          <div id="system"></div>
+        </details>
+      </section>
+    </dialog>
+  </body>
+</html>

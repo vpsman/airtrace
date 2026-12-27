@@ -1,0 +1,13 @@
+# ESP-SDR, adapted for Airtrace on 2026-12-27. GPL-3.0-or-later.
+cmake_minimum_required(VERSION 3.16)
+if(NOT IDF_TARGET STREQUAL "esp32s3" OR NOT ESP_SDR_POE)
+    message(FATAL_ERROR "Use bash poe/build.sh for the ESP32-S3-POE-ETH")
+endif()
+if(NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/components/esp-dsp/CMakeLists.txt")
+    message(FATAL_ERROR "Install the pinned ESP-DSP dependency as described in firmware/README.md")
+endif()
+list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/poe/w5500_driver")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(MINIMAL_BUILD ON)
+idf_build_set_property(DEPENDENCIES_LOCK "poe/dependencies.lock")
+project(sdr_poe)

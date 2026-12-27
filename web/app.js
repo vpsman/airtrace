@@ -1,0 +1,4141 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+const icons = {
+  expand: "M8 4H4v4m12-4h4v4M4 16v4h4m8 0h4v-4",
+  collapse: "M4 8h4V4m8 0v4h4M4 16h4v4m8 0v-4h4",
+  back: "m14.5 6-6 6 6 6",
+  forward: "m9.5 6 6 6-6 6",
+  wifi: "M2 8q10-9 20 0M5 12q7-7 14 0M8.5 16q3.5-3.5 7 0M12 20h.01",
+  client: "M8 2h8q2 0 2 2v16q0 2-2 2H8q-2 0-2-2V4q0-2 2-2M11 18h2",
+  bluetooth: "m5 6 13 11-6 5V2l6 5L5 18",
+  mesh: "M4 7 12 2l8 5v10l-8 5-8-5zM4 7l8 5 8-5m-8 5v10",
+  audio: "M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4",
+  eye: "M2 12q10-16 20 0-10 16-20 0zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
+  private:
+    "M3 3l18 18M10 5a11 11 0 0 1 12 7 15 15 0 0 1-3 4M6 6a16 16 0 0 0-4 6q10 14 16 6M9 9a4 4 0 0 0 6 6",
+  pulse: "M2 12h5l3-9 4 18 3-9h5",
+  layers: "M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5",
+  bolt: "M13 2 4 14h7l-1 8 10-12h-8z",
+  map: "M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2zM9 3v15M15 6v15",
+  time: "M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2",
+  settings:
+    "M3 6h5m4 0h9M3 12h10m4 0h4M3 18h4m4 0h10M8 4h4v4H8zM13 10h4v4h-4zM7 16h4v4H7z",
+  water: "M3 5h18M3 10h6m3 0h9M3 15h12m3 0h3M3 20h18",
+  arrow: "M4 12h16m-6-6 6 6-6 6",
+  pause: "M8 5v14M16 5v14",
+  live: "M6 4v16l14-8z",
+  antenna:
+    "M12 12v9M8 21h8M8.5 8a5 5 0 0 0 0 7M15.5 8a5 5 0 0 1 0 7M5 4a10 10 0 0 0 0 15M19 4a10 10 0 0 1 0 15M12 11v1",
+};
+const svg = (k) =>
+  `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${k === "pause" ? 3 : 1.7}" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[k]}"/></svg>`;
+document
+  .querySelectorAll("[data-icon]")
+  .forEach((i) => (i.innerHTML = svg(i.dataset.icon)));
+const demo = new URLSearchParams(location.search).has("demo"),
+  colors = [
+    "#53e4c3",
+    "#ffb367",
+    "#b395ff",
+    "#6cbfff",
+    "#fc80aa",
+    "#f3e580",
+    "#bbb",
+    "#80a7ff",
+  ];
+const { sources } = Profiles;
+const privacyKey = demo ? "airtrace.demo.streamer" : Profiles.privacyKey;
+const privacyStore = demo ? sessionStorage : localStorage;
+const streamer = privacyStore.getItem(privacyKey) === "on";
+window.addEventListener("pageshow", () => {
+  if ((privacyStore.getItem(privacyKey) === "on") !== streamer) reloadClean();
+});
+let profile,
+  profileError = false;
+try {
+  profile = demo ? Profiles.empty() : Profiles.load();
+} catch {
+  profileError = true;
+  profile = Profiles.empty();
+}
+let saved = profile.networks,
+  labels = profile.overrides;
+function updateProfile(patch) {
+  if (profileError)
+    throw Error(
+      "Existing settings could not be loaded. Restore a valid configuration first.",
+    );
+  const next = { ...profile, ...patch };
+  if (!demo) Profiles.save(next);
+  profile = next;
+  saved = profile.networks;
+  labels = profile.overrides;
+  if (patch.networks) refreshOpenAp();
+}
+function reloadClean() {
+  document.documentElement.style.visibility = "hidden";
+  location.reload();
+}
+$("privacyToggle").checked = streamer;
+if (demo) $("privacyNote").textContent = "This setting only affects the demo in this tab.";
+$("privacyToggle").onchange = () => {
+  try {
+    privacyStore.setItem(privacyKey, $("privacyToggle").checked ? "on" : "off");
+    reloadClean();
+  } catch {
+    $("privacyToggle").checked = streamer;
+    $("privacyNote").textContent =
+      "Could not save streamer mode. Check browser storage.";
+  }
+};
+$("privacyBadge").hidden = !streamer;
+$("privacyBadge").onclick = () => $("settings").click();
+$("backups").hidden = demo || streamer;
+$("backupExport").disabled = profileError;
+$("profileWarning").hidden = !profileError;
+if (streamer) {
+  document.body.classList.add("streamer");
+  $("matchDevices").hidden = $("matchLive").hidden = true;
+  $("deviceSearch").placeholder = "Find by name or network";
+  $("deviceSearch").autocomplete = "off";
+  $("mapHelp").textContent =
+    "Streamer mode · Floor plan hidden. Receiver positions are illustrative.";
+}
+const aliases = new Map();
+function senderAlias(r) {
+  const key = senderKey(r);
+  if (!aliases.has(key))
+    aliases.set(key, "Sender " + String(aliases.size + 1).padStart(3, "0"));
+  return aliases.get(key);
+}
+const rowKey = (r) => (streamer ? senderAlias(r) : senderKey(r));
+// Only a scoped, opaque token enters the DOM while a radio address is masked.
+// A changing sort order or a new address on the same row cannot inherit a reveal.
+const addressTokens = new Map();
+let revealed = null,
+  hideTimer;
+function streamName(value, fallback) {
+  // Some integrations use the MAC itself as the friendly name or a suffix.
+  const name = String(value || "")
+    .replace(
+      /(?:0x)?(?:[a-f\d]{2}[:-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}|(?:0x)?[a-f\d]{12,16}|(?:PAN\s+|0x)[a-f\d]{4}\b|(?:\d{1,3}\.){3}\d{1,3}/gi,
+      "",
+    )
+    .replace(/^[\s_.:()·-]+|[\s_.:()·-]+$/g, "");
+  return name || fallback;
+}
+function streamerTitle(r, label) {
+  const alias = senderAlias(r);
+  return label && label.tag !== "Advertised name"
+    ? streamName(label.name, alias)
+    : alias;
+}
+function radioAddress(r) {
+  if (r.wifi || !r.channel) return r.id;
+  const short = r.id.split("/")[1];
+  return (
+    radioId(short, 16) ||
+    radioId(r.meta, 16) ||
+    identities.get(senderKey(r)) ||
+    short
+  );
+}
+function maskButton(scope, key, address) {
+  if (!streamer || !address) return "";
+  const identity = scope + "|" + key + "|" + address;
+  if (!addressTokens.has(identity))
+    addressTokens.set(identity, String(addressTokens.size + 1));
+  const token = addressTokens.get(identity),
+    open = token === revealed;
+  const type = address.includes(":")
+    ? "MAC"
+    : address.length === 16
+      ? "IEEE"
+      : "NWK";
+  const action = open
+    ? "Hide " + type + " address"
+    : "Reveal " + type + " address for 10 seconds";
+  return `<button type="button" class="addressMask" data-reveal="${token}" aria-pressed="${open}" title="${action}" aria-label="${action}${open ? " " + esc(address) : ""}">${svg(open ? "private" : "eye")}<span>${open ? esc(address) : type}</span>${open ? "" : '<i aria-hidden="true">••••••</i>'}</button>`;
+}
+function setReveal(token) {
+  clearTimeout(hideTimer);
+  revealed = token;
+  if (token) hideTimer = setTimeout(() => setReveal(null), 10000);
+  if (progress) paintSenders(progress);
+  if (counts) drawTalkers();
+  else if (page === "devices") showInventory();
+}
+function refreshMarkup(el, html) {
+  const button = document.activeElement;
+  const focus = el.contains(button) && button.dataset.reveal;
+  el.innerHTML = html;
+  if (focus)
+    el.querySelector(`[data-reveal="${focus}"]`)?.focus({
+      preventScroll: true,
+    });
+}
+if (streamer) {
+  document.addEventListener(
+    "click",
+    (e) => {
+      const token = e.target.closest("[data-reveal]")?.dataset.reveal;
+      if (token || revealed)
+        setReveal(token && token !== revealed ? token : null);
+    },
+    true,
+  );
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && revealed) setReveal(null);
+  });
+  const conceal = () => {
+    if (revealed) setReveal(null);
+  };
+  document.addEventListener("visibilitychange", conceal);
+  window.addEventListener("blur", conceal);
+  window.addEventListener("pagehide", conceal);
+}
+
+const receiverName = (i) =>
+  streamer ? "Receiver " + letter(i) : rx(i)?.name || "Removed receiver";
+const listenerName = (receiver) => (streamer ? "Receiver" : receiver);
+function profileSummary(p) {
+  const n = Object.values(p.networks).reduce(
+    (total, net) => total + (net?.devices?.length || 0),
+    0,
+  );
+  const overrides = Object.keys(p.overrides).length;
+  return `${n} device${n === 1 ? "" : "s"} · ${overrides} manual label${overrides === 1 ? "" : "s"} · ${p.map.image ? "includes floor plan" : "no floor plan"}`;
+}
+let pendingBackup = null;
+function cancelRestore() {
+  pendingBackup = null;
+  $("restorePanel").hidden = true;
+  $("backupMessage").textContent = "";
+}
+$("dialog").addEventListener("close", cancelRestore);
+$("cancelRestore").onclick = cancelRestore;
+$("backupExport").onclick = () => {
+  if (demo || streamer || profileError) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(
+    new Blob([JSON.stringify(profile)], { type: "application/json" }),
+  );
+  a.download =
+    "airtrace-config-" + new Date().toISOString().slice(0, 10) + ".json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$("backupImport").onclick = () => $("backupFile").click();
+$("backupFile").onchange = async (e) => {
+  if (streamer || demo) return;
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  cancelRestore();
+  try {
+    if (file.size > 16 * 1024 * 1024) throw Error("Too large");
+    const candidate = Profiles.validate(JSON.parse(await file.text()));
+    if (candidate.map.image) {
+      const img = new Image();
+      img.src = candidate.map.image;
+      await img.decode();
+      if (Math.max(img.naturalWidth, img.naturalHeight) > 1600)
+        throw Error("Image too large");
+    }
+    if (!$("dialog").open) return;
+    pendingBackup = candidate;
+    $("restoreInfo").textContent = profileSummary(candidate);
+    $("restorePanel").hidden = false;
+  } catch {
+    $("backupMessage").textContent =
+      "Invalid or unsupported Airtrace backup. Nothing changed.";
+  }
+};
+$("restoreBackup").onclick = () => {
+  if (!pendingBackup || demo || streamer) return;
+  try {
+    Profiles.save(pendingBackup);
+    reloadClean();
+  } catch {
+    $("backupMessage").textContent =
+      "Could not restore. Check browser storage. Your existing settings are unchanged.";
+  }
+};
+window.addEventListener("storage", (e) => {
+  if (e.key === privacyKey && (e.newValue === "on") !== streamer)
+    return reloadClean();
+  if (demo || e.key !== Profiles.key) return;
+  if (!e.newValue) return reloadClean();
+  const next = Profiles.validate(JSON.parse(e.newValue));
+  const changed =
+    next.preferences.liveInterval !== profile.preferences.liveInterval;
+  profile = next;
+  saved = profile.networks;
+  labels = profile.overrides;
+  refreshOpenAp();
+  if (
+    $("liveSort").value !== profile.preferences.liveSort ||
+    $("liveSize").value !== profile.preferences.liveSize
+  )
+    senderPage = 0;
+  for (const k in profile.preferences) $(k).value = profile.preferences[k];
+  if (changed) {
+    stream?.close();
+    stream = null;
+    syncStream();
+  }
+  if (info) {
+    initMap();
+    if (page === "map") mapData();
+    if (page === "devices") {
+      showDevices();
+      drawTalkers();
+    }
+    if (page === "monitor" && progress) paintNow();
+    $("backupSummary").textContent = streamer ? "" : profileSummary(profile);
+  }
+});
+
+const esc = (s) =>
+  String(s)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+const num = (x) => Math.max(0, Math.min(1669, Math.floor((x - 2400) * 20))),
+  mhz = (i) => (2400 + (i + 0.5) / 20).toFixed(3);
+const clock = (t) => new Date(t).toLocaleTimeString("en-GB"),
+  dateTime = (t) =>
+    new Date(t).toLocaleDateString("en-GB", {
+      day: "numeric",
+      month: "short",
+    }) +
+    " " +
+    clock(t);
+const iso = (t) =>
+  new Date(t - new Date(t).getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 19);
+const titles = {
+  monitor: "Spectrum monitor",
+  devices: "Devices & signals",
+  channels: "Channel health",
+  events: "Event log",
+  map: "Location estimate",
+};
+let page = "monitor",
+  info,
+  frames = [],
+  idx = -1,
+  paused = false,
+  playing = false,
+  serial = 0,
+  busy = false,
+  evt = [],
+  oldest = 0,
+  pin = null,
+  hover = null,
+  hide = new Set(),
+  latestEvents = 0,
+  loading = false;
+// Preserve raw observations for statistics, alerts and waterfall history.
+// An overlay may use only earlier readings within one minute of the cursor.
+function cur() {
+  const f = frames[idx];
+  if (!f) return;
+  const rows = [],
+    times = [];
+  for (let i = 0; i < info.receivers.length; i++) {
+    rows[i] = null;
+    for (let j = idx; j >= 0 && f.t - frames[j].t <= 60000; j--) {
+      if (frames[j].rows[i]) {
+        rows[i] = frames[j].rows[i];
+        times[i] = frames[j].t;
+        break;
+      }
+    }
+  }
+  return { ...f, rows, times };
+}
+const rx = (i) => info.receivers[i],
+  name = (i) => esc(receiverName(i)),
+  letter = (i) => String.fromCharCode(i + 65);
+const box = (i, x) => `<span style="color:${colors[i]}">${x}</span>`;
+// Radio channels overlap. Keep the protocol in the key even at a shared centre.
+const channelPlans = {
+  wifi: Array.from({ length: 13 }, (_, i) => [i + 1, 2412 + 5 * i]),
+  zigbee: Array.from({ length: 16 }, (_, i) => [i + 11, 2405 + 5 * i]),
+  ble: Array.from({ length: 40 }, (_, i) => [
+    { 0: 37, 12: 38, 39: 39 }[i] ?? i - (i < 12 ? 1 : 2),
+    2402 + 2 * i,
+  ]),
+};
+const channelNames = { wifi: "Wi-Fi", zigbee: "Zigbee", ble: "BLE" };
+const bleAt = new Map(channelPlans.ble.map(([ch, fc]) => [fc, ch]));
+const range = $("range");
+for (const [band, plan] of Object.entries(channelPlans)) {
+  const group = document.createElement("optgroup");
+  group.label = {
+    wifi: "Wi-Fi",
+    zigbee: "Zigbee / Thread",
+    ble: "Bluetooth LE",
+  }[band];
+  const ordered = [...plan].sort(([a], [b]) => a - b);
+  for (const [ch, fc] of ordered) {
+    const adv = band === "ble" && ch >= 37 ? " Adv" : "";
+    const opt = new Option(
+      `${channelNames[band]} ${ch}${adv} · ${fc} MHz`,
+      band + ch,
+    );
+    opt.dataset.fc = fc;
+    group.append(opt);
+  }
+  range.append(group);
+}
+function span() {
+  const fc = +range.selectedOptions[0]?.dataset.fc;
+  if (!fc) return [0, 1670];
+  const half = range.value.startsWith("wifi") ? 10 : 5;
+  return [
+    Math.max(0, (fc - 2400 - half) * 20),
+    Math.min(1670, (fc - 2400 + half) * 20),
+  ];
+}
+function channelGuide() {
+  const guide = $("channelGuide");
+  if (guide.dataset.range === range.value) return;
+  guide.dataset.range = range.value;
+  const [lo, hi] = span();
+  const full = range.value === "0";
+  const tracks = Object.entries(channelPlans).map(([band, plan]) => {
+    const track = document.createElement("div");
+    track.className = "bandTrack " + band + (full ? " full" : "");
+    const caption = document.createElement("span");
+    caption.textContent = channelNames[band];
+    track.append(caption);
+    for (const [ch, fc] of plan) {
+      const bin = (fc - 2400) * 20;
+      if (bin < lo || bin > hi) continue;
+      const minor = band === "ble" && ch < 37 && full;
+      const tick = document.createElement(minor ? "i" : "button");
+      tick.style.left = (100 * (bin - lo)) / (hi - lo) + "%";
+      tick.title =
+        `${channelNames[band]} ${ch} · ${fc} MHz` +
+        (band === "ble" && ch >= 37 ? " · Advertising" : "");
+      if (!minor) {
+        tick.dataset.range = band + ch;
+        tick.textContent = ch;
+        tick.setAttribute("aria-label", tick.title);
+        tick.setAttribute("aria-pressed", String(range.value === band + ch));
+      }
+      track.append(tick);
+    }
+    return track;
+  });
+  guide.replaceChildren(...tracks);
+}
+$("channelGuide").onclick = (e) => {
+  const key = e.target.dataset.range;
+  if (!key) return;
+  range.value = range.value === key ? "0" : key;
+  range.onchange();
+  $("channelGuide")
+    .querySelector(`[data-range="${key}"]`)
+    ?.focus({ preventScroll: true });
+};
+async function api(path, o = {}) {
+  const r = await fetch(
+    "/api/" + path + "?" + new URLSearchParams({ demo, ...o }),
+    { cache: "no-store", signal: AbortSignal.timeout(8000) },
+  );
+  if (!r.ok) throw Error("HTTP " + r.status);
+  const data = await r.json();
+  if (streamer && path === "status") {
+    data.receivers.forEach((r, i) => {
+      r.name = "Receiver " + letter(i);
+      r.address = "Address hidden";
+    });
+    data.health.forEach((h) => {
+      if (h.error) h.error = "Receiver unavailable";
+    });
+    data.mqtt = "Hidden";
+  }
+  return data;
+}
+function problem(e) {
+  $("notice").textContent = "Cannot refresh data. " + e.message;
+  $("notice").hidden = false;
+}
+function changePage(p) {
+  if (revealed) setReveal(null);
+  page = p;
+  syncStream();
+  const hash = p === "devices" ? "#devices" : "";
+  if (location.hash !== hash)
+    history.replaceState(null, "", location.pathname + location.search + hash);
+  document
+    .querySelectorAll("[data-page]")
+    .forEach((b) => b.classList.toggle("active", p === b.dataset.page));
+  for (const k in titles) $(k).hidden = k !== page;
+  $("range").hidden = page !== "monitor";
+  $("title").textContent = titles[p];
+  if (info) {
+    render();
+    if (p === "events") loadEvents(0);
+  }
+}
+document
+  .querySelectorAll("[data-page],[data-go]")
+  .forEach(
+    (b) => (b.onclick = () => changePage(b.dataset.page || b.dataset.go)),
+  );
+$("source").onclick = () => location.assign(demo ? "/" : "/?demo");
+$("demo").onclick = () => location.assign("/?demo");
+$("range").onchange = () => {
+  pin = null;
+  hover = null;
+  draw();
+};
+$("layer").onchange = draw;
+$("protocol").onchange = channels;
+$("close").onclick = () => $("dialog").close();
+$("settings").onclick = () => {
+  $("backupSummary").textContent = streamer ? "" : profileSummary(profile);
+  $("system").innerHTML = !info
+    ? "Waiting for server status."
+    : `<b>Data source</b><p>${demo ? "Simulated sweeps. These never enter the database or MQTT." : "Live rtl_tcp · 250 kS/s per receiver. Each sweep samples 418 frequencies sequentially. Short bursts can be missed."}</p>
+ <b>Receiver connections</b>${info.receivers.map((r, i) => `<p>${name(i)} · ${esc(r.address)}<br>${esc(info.health[i].error || (info.health[i].connected ? "Receiving" : "Waiting"))}</p>`).join("")}
+ <b>Measurements</b><p>50 kHz bins · busy at +${info.busy} dB · alert at +${info.threshold} dB above the median of each sweep. Relative power only. Live receivers use automatic gain.</p><b>Home Assistant</b><p>MQTT · ${esc(info.mqtt)}. Change receiver addresses and MQTT settings in the server TOML configuration.</p>
+ <b>History</b><p>${info.days} days retained on the server. Times use your browser’s local timezone.</p>`;
+  $("dialog").showModal();
+};
+function stop() {
+  playing = false;
+  $("play").textContent = "Play";
+}
+function freeze() {
+  paused = true;
+  syncStream();
+  stop();
+  serial++;
+  $("timeline").hidden = false;
+  render();
+}
+async function resume() {
+  stop();
+  paused = false;
+  syncStream();
+  serial++;
+  $("timeline").hidden = true;
+  frames = [];
+  idx = -1;
+  oldest = 0;
+  latestEvents = 0;
+  await tick();
+}
+$("pause").onclick = () => (paused ? resume() : freeze());
+$("history").onclick = () => {
+  if (!paused) freeze();
+  $("date").focus();
+};
+async function seek(t) {
+  if (!info.last) return;
+  freeze();
+  const token = serial;
+  try {
+    const rows = await api("frames", {
+      before: Math.min(info.last, Math.max(t, info.first)),
+    });
+    if (token !== serial) return;
+    if (!rows.length) throw Error("No history at that time");
+    frames = rows;
+    idx = rows.length - 1;
+    render();
+    if (page === "events") loadEvents(0);
+  } catch (e) {
+    problem(e);
+  }
+}
+$("jump").onclick = () => {
+  const d = Date.parse($("date").value);
+  if (isFinite(d)) seek(d);
+};
+$("scrub").oninput = () => {
+  stop();
+  idx = +$("scrub").value;
+  render();
+};
+async function step(dir) {
+  if (loading || !cur()) return;
+  if (idx + dir >= 0 && idx + dir < frames.length) {
+    idx += dir;
+    render();
+    return;
+  }
+  if (dir < 0) return seek(cur().t - 1);
+  if (cur().t >= info.last) {
+    stop();
+    return;
+  }
+  const token = serial;
+  loading = true;
+  try {
+    const more = await api("frames", { after: cur().t });
+    if (token !== serial) return;
+    if (!more.length) {
+      stop();
+      return;
+    }
+    frames = frames.slice(-60).concat(more);
+    idx = frames.length - more.length;
+    render();
+  } catch (e) {
+    stop();
+    problem(e);
+  } finally {
+    loading = false;
+  }
+}
+$("next").onclick = () => {
+  stop();
+  step(1);
+};
+$("prev").onclick = () => {
+  stop();
+  step(-1);
+};
+$("play").onclick = () => {
+  if (playing) return stop();
+  if (cur()?.t >= info.last) idx = 0;
+  playing = true;
+  $("play").textContent = "Stop";
+  render();
+};
+setInterval(() => {
+  if (playing) step(1);
+}, 750);
+function render() {
+  const f = cur(),
+    online = demo
+      ? info.receivers.length
+      : info.health.filter((h) => h.connected).length;
+  $("empty").hidden = !!f;
+  $("emptyText").textContent = online
+    ? "Receiving samples. The first sweep is in progress."
+    : "No completed sweeps yet. Airtrace will reconnect automatically. Explore simulated activity while the receivers are offline.";
+  $("demo").hidden = demo;
+  $("pause").disabled = $("history").disabled = !f;
+  $("pause").innerHTML = paused
+    ? svg("live") + "Resume"
+    : svg("pause") + "Pause";
+  $("mode").textContent =
+    "2.4 GHz  /  " +
+    (paused
+      ? "PLAYBACK"
+      : demo
+        ? "SIMULATED SWEEPS"
+        : online
+          ? "LIVE SWEEPS"
+          : "OFFLINE");
+  $("source").textContent = demo
+    ? "Demo · Exit"
+    : online
+      ? "Live · " + online + " online"
+      : "Offline · Try demo";
+  $("source").className = demo ? "sim" : online ? "on" : "";
+  $("count").textContent = demo
+    ? "SIMULATED"
+    : online + " / " + info.receivers.length + " online";
+  $("footMode").textContent = demo
+    ? "Simulated data · MQTT off"
+    : "50 kHz bins · " + info.days + " days retention";
+  $("info").textContent = demo
+    ? "2 second demo interval"
+    : "MQTT " +
+      info.mqtt.toLowerCase() +
+      "  ·  " +
+      (info.last
+        ? "Last sweep " + dateTime(info.last)
+        : "Waiting for first sweep");
+  if (
+    !paused &&
+    !demo &&
+    info.last &&
+    (!online || info.now - info.last > 180000)
+  ) {
+    $("notice").textContent =
+      "Showing the last recorded sweep from " +
+      dateTime(info.last) +
+      ". Waiting for fresh data.";
+    $("notice").hidden = false;
+  }
+  $("radios").innerHTML = info.receivers
+    .map((r, i) => {
+      const h = info.health[i],
+        s = f?.rows[i],
+        ok = h.connected;
+      const status = demo
+        ? "Demo"
+        : ok
+          ? "Online"
+          : h.error
+            ? "Offline"
+            : "Waiting";
+      return `<div class="rx"><div class="row"><b class="dot" style="color:${colors[i]}"></b><strong>${name(i)}</strong><span class="small ${ok && !demo ? "on" : ""}">${status}</span></div>
+ <div class="sub">${demo ? "Simulated input " + letter(i) : esc(r.address)}</div>
+ ${s ? `<div class="values"><div>Peak · dBFS<b>${Math.max(...s.bins)}</b></div><div>Floor · dBFS<b>${s.floor}</b></div><div>Busy<b>${s.busy}%</b></div><div>Sweep<b>${(s.elapsed / 1000).toFixed(1)} s</b></div></div>` : `<div class="sub">${f ? "No data in this sweep" : esc(h.error || "Connecting…")}</div>`}
+ ${!demo && ok && !paused ? `<div class="line" title="Sweep progress"><b style="--c:${colors[i]};width:${h.progress / 16.7}%"></b></div>` : ""}</div>`;
+    })
+    .join("");
+  $("legend").innerHTML = info.receivers
+    .map(
+      (r, i) =>
+        `<button data-show="${i}" aria-pressed="${!hide.has(i)}"><b style="--c:${colors[i]}"></b>${name(i)}</button>`,
+    )
+    .join("");
+  $("stamp").textContent = f ? dateTime(f.t) : "No sweep";
+  if (f && paused) {
+    $("when").textContent = dateTime(f.t);
+    $("scrub").max = frames.length - 1;
+    $("scrub").value = idx;
+    if (document.activeElement !== $("date")) $("date").value = iso(f.t);
+    $("date").min = iso(info.first);
+    $("date").max = iso(info.last);
+  }
+  $("recent").innerHTML =
+    frames
+      .slice(0, idx + 1)
+      .reverse()
+      .flatMap((f) => f.events)
+      .slice(0, 4)
+      .map(eventHTML)
+      .join("") || '<p class="hint">No events in these sweeps.</p>';
+  summary();
+  if (page === "monitor") draw();
+  if (page === "channels") channels();
+  if (page === "devices") refreshDevices();
+  if (page === "map") mapData();
+}
+$("legend").onclick = (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const i = +b.dataset.show;
+  if (hide.has(i)) hide.delete(i);
+  else if (hide.size + 1 < info.receivers.length) hide.add(i);
+  render();
+};
+async function tick() {
+  if (busy) return;
+  busy = true;
+  try {
+    const first = !info;
+    info = await api("status");
+    refreshIdentities();
+    if (first) {
+      info.receivers.forEach((r, i) => $("layer").add(new Option(r.name, i)));
+      initMap();
+    }
+    $("notice").hidden = true;
+    if (!paused && info.last && info.last !== cur()?.t) {
+      const token = serial;
+      const add = await api(
+        "frames",
+        cur() && info.last - cur().t < 120000 ? { after: cur().t } : {},
+      );
+      if (!paused && token === serial) {
+        frames = (
+          cur() && info.last - cur().t < 120000 ? [...frames, ...add] : add
+        ).slice(-120);
+        idx = frames.length - 1;
+      }
+    }
+    if (!paused || first) render();
+    else if (page === "devices") refreshDevices();
+    if (
+      page === "events" &&
+      !oldest &&
+      ((!paused && info.last !== latestEvents) ||
+        (paused && cur() && cur().t !== latestEvents))
+    )
+      await loadEvents(0);
+  } catch (e) {
+    problem(e);
+  } finally {
+    busy = false;
+  }
+}
+const palette = [
+  "101634",
+  "30318d",
+  "1e7fce",
+  "35ddbe",
+  "ffe575",
+  "f46940",
+].map((h) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)));
+function rgb(v) {
+  const t = Math.max(0, Math.min(4.999, (v + 95) / 12)),
+    i = Math.floor(t);
+  return palette[i].map((x, j) => x + (palette[i + 1][j] - x) * (t - i));
+}
+const table = Array.from({ length: 111 }, (_, i) => rgb(-i));
+const cache = new WeakMap();
+function imageRow(frame, layer) {
+  let layers = cache.get(frame);
+  if (!layers) {
+    layers = {};
+    cache.set(frame, layers);
+  }
+  if (layers[layer]) return layers[layer];
+  const rows = (layer === -1 ? frame.rows : [frame.rows[layer]]).filter(
+    Boolean,
+  );
+  const c = rowCanvas();
+  paintRow(c, rows);
+  return (layers[layer] = c);
+}
+function rowCanvas() {
+  const c = document.createElement("canvas");
+  c.width = 1670;
+  c.height = 1;
+  return c;
+}
+function paintRow(c, rows) {
+  const ctx = c.getContext("2d"),
+    im = ctx.createImageData(1670, 1);
+  for (let j = 0; j < 1670; j++) {
+    let v = -Infinity;
+    for (const row of rows) {
+      if (j < (row.edge ?? row.bins.length)) v = Math.max(v, row.bins[j]);
+    }
+    im.data.set(v === -Infinity ? [39, 43, 49] : table[-v], 4 * j);
+    im.data[4 * j + 3] = 255;
+  }
+  ctx.putImageData(im, 0, 0);
+}
+// Keep the in-progress strip out of the recorded row cache and playback timeline.
+const liveRow = rowCanvas();
+const motionOK = matchMedia("(prefers-reduced-motion: no-preference)");
+const cadence = () => Number($("liveInterval").value);
+let stream = null,
+  progress = null,
+  streamError = false,
+  receivedAt = 0;
+let reveal = null,
+  animation = 0,
+  statusTimer;
+function scheduleStatus() {
+  clearInterval(statusTimer);
+  const delay =
+    page === "monitor" && !demo && !paused ? Math.max(2000, cadence()) : 2000;
+  statusTimer = setInterval(tick, delay);
+}
+let senderPage = 0;
+function firstVisibleSender() {
+  $("liveRows").scrollTop = 0;
+  const panel = $("airNow");
+  if (panel.getBoundingClientRect().top < 0)
+    panel.scrollIntoView({ block: "start" });
+}
+function focusSenders(on) {
+  if ($("monitor").classList.contains("senderFocus") === on) return;
+  $("monitor").classList.toggle("senderFocus", on);
+  const toggle = $("liveFocus");
+  toggle.setAttribute("aria-pressed", String(on));
+  toggle.title = on ? "Show spectrum and waterfall" : "Expand live senders";
+  toggle.setAttribute("aria-label", toggle.title);
+  toggle.innerHTML = svg(on ? "collapse" : "expand");
+  if (!on) draw();
+  if (page === "monitor" && !paused && matchMedia("(max-width:999px)").matches)
+    $("airNow").scrollIntoView({ block: "start" });
+  else firstVisibleSender();
+}
+$("liveFocus").onclick = () =>
+  focusSenders(!$("monitor").classList.contains("senderFocus"));
+document.addEventListener("keydown", (e) => {
+  if (
+    e.key === "Escape" &&
+    !$("labelSender").open &&
+    !$("dialog").open &&
+    $("monitor").classList.contains("senderFocus")
+  )
+    focusSenders(false);
+});
+for (const [id, step] of [
+  ["liveBack", -1],
+  ["liveNext", 1],
+]) {
+  $(id).onclick = () => {
+    senderPage += step;
+    paintNow();
+    firstVisibleSender();
+  };
+}
+function pageOfSenders(list) {
+  const size = Number($("liveSize").value),
+    total = list.length;
+  senderPage = Math.max(0, Math.min(senderPage, Math.ceil(total / size) - 1));
+  const first = senderPage * size,
+    last = Math.min(total, first + size);
+  $("senderCount").textContent = total;
+  $("liveRange").textContent = total
+    ? first + 1 + "–" + last + " of " + total
+    : "";
+  $("liveBack").disabled = !first;
+  $("liveNext").disabled = last === total;
+  return list.slice(first, last);
+}
+for (const id of ["liveInterval", "liveSort", "liveSize"]) {
+  const select = $(id);
+  select.value = profile.preferences[id];
+  select.onchange = () => {
+    try {
+      updateProfile({
+        preferences: { ...profile.preferences, [id]: select.value },
+      });
+    } catch {
+      select.value = profile.preferences[id];
+      problem(Error("Unable to save preference."));
+      return;
+    }
+    if (id === "liveInterval") {
+      stream?.close();
+      stream = null;
+      syncStream();
+    } else {
+      senderPage = 0;
+      paintNow();
+      firstVisibleSender();
+    }
+  };
+}
+function animateTrace() {
+  if (!reveal) return;
+  const now = performance.now();
+  if (now >= reveal.end) {
+    reveal = null;
+    draw(true);
+    return;
+  }
+  // Bound redraw cost on high refresh rate screens.
+  if (now >= reveal.nextPaint) {
+    draw(true);
+    reveal.nextPaint = now + 32;
+  }
+  animation = requestAnimationFrame(animateTrace);
+}
+function stopReveal() {
+  cancelAnimationFrame(animation);
+  reveal = null;
+}
+function syncStream() {
+  scheduleStatus();
+  const enabled = page === "monitor" && !paused && !demo && !document.hidden;
+  $("tuneNow").hidden = demo || paused || page !== "monitor";
+  if (paused || page !== "monitor") focusSenders(false);
+  $("airNow").hidden =
+    $("sweepNow").hidden =
+    $("cadence").hidden =
+      demo || paused;
+  if (!enabled) {
+    stream?.close();
+    stream = null;
+    progress = null;
+    stopReveal();
+    return;
+  }
+  if (stream) return;
+  receivedAt = Date.now();
+  const source = new EventSource("/api/live?interval_ms=" + cadence());
+  stream = source;
+  source.onmessage = (e) => {
+    if (source !== stream) return;
+    const next = JSON.parse(e.data);
+    // Also accept the shared sweep clock from a 0.7 server.
+    next.radios ??= next.bins.map((_, i) => ({
+      start: next.start,
+      scanning: next.scanning,
+      connected: true,
+      enabled: next.receiver === info?.receivers[i]?.name,
+      receiver: info?.receivers[i]?.name,
+      tuning: next.receiver === info?.receivers[i]?.name ? next.tuning : null,
+      error: next.receiver === info?.receivers[i]?.name ? next.error : null,
+    }));
+    stopReveal();
+    // Reveal received samples in acquisition order. Never extrapolate past the data.
+    if (
+      motionOK.matches &&
+      next.radios.some(
+        (r, i) =>
+          r.scanning &&
+          progress?.radios[i] &&
+          r.start === progress.radios[i].start &&
+          next.bins[i].length > progress.bins[i].length,
+      )
+    ) {
+      const duration = Math.min(360, cadence() * 0.85);
+      reveal = {
+        from: next.radios.map((r, i) =>
+          r.scanning && r.start === progress.radios[i]?.start
+            ? progress.bins[i].length
+            : next.bins[i].length,
+        ),
+        end: performance.now() + duration,
+        nextPaint: 0,
+        duration,
+      };
+    }
+    remember(next.senders);
+    progress = next;
+    streamError = false;
+    receivedAt = Date.now();
+    paintNow();
+    if (reveal) animateTrace();
+    else draw(true);
+  };
+  source.onerror = () => {
+    if (source !== stream) return;
+    stopReveal();
+    streamError = true;
+    progress = null;
+    paintNow();
+    draw(true);
+  };
+  paintNow();
+}
+document.addEventListener("visibilitychange", syncStream);
+setInterval(() => {
+  if (
+    stream &&
+    !streamError &&
+    Date.now() - receivedAt > Math.max(4000, cadence() * 3)
+  ) {
+    stream.close();
+    stream = null;
+    progress = null;
+    stopReveal();
+    streamError = true;
+    syncStream();
+    draw(true);
+  }
+}, 1500);
+function liveTrace() {
+  const f = cur();
+  if (paused || !progress) return f;
+  const remaining = reveal
+    ? Math.max(0, (reveal.end - performance.now()) / reveal.duration)
+    : 0;
+  return {
+    live: true,
+    rows: progress.bins.map((bins, i) => {
+      const prev = f?.rows[i];
+      const radio = progress.radios[i];
+      if (!radio.connected && !radio.scanning) return null;
+      const edge = remaining
+        ? bins.length -
+          Math.floor(Math.max(0, bins.length - reveal.from[i]) * remaining)
+        : bins.length;
+      return edge
+        ? {
+            bins: bins.slice(0, edge).concat(prev?.bins.slice(edge) || []),
+            edge,
+            scanning: radio.scanning,
+          }
+        : prev
+          ? { ...prev, edge: 0 }
+          : null;
+    }),
+  };
+}
+const nameOrder = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
+// Network names describe broadcasts. Ownership is assigned per radio address.
+// A UniFi connection record is a snapshot, independent of the SDR counts.
+const wifiFilters = [
+  "wifi",
+  "wifiData",
+  "wifiHome",
+  "wifiOther",
+  "wifiLinked",
+  "ap",
+  "client",
+];
+if (streamer)
+  for (const el of document.querySelectorAll('option[value="wifiLinked"]'))
+    el.remove();
+function wifiCaption(r) {
+  if (streamer || r.wifi !== "ap" || r.ssid == null) return "";
+  return r.ssid || "Hidden network";
+}
+function apTitle(id) {
+  return id && (lookup({ wifi: "ap", id }, null)?.name || id);
+}
+function networkName(link) {
+  if (!link || streamer) return "";
+  if (link.ssid) return link.ssid;
+  if (!link.bssid) return "";
+  for (const data of [progress, counts]) {
+    const row = data?.senders?.find(
+      (r) => r.wifi === "ap" && r.id === link.bssid && r.ssid != null,
+    );
+    if (row) return row.ssid || "Hidden network";
+  }
+  return "";
+}
+function linkCaption(link) {
+  if (!link || streamer) return "";
+  const at = new Date(link.at).toLocaleString("en-GB", {
+    dateStyle: "short",
+    timeStyle: "short",
+  });
+  const ap = link.ap || apTitle(link.bssid);
+  return [
+    link.disconnected ? "Disconnected" : ap ? "Last AP" : "AP unknown",
+    ap,
+    networkName(link),
+    link.previous ? "Previously " + apTitle(link.previous) : "",
+    link.discovered
+      ? "Discovered client"
+      : link.unverified
+        ? "Unverified link"
+        : "",
+    (link.radio ? "Sampled " : link.timed ? "UniFi " : "Imported ") + at,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+function clientNetwork(link) {
+  if (streamer) return "";
+  const ssid = networkName(link);
+  if (!link)
+    return '<small class="clientLink muted">No AP link recorded</small>';
+  const ap = link.ap || apTitle(link.bssid);
+  const state = link.disconnected
+    ? "Disconnected"
+    : link.radio
+      ? "Last heard"
+      : ap
+        ? "Last AP"
+        : "AP unknown";
+  const age = new Date(link.at).toLocaleString("en-GB", {
+    dateStyle: "short",
+    timeStyle: "short",
+  });
+  return `<small class="clientLink"><strong>SSID ${esc(ssid || "unknown")}</strong> · ${state}${ap ? " · " + esc(ap) : ""}${link.previous ? " · Previously " + esc(apTitle(link.previous)) : ""} · ${link.radio ? "ESP32" : link.timed ? "UniFi" : "Imported"} ${age}</small>`;
+}
+
+// Persist the management key before starting collection so a reload or
+// dropped response cannot orphan it. An inactive poll is not a failed start.
+const roamKey = "airtrace.roaming.owner";
+const ownerValue = () => demo ? null : localStorage.getItem(roamKey);
+const ownerSession = () => ownerValue()?.split(":").at(-1) || null;
+function startPending() {
+  const value = ownerValue();
+  return value?.startsWith("pending:") && Date.now() < Number(value.split(":")[1]);
+}
+let roamSession = ownerSession(), inactiveOwner = null;
+function claimRoamingKey() {
+  if (startPending()) throw Error("Tracking startup is still pending.");
+  // Retry an unconfirmed start with its original key. A new session needs
+  // its own key so a delayed stop cannot erase it or stop it on the server.
+  const previous = ownerValue();
+  if (previous && previous !== inactiveOwner)
+    throw Error("Tracking changed. Refresh to check its status.");
+  const key = previous?.startsWith("pending:")
+    ? previous.split(":").at(-1)
+    : Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+        n.toString(16).padStart(2, "0"),
+      ).join("");
+  inactiveOwner = null;
+  // Keep the guard longer than the seven-second request timeout. Once it
+  // expires a failed attempt can be retried without discarding the key.
+  localStorage.setItem(roamKey, "pending:" + (Date.now() + 10000) + ":" + key);
+  return key;
+}
+let roamError = "",
+  syncing = false,
+  remoteRoaming = null;
+// Discovery never promotes a station into the managed inventory or backups.
+// Merge the owner-only response for display, leaving imported records intact.
+let linkView;
+function wifiLinks() {
+  const original = saved.UniFi?.links,
+    report = remoteRoaming;
+  if (!report?.active || streamer) return original;
+  if (linkView?.report === report && linkView.profile === profile)
+    return linkView.links;
+  const links = { ...original };
+  // The authenticated report already uses the active server inventory. A
+  // stale browser copy must not suppress a link or promote it into a backup.
+  function merge(mac, at, slot, previous, discovered) {
+    const bssid = report.aps[slot];
+    const old = links[mac];
+    if (!mac || !bssid || (old?.at || 0) >= at) return;
+    const prior = report.aps[previous];
+    links[mac] = {
+      at,
+      bssid,
+      radio: true,
+      discovered,
+      ssid: report.names[slot]?.[1] ?? (old?.bssid === bssid ? old.ssid : ""),
+      ...(prior && prior !== bssid ? { previous: prior } : {}),
+    };
+  }
+  for (const [index, [at, slot]] of Object.entries(report.last))
+    merge(report.clients[index], at, slot, report.previous?.[index], false);
+  if (report.discover)
+    for (const [mac, guest] of Object.entries(report.guests || {}))
+      merge(mac, guest.at, guest.ap, guest.previous, true);
+  linkView = { profile, report, links };
+  return links;
+}
+function paintDiscovery() {
+  linkView = null;
+  const r = remoteRoaming;
+  const panel = $("discoveryPanel");
+  panel.hidden = streamer || !r?.can_discover;
+  const entries =
+    r?.discover && !streamer
+      ? Object.entries(wifiLinks() || {})
+          .filter(([, link]) => link.discovered)
+          .sort((a, b) => b[1].at - a[1].at)
+      : [];
+  $("discoverToggle").textContent = r?.discover
+    ? "Turn off discovery"
+    : "Discover new clients";
+  $("discoveryStatus").textContent = r?.stale
+    ? "Status unavailable"
+    : r?.discover
+      ? "On · " + entries.length + " discovered in 24 h"
+      : "Off";
+  $("discoveryList").hidden = !entries.length;
+  const html = linkRows(entries);
+  if ($("discoveredRows").innerHTML !== html)
+    $("discoveredRows").innerHTML = html;
+  refreshOpenAp();
+  if (page === "devices" && counts) drawTalkers();
+  if (page === "monitor" && progress) paintNow();
+}
+// Before 0.20, wifiGroups also changed the collection inventory. Keep those
+// legacy choices intact. New checkboxes only change the browser's view.
+const isMyAp = (id) =>
+  profile.myAps?.includes(id) ?? profile.wifiGroups?.[id] === "home";
+function wifiSide(id) {
+  return !id ? null : isMyAp(id) ? "wifiHome" : "wifiOther";
+}
+function enrolled() {
+  const net = saved.UniFi;
+  const aps = new Set(),
+    clients = new Set();
+  for (const d of net?.devices || [])
+    (d.role === "client" ? clients : aps).add(d.mac);
+  for (const [mac, link] of Object.entries(net?.links || {})) {
+    if (link.unverified) continue;
+    clients.add(mac);
+    const approved = link.radio ? link.importedBssid : link.bssid;
+    if (approved) aps.add(approved);
+  }
+  for (const [mac, group] of Object.entries(profile.wifiGroups || {})) {
+    if (group === "home") aps.add(mac);
+    else aps.delete(mac);
+  }
+  return { clients: [...clients].sort(), aps: [...aps].sort() };
+}
+function roamStatus() {
+  const { clients, aps } = enrolled();
+  const problem =
+    clients.length > 512 || aps.length > 64
+      ? "Limit 512 clients and 64 APs."
+      : !clients.length
+        ? "Import your UniFi clients first."
+        : !aps.length
+          ? "Import your managed AP addresses from UniFi to start tracking."
+          : "";
+  const remote = remoteRoaming;
+  const elsewhere = !roamSession && info?.roaming;
+  const changed =
+    remote &&
+    (remote.clients.join() !== clients.join() ||
+      remote.aps.join() !== aps.join());
+  $("roamPanel").hidden = demo || streamer;
+  $("roamToggle").disabled =
+    syncing || elsewhere || startPending() || (roamSession ? !remote : !!problem);
+  $("roamToggle").textContent = roamSession
+    ? "Stop tracking"
+    : "Start 24/7 tracking";
+  $("discoverToggle").disabled = syncing || !!remote?.stale;
+  $("roamApply").hidden = !changed;
+  $("roamApply").disabled = syncing || !!problem;
+  const parts = [];
+  if (remote) {
+    parts.push(
+      "24/7 on server",
+      remote.clients.length + " saved clients",
+      remote.aps.length + " APs",
+      remote.windows + " windows",
+    );
+    if (remote.sampled)
+      parts.push(
+        "Last sample " + new Date(remote.sampled).toLocaleString("en-GB"),
+      );
+    else parts.push("Waiting for a sweep");
+    if (changed)
+      parts.push(
+        "Unsaved changes · " +
+          clients.length +
+          " clients · " +
+          aps.length +
+          " APs",
+      );
+    if (changed && remote.can_discover === false)
+      parts.push("No discovery receivers configured. Applying changes clears any saved discovery preference and discovered clients.");
+  } else {
+    parts.push(
+      roamSession
+        ? "Checking server"
+        : elsewhere
+          ? "24/7 on server · Managed by another browser"
+          : "Off",
+      clients.length + " clients",
+      aps.length + " APs",
+    );
+  }
+  $("roamStatus").textContent = [...parts, problem, roamError]
+    .filter(Boolean)
+    .join(" · ");
+}
+function readObservations(report) {
+  const net = saved.UniFi;
+  if (!net) return;
+  const links = { ...net.links };
+  const selected = enrolled();
+  const allowedClients = new Set(selected.clients),
+    allowedAps = new Set(selected.aps);
+  let changed = false;
+  for (const [index, [at, slot]] of Object.entries(report.last)) {
+    const client = report.clients[index],
+      bssid = report.aps[slot];
+    if (!allowedClients.has(client) || !allowedAps.has(bssid)) continue;
+    const old = links[client];
+    if (old && (old.at > at || (old.at === at && !old.radio))) continue;
+    const same = old?.bssid === bssid;
+    const ssid = report.names[slot]?.[1] ?? (same ? old.ssid : "");
+    if (old?.at === at && old.ssid === ssid) continue;
+    // A client can move multiple times between dashboard visits.
+    const earlier = report.aps[report.previous?.[index]];
+    const previous = allowedAps.has(earlier)
+      ? earlier
+      : same
+        ? old.previous
+        : old?.bssid;
+    const importedBssid = old?.unverified
+      ? undefined
+      : old?.radio
+        ? old.importedBssid
+        : old?.bssid;
+    links[client] = {
+      at,
+      bssid,
+      ssid,
+      ap: same ? old.ap : "",
+      radio: true,
+      timed: true,
+      disconnected: false,
+      ...(previous ? { previous } : {}),
+      ...(importedBssid ? { importedBssid } : {}),
+    };
+    changed = true;
+  }
+  if (changed) {
+    updateProfile({ networks: { ...saved, UniFi: { ...net, links } } });
+  }
+}
+async function manageRoaming(action) {
+  if (demo || syncing || (streamer && action !== "status")) return false;
+  syncing = true;
+  try {
+    if (action === "start") {
+      roamSession = navigator.locks
+        ? await navigator.locks.request(roamKey, claimRoamingKey)
+        : claimRoamingKey();
+    }
+    const session = roamSession;
+    if (!session || session !== ownerSession()) return false;
+    if (["stop", "set", "discovery"].includes(action) && !remoteRoaming?.active) return false;
+    const initialOwner = ownerValue();
+    const current = () => session === roamSession && session === ownerSession();
+    const forget = () => {
+      if (ownerSession() === session) localStorage.removeItem(roamKey);
+      roamSession = null;
+      remoteRoaming = null;
+    };
+    roamStatus();
+    // Never resubmit cached addresses with a discovery change, or a cached
+    // discovery preference with an inventory edit.
+    if (action === "discovery" && (!remoteRoaming?.can_discover || remoteRoaming.stale))
+      return false;
+    const selection = action === "discovery"
+      ? { discover: !remoteRoaming.discover }
+      : action === "start" || action === "set"
+        ? enrolled()
+        : {};
+    const response = await fetch("/api/wifi/roaming", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Airtrace-Roaming": "2",
+      },
+      body: JSON.stringify({
+        action,
+        session,
+        ...selection,
+      }),
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!current()) return false;
+    if (!response.ok) {
+      if (
+        response.status === 409 ||
+        response.status === 400 ||
+        response.status === 404 ||
+        response.status === 422
+      ) {
+        if (response.status === 409 && action === "start") {
+          // Another tab may already have started with our key. A status
+          // request will distinguish it from a different owner.
+          throw Error("Checking tracking ownership.");
+        }
+        if ((response.status === 409 && action === "status") ||
+            (action === "start" && initialOwner === ownerValue())) {
+          forget();
+          paintDiscovery();
+        }
+        if (response.status === 404)
+          throw Error("Tracking unavailable. Enable roaming on the server, restart Airtrace and refresh this page.");
+        throw Error(
+          response.status === 409
+            ? "Tracking changed or is managed by another browser. Refresh to check its status."
+            : "Check the server settings and selected addresses.",
+        );
+      }
+      throw Error("Unable to confirm server state.");
+    }
+    const report = await response.json();
+    if (!current()) return false;
+    roamError = "";
+    if (info) info.roaming = report.active;
+    if (!report.active) {
+      if (action === "stop") {
+        forget();
+      } else {
+        // Status can race the first commit, or arrive after confirmation.
+        // Never delete a shared key on the strength of an inactive poll.
+        if (initialOwner !== ownerValue()) return false;
+        inactiveOwner = initialOwner;
+        remoteRoaming = null;
+        roamSession = null;
+      }
+    } else {
+      inactiveOwner = null;
+      if (ownerValue()?.startsWith("pending:")) localStorage.setItem(roamKey, session);
+      remoteRoaming = report;
+      readObservations(report);
+    }
+    paintDiscovery();
+    return true;
+  } catch (e) {
+    roamError = e.message;
+    if (remoteRoaming) {
+      // Discovery-only links are transient. Hide them until a fresh report
+      // confirms the server still has them and discovery is still enabled.
+      remoteRoaming = { ...remoteRoaming, guests: {}, stale: true };
+      paintDiscovery();
+    }
+    return false;
+  } finally {
+    syncing = false;
+    roamStatus();
+  }
+}
+function syncRoaming() {
+  if (demo || syncing || document.hidden) return;
+  if (!roamSession && (info?.roaming || ownerValue()?.startsWith("pending:")))
+    roamSession = ownerSession();
+  if (roamSession) return manageRoaming("status");
+}
+async function stopRoaming() {
+  if (syncing || startPending())
+    throw Error("Wait for tracking ownership to be confirmed before clearing connections.");
+  if (roamSession && !(await manageRoaming("stop")))
+    throw Error(roamError || "Could not confirm stop. Retry before clearing connections.");
+}
+$("roamToggle").onclick = () => manageRoaming(roamSession ? "stop" : "start");
+$("roamApply").onclick = () => manageRoaming("set");
+$("discoverToggle").onclick = () => manageRoaming("discovery");
+setInterval(syncRoaming, 10000);
+document.addEventListener("visibilitychange", syncRoaming);
+window.addEventListener("storage", (e) => {
+  if (e.key !== roamKey || demo) return;
+  // Events may be queued behind a newer start or stop.
+  roamSession = ownerSession();
+  remoteRoaming = null;
+  paintDiscovery();
+  roamStatus();
+  if (roamSession && ownerValue() === roamSession) syncRoaming();
+});
+window.addEventListener("load", () => {
+  roamStatus();
+  syncRoaming();
+});
+function clientTitle(mac) {
+  return lookup({ wifi: "client", id: mac }, null)?.name || mac;
+}
+function clientCount(records) {
+  const n = records?.last.length || 0;
+  return n
+    ? n + " linked client" + (n === 1 ? "" : "s")
+    : records?.former.length
+      ? "Past clients only"
+      : "No client links recorded";
+}
+function apSummary(id) {
+  if (streamer) return "";
+  const records = UniFi.clientsFor(wifiLinks(), id);
+  const names =
+    records?.last.slice(0, 3).map(([mac]) => clientTitle(mac)) || [];
+  if (records?.last.length > 3) names.push("+" + (records.last.length - 3));
+  return (
+    '<small class="clientLink apSummary"><strong>' +
+    clientCount(records) +
+    "</strong>" +
+    (names.length ? " · " + esc(names.join(", ")) : "") +
+    "</small>"
+  );
+}
+function wifiSummary(r) {
+  return r.wifi === "client"
+    ? clientNetwork(r.link)
+    : r.wifi === "ap"
+      ? apSummary(r.id)
+      : "";
+}
+function showApClients(id) {
+  const panel = $("apClients");
+  panel.hidden = !id || streamer;
+  $("apGroup").hidden = panel.hidden || demo;
+  const check = $("myApToggle");
+  check.checked = !$("apGroup").hidden && isMyAp(id);
+  check.dataset.radio = $("apGroup").hidden ? "" : id;
+  if (panel.hidden) {
+    panel.replaceChildren();
+    return;
+  }
+  const { last = [], former = [] } = UniFi.clientsFor(wifiLinks(), id) || {};
+  function lines(records, past) {
+    return records
+      .map(([mac, link]) => {
+        const name = clientTitle(mac);
+        const date = new Date(link.at).toLocaleString("en-GB", {
+          dateStyle: "short",
+          timeStyle: "short",
+        });
+        const source = link.radio ? "ESP32" : link.timed ? "UniFi" : "Imported";
+        const state = link.disconnected
+          ? "Disconnected"
+          : past
+            ? "Moved to " + apTitle(link.bssid)
+            : link.discovered
+              ? "Discovered"
+              : link.unverified
+                ? "Unverified link"
+                : "";
+        return `<div class="apPeer"><span><strong>${esc(name)}</strong>${name === mac ? "" : "<small>" + esc(mac) + "</small>"}</span><span>${esc(state || source)}<small>${state ? source + " · " : ""}${date}</small></span></div>`;
+      })
+      .join("");
+  }
+  const hint = last.length
+    ? "Latest record per client, newest first. Quiet devices may have moved."
+    : remoteRoaming?.aps && !remoteRoaming.aps.includes(id)
+      ? "Outside your approved AP list. Airtrace counts transmissions here without automatically linking clients."
+      : "No matching client records. This AP may still have clients.";
+  const html = `<h3>Last linked here <span>${last.length}</span></h3>
+    <p>${hint}</p>
+    ${lines(last, false)}
+    ${former.length ? `<h3>Moved or disconnected <span>${former.length}</span></h3>${lines(former, true)}` : ""}`;
+  if (panel.innerHTML !== html) panel.innerHTML = html;
+}
+function refreshOpenAp() {
+  if ($("labelSender").open && selectedSender?.startsWith("ap-"))
+    showApClients(selectedSender.slice(3));
+}
+function linkRows(items) {
+  return items
+    .map(([id, link]) => {
+      const r = { id, wifi: "client" };
+      const label = lookup(r, null);
+      const title = streamer ? streamerTitle(r, label) : label?.name || id;
+      return `<div class="linkedClient"><b>${esc(title)}</b><span>${esc(streamer ? (link.disconnected ? "Disconnected" : "UniFi record") : linkCaption(link))}</span></div>`;
+    })
+    .join("");
+}
+function showClientPairs(items) {
+  const pairs = items
+    .filter(([, link]) => link.bssid && !link.disconnected)
+    .sort((a, b) => b[1].at - a[1].at);
+  $("clientPairs").hidden = !pairs.length;
+  $("pairCount").textContent = "· " + pairs.length;
+  const html = pairs
+    .map(([mac, link]) => {
+      const ap = link.ap || apTitle(link.bssid);
+      const name = clientTitle(mac);
+      const when = new Date(link.at).toLocaleString("en-GB", {
+        dateStyle: "short",
+        timeStyle: "short",
+      });
+      const source = link.unverified
+        ? "Unverified import"
+        : link.radio
+          ? "ESP32"
+          : "Import";
+      const description = [networkName(link), ap !== link.bssid && link.bssid]
+        .filter(Boolean)
+        .join(" · ");
+      return `<div class="pairRow">
+      <span><b>${esc(name)}</b>${name !== mac ? "<small>" + esc(mac) + "</small>" : ""}</span>
+      <span aria-hidden="true">→</span>
+      <span><b>${esc(ap)}</b><small>${esc(description)}</small></span>
+      <small>${source} <time>${esc(when)}</time></small>
+    </div>`;
+    })
+    .join("");
+  const panel = $("pairRows");
+  if (panel.rendered !== html) {
+    panel.innerHTML = html;
+    panel.rendered = html;
+  }
+}
+function renderNetworks(rows, choice) {
+  const panel = $("wifiNetworks");
+  roamStatus();
+  const aps = rows.filter(
+    (r) =>
+      r.wifi === "ap" && (!choice.startsWith("wifi") || inGroup(r, choice)),
+  );
+  const links = streamer ? [] : Object.entries(wifiLinks() || {});
+  panel.hidden =
+    (!roamSession &&
+      !aps.length &&
+      !links.length &&
+      !saved.UniFi?.devices?.length) ||
+    (!wifiFilters.includes(choice) && choice !== "all");
+  if (panel.hidden) return;
+  const groups = new Map(),
+    byRadio = new Map(),
+    byName = new Map();
+  const push = (map, k, v) => {
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(v);
+  };
+  const bySsid = new Map();
+  const displayed = new Set(aps.map((r) => r.id));
+  for (const r of aps)
+    push(groups, r.ssid ? "ssid-" + r.ssid : "ap-" + r.id, r);
+  const shown = [];
+  for (const record of links) {
+    const link = record[1];
+    if (choice === "wifiLinked" && (!link.bssid || link.disconnected)) continue;
+    if (
+      ["wifiHome", "wifiOther"].includes(choice) &&
+      (link.disconnected || wifiSide(link.bssid) !== choice)
+    )
+      continue;
+    shown.push(record);
+    if (link.bssid && displayed.has(link.bssid))
+      push(byRadio, link.bssid, record);
+    else {
+      if (link.ssid && !link.bssid && groups.has("ssid-" + link.ssid))
+        push(bySsid, link.ssid, record);
+      else
+        push(
+          byName,
+          link.bssid
+            ? [link.ap || apTitle(link.bssid), link.bssid]
+                .filter((v, i, a) => a.indexOf(v) === i)
+                .join(" · ")
+            : link.ssid || link.ap || "Unknown AP",
+          record,
+        );
+    }
+  }
+  showClientPairs(shown);
+  $("networkCount").textContent =
+    aps.length +
+    " AP addresses" +
+    (streamer ? "" : " · " + shown.length + " client records");
+  const sum = (list, field) => list.reduce((s, r) => s + r[field], 0);
+  const sorted = [...groups.values()].sort(
+    (a, b) => sum(b, "count") - sum(a, "count"),
+  );
+  const networks = sorted
+    .map((group, index) => {
+      const r = group[0];
+      const caption = streamer
+        ? "Network " + (index + 1)
+        : wifiCaption(r) || "Name not observed";
+      const details = group
+        .map((ap) => {
+          const records = (byRadio.get(ap.id) || []).sort(
+            (a, b) => b[1].at - a[1].at,
+          );
+          const title = streamer
+            ? streamerTitle(ap, ap.label)
+            : ap.label?.name || ap.id;
+          const control =
+            streamer || demo
+              ? ""
+              : `<label class="myAp"><input type="checkbox" data-radio="${esc(ap.id)}" aria-label="My AP · ${esc(title)}" ${isMyAp(ap.id) ? "checked" : ""}>My AP</label>`;
+          return (
+            `<div class="apLine"><span><b>${esc(title)}</b>${!streamer && ap.label ? " · " + esc(ap.id) : ""}
+        <small>Ch ${ap.channel} · ${ap.count} frames · ${senderStatus(ap)}</small></span>${control}</div>` +
+            (records.length
+              ? `<details><summary>${records.length} client records</summary>${linkRows(records)}</details>`
+              : streamer
+                ? ""
+                : '<small class="noClients">No client links recorded</small>')
+          );
+        })
+        .join("");
+      const networkOnly = bySsid.get(r.ssid) || [];
+      const clients =
+        networkOnly.length +
+        group.reduce((n, ap) => n + (byRadio.get(ap.id)?.length || 0), 0);
+      const extra = networkOnly.length
+        ? `<details><summary>SSID match only · ${networkOnly.length} records</summary>${linkRows(networkOnly)}</details>`
+        : "";
+      return `<details><summary><b>${esc(caption)}</b> · ${group.length} AP${group.length === 1 ? "" : "s"} · ${streamer ? "" : clients + " client records · "}${sum(group, "data")} data · ${sum(group, "beacons")} beacons</summary>${details}${extra}</details>`;
+    })
+    .join("");
+  const standalone = [...byName]
+    .map(
+      ([name, items], i) =>
+        `<details><summary>${streamer ? "AP " + (i + 1) : esc(name)} · ${items.length} client records</summary>${linkRows(items)}</details>`,
+    )
+    .join("");
+  const html =
+    networks +
+    (standalone ? "<h3>Other saved connections</h3>" + standalone : "");
+  const node = $("networkRows");
+  if (node.rendered !== html) {
+    const expanded = new Set(
+      [...node.querySelectorAll("details[open]")].map(
+        (el) => el.firstChild.textContent.split(" · ")[0],
+      ),
+    );
+    node.innerHTML = html;
+    node.rendered = html;
+    for (const el of node.querySelectorAll("details"))
+      el.open = expanded.has(el.firstChild.textContent.split(" · ")[0]);
+  }
+}
+$("myApToggle").onchange = $("networkRows").onchange = (e) => {
+  const radio = e.target.dataset.radio;
+  if (!radio || streamer || demo) return;
+  const myAps = new Set(
+    profile.myAps ?? Object.keys(profile.wifiGroups || {}).filter(isMyAp),
+  );
+  if (e.target.checked) myAps.add(radio);
+  else myAps.delete(radio);
+  try {
+    updateProfile({ myAps: [...myAps].sort() });
+    if (page === "monitor" && progress) paintNow();
+    if (page === "devices") drawTalkers();
+  } catch {
+    e.target.checked = isMyAp(radio);
+    $("senderInfo").textContent = "Could not save AP classification.";
+  }
+};
+function chooseConnections(unverified) {
+  $("linkFile").dataset.unverified = String(unverified);
+  $("linkFile").click();
+}
+$("linkImport").onclick = () => chooseConnections(false);
+$("linkUnverified").onclick = () => chooseConnections(true);
+$("linkFile").onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file || demo || streamer) return;
+  try {
+    if (file.size > 8 * 1024 * 1024) throw Error("Choose a file under 8 MB.");
+    const unverified = e.target.dataset.unverified === "true";
+    const incoming = UniFi.connections(await file.text());
+    const net = saved.UniFi || { devices: [] };
+    const links = { ...net.links };
+    let added = 0;
+    for (const [mac, link] of Object.entries(incoming)) {
+      if (unverified && links[mac] && !links[mac].unverified) continue;
+      if (links[mac]?.at > link.at) continue;
+      links[mac] = unverified ? { ...link, unverified: true } : link;
+      added++;
+    }
+    commitNetworks({ ...saved, UniFi: { ...net, links } });
+    $("linkMessage").textContent =
+      added +
+      " updated · " +
+      Object.keys(links).length +
+      " client records saved." +
+      (unverified ? " Unverified import. Existing managed records kept." : "");
+  } catch (error) {
+    $("linkMessage").textContent =
+      error instanceof SyntaxError ? "Invalid connection JSON." : error.message;
+  }
+};
+$("linkClear").onclick = async () => {
+  if (demo || streamer || !saved.UniFi) return;
+  try {
+    await stopRoaming();
+    commitNetworks({ ...saved, UniFi: { devices: saved.UniFi.devices } });
+    $("linkMessage").textContent =
+      "Connection history cleared. Device names kept.";
+  } catch (error) {
+    $("linkMessage").textContent = error.message;
+  }
+};
+
+function inGroup(r, filter) {
+  switch (filter) {
+    case "all":
+      return true;
+    case "matched":
+      return isMatched(r.label);
+    case "named":
+    case "known":
+      return !!r.label;
+    case "wifi":
+      return !!r.wifi;
+    case "wifiHome":
+    case "wifiOther":
+      return r.wifiSide === filter;
+    case "wifiLinked":
+      return (
+        !streamer &&
+        !!(r.wifi === "ap"
+          ? r.clients?.last.length
+          : r.wifi === "client" && r.link?.bssid && !r.link.disconnected)
+      );
+    case "wifiData":
+      return !!r.wifi && r.data > 0;
+    case "ap":
+    case "client":
+      return r.wifi === filter;
+    case "ble":
+      return !r.wifi && !r.channel;
+    case "zigbee":
+      return !r.wifi && !!r.channel;
+    default:
+      return !r.wifi && String(r.channel) === filter;
+  }
+}
+function rankLive(senders, audio) {
+  const pans = observedPans();
+  const filter = $("liveGroup").value;
+  const sort = $("liveSort").value;
+  const rows = senders
+    .map((sender) => {
+      const r = describeSender(sender, pans);
+      const label = r.label;
+      return {
+        ...r,
+        title: streamer
+          ? streamerTitle(r, label)
+          : label?.name || wifiCaption(r) || displayId(r),
+      };
+    })
+    .filter((r) => inGroup(r, filter));
+  if (["all", "named", "audio"].includes(filter)) {
+    for (const r of audioRows(audio)) {
+      const tx = r.audio === "tx";
+      rows.push({
+        ...r,
+        id: r.audio,
+        title: r.name,
+        group: "ESB telemetry",
+        channel: Infinity,
+        history: audio.history
+          .map(([sec, n, ack]) => [sec, tx ? n : ack])
+          .filter(([, n]) => n > 0),
+      });
+    }
+  }
+  return filterStatus("liveStatus", rows).sort((a, b) => {
+    const diff =
+      sort === "recent"
+        ? b.last - a.last
+        : sort === "name"
+          ? nameOrder.compare(a.title, b.title)
+          : sort === "channel"
+            ? a.channel - b.channel
+            : sort === "fewest"
+              ? a.count - b.count
+              : b.count - a.count;
+    return (
+      diff || b.count - a.count || senderKey(a).localeCompare(senderKey(b))
+    );
+  });
+}
+function paintSenders(d) {
+  const list = rankLive(d.senders, d.audio),
+    rows = $("liveRows");
+  const total = list.reduce((sum, r) => sum + (r.audio ? 0 : r.count), 0);
+  const max = list.reduce((n, r) => Math.max(n, r.count), 1);
+  const totals = [];
+  if (list.some((r) => !r.audio))
+    totals.push(total + " frame" + (total === 1 ? "" : "s"));
+  for (const r of list.filter((r) => r.audio))
+    totals.push(
+      r.count.toLocaleString("en-GB") +
+        " " +
+        (r.audio === "tx" ? "TX packets" : "ACKs"),
+    );
+  $("liveTotal").textContent =
+    [`${list.length} sender${list.length === 1 ? "" : "s"}`, ...totals].join(
+      " · ",
+    ) + " in 60 s";
+  const visible = pageOfSenders(list);
+  if (!list.length) {
+    rows.innerHTML =
+      $("liveGroup").value === "audio" && !d.audio
+        ? '<div class="hint">No audio counters in the last minute. Waiting for the transmitter console.</div>'
+        : '<div class="hint">No matching activity in the last minute.</div>';
+    return;
+  }
+  // Keep the button associated with its sender across updates and reordering.
+  const buttons = new Map([...rows.children].map((b) => [b.dataset.label, b]));
+  const focused = rows.contains(document.activeElement)
+    ? document.activeElement
+    : null;
+  visible.forEach((r, i) => {
+    const key = r.audio ? "audio-" + r.audio : rowKey(r),
+      age = r.last ? Math.max(0, d.now - r.last) : Infinity;
+    const button =
+      buttons.get(key) ||
+      document.createElement(streamer && !r.audio ? "div" : "button");
+    buttons.delete(key);
+    button.dataset.label = key;
+    button.className =
+      "heard " +
+      (r.audio
+        ? "audioSender"
+        : r.wifi
+          ? "wifi"
+          : r.channel
+            ? "zigbee"
+            : "ble") +
+      (age < 1000 ? " fresh" : "");
+    const time = !r.last
+      ? "None"
+      : age < 1000
+        ? "now"
+        : Math.floor(age / 1000) + " s ago";
+    const unit = r.audio ? r.unit : "frames";
+    if (r.audio) {
+      button.dataset.audio = r.audio;
+      button.title = "Open wireless audio link details";
+    } else if (streamer) button.setAttribute("role", "group");
+
+    button.setAttribute(
+      "aria-label",
+      `${r.title}, ${senderStatus(r)}, ${r.group},${!streamer && r.wifi === "ap" ? " " + clientCount(r.clients) + "," : ""} ${r.count} ${unit} in 60 seconds, last heard ${time}`,
+    );
+    const title =
+      streamer && !r.audio
+        ? `<span class="senderTitle"><b>${esc(r.title)}</b>${maskButton("live", key, radioAddress(r))}</span>`
+        : `<b>${esc(r.title)}</b>`;
+    const details = r.audio
+      ? `<em data-status="known">ESB ${r.audio.toUpperCase()}${r.fresh ? "" : " · stale"}</em> · ${unit} · ${seconds(r.ms)} tracked`
+      : senderDetails(r) + " · " + r.mhz + " MHz";
+    const glyph = r.audio
+      ? "audio"
+      : r.wifi === "ap"
+        ? "wifi"
+        : r.wifi
+          ? "client"
+          : r.channel
+            ? "mesh"
+            : "bluetooth";
+    const protocol = r.audio
+      ? "ESB " + r.audio.toUpperCase()
+      : r.wifi
+        ? r.group
+        : r.channel
+          ? "802.15.4 · " + r.group
+          : r.group;
+    const link = !streamer && r.link;
+    const lastAP =
+      link && !link.disconnected && link.bssid
+        ? "→ " + (link.ap || apTitle(link.bssid))
+        : "";
+    const connection = link
+      ? [!link.disconnected && !lastAP && link.ap, networkName(link)]
+          .filter(Boolean)
+          .join(" · ")
+      : wifiCaption(r);
+    const subtitle = [
+      lastAP || protocol,
+      !streamer && r.wifi === "ap" ? clientCount(r.clients) : "",
+      connection,
+      lastAP && "Ch " + r.channel,
+      r.audio ? unit + (r.fresh ? "" : " · stale") : senderStatus(r),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    if (!streamer && !r.audio)
+      button.title = [
+        r.title,
+        displayId(r),
+        subtitle,
+        linkCaption(r.link),
+        r.wifi === "ap" ? "Select to see clients" : "Select to label",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    const html = `<span class="who"><i class="protocol" aria-hidden="true">${svg(glyph)}</i><span class="identity">${title}<small class="summaryLine">${esc(subtitle)}</small><span class="fullDetail">${wifiSummary(r)}<small>${details}</small></span></span></span>
+      <span class="ticks" aria-hidden="true">${r.history.map(([sec, n]) => `<i title="${n} ${unit} · ${sec} s ago" style="left:${((59 - sec) * 100) / 60}%;height:${Math.min(100, 12 + 19 * Math.log2(n + 1))}%"></i>`).join("")}</span>
+      <span class="frameCount">${r.count}${r.count ? `<i style="width:${(r.count * 100) / max}%"></i>` : ""}</span><span class="seen">${time}</span>`;
+    if (button.liveContent !== html) {
+      refreshMarkup(button, html);
+      button.liveContent = html;
+    }
+    if (rows.children[i] !== button)
+      rows.insertBefore(button, rows.children[i] || null);
+  });
+  for (const b of buttons.values()) b.remove();
+  if (focused?.isConnected && focused !== document.activeElement)
+    focused.focus({ preventScroll: true });
+}
+function channelLabel(mhz) {
+  if (mhz >= 2412 && mhz <= 2472 && (mhz - 2407) % 5 === 0)
+    return "Wi-Fi " + (mhz - 2407) / 5;
+  return (
+    { 2402: "BLE 37", 2426: "BLE 38", 2480: "BLE 39" }[mhz] ||
+    groupTitle((mhz - 2405) / 5 + 11)
+  );
+}
+function listenerStatus(r, i) {
+  const label = streamer ? "Receiver " + letter(i) : r.receiver;
+  const state = r.tuning
+    ? `${channelLabel(r.tuning)} · ${r.tuning} MHz`
+    : r.error
+      ? streamer
+        ? "Listener unavailable"
+        : r.error
+      : r.scanning
+        ? "Sweeping"
+        : r.connected
+          ? "Between sweeps"
+          : "Reconnecting";
+  return label + " · " + state;
+}
+function paintNow() {
+  const d = progress;
+  if (!d) {
+    $("sweepNow").textContent = streamError
+      ? "Reconnecting to receiver stream…"
+      : "Connecting to receiver stream…";
+    $("tuneNow").textContent = "Waiting for live readings";
+    $("liveStatus").replaceChildren();
+    $("liveRows").replaceChildren();
+    pageOfSenders([]);
+    $("liveTotal").textContent = "";
+    return;
+  }
+  const scanning = d.radios.some((r) => r.scanning);
+  const listening = d.radios.some((r) => r.tuning);
+  const phase = scanning
+    ? "Sweeping"
+    : listening
+      ? "Listening"
+      : "Between sweeps";
+  const readouts = d.radios
+    .map((r, i) => {
+      const n = d.bins[i].length;
+      const value = r.tuning
+        ? channelLabel(r.tuning)
+        : r.scanning
+          ? n
+            ? Number(mhz(n - 1)).toFixed(1) + " MHz"
+            : "Starting"
+          : r.connected
+            ? "Hold"
+            : "Retrying";
+      return `<span class="readout" style="--tone:${colors[i]}"><b>${letter(i)}</b>${esc(value)}<i><em style="width:${r.scanning ? n / 16.7 : 0}%"></em></i></span>`;
+    })
+    .join("");
+  $("sweepNow").innerHTML =
+    `<span class="phase"><b class="dot"></b>${phase}</span>` +
+    readouts +
+    (scanning && cur()
+      ? '<span class="traceKey">Dim trace · previous sweep</span>'
+      : "");
+  const text =
+    d.radios
+      .filter((r) => r.enabled)
+      .map(listenerStatus)
+      .join("  ·  ") || "Frame counting is disabled.";
+  $("tuneNow").innerHTML =
+    `<b class="dot" style="color:${listening ? "var(--mint)" : "var(--muted)"}"></b>${esc(text)}`;
+  paintSenders(d);
+}
+$("liveGroup").onchange = () => {
+  senderPage = 0;
+  paintNow();
+  firstVisibleSender();
+};
+function displayId(r) {
+  if (r.wifi) return r.id;
+  return r.channel ? "PAN " + r.id.replace("/", " · 0x") : r.id;
+}
+
+function draw(liveOnly = false) {
+  if (!info || page !== "monitor") return;
+  channelGuide();
+  const [lo, hi] = span(),
+    f = liveTrace(),
+    marker = pin ?? hover;
+  for (const water of [false, true]) {
+    const el = $(water ? "waterfall" : "spectrum"),
+      W = el.clientWidth,
+      H = el.clientHeight;
+    if (!W || !H) continue;
+    const ratio = window.devicePixelRatio || 1;
+    const resized =
+      el.width !== Math.floor(W * ratio) || el.height !== Math.floor(H * ratio);
+    if (resized) {
+      el.width = Math.floor(W * ratio);
+      el.height = Math.floor(H * ratio);
+    }
+    const g = el.getContext("2d", { willReadFrequently: true });
+    g.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const left = 62,
+      right = W - 14,
+      showLive = water && !demo && !paused,
+      stripY = 23,
+      stripHeight = 16,
+      top = showLive ? stripY + stripHeight + 5 : stripY,
+      base = H - 29,
+      height = base - top,
+      w = right - left;
+    const x = (i) => left + ((i - lo) / (hi - lo)) * w;
+    // A refresh can animate many times. Leave the 120 historical rows intact.
+    const stripOnly = showLive && liveOnly === true && !resized;
+    if (stripOnly) g.clearRect(0, stripY - 1, W, stripHeight + 2);
+    else g.clearRect(0, 0, W, H);
+    const text = (s, X, Y, align = "left", color = "#909eb0") => {
+      g.font = "11px monospace";
+      g.fillStyle = color;
+      g.textAlign = align;
+      g.fillText(s, X, Y);
+    };
+    const line = (a, b, c, d, color = "#27303d") => {
+      g.beginPath();
+      g.strokeStyle = color;
+      g.lineWidth = 1;
+      g.moveTo(a, b);
+      g.lineTo(c, d);
+      g.stroke();
+    };
+    const layer = +$("layer").value;
+    if (showLive) {
+      // Only edges supplied by liveTrace belong to this sweep. The dim
+      // spectrum beyond each edge is older data, including on a slower radio.
+      const current = f?.live;
+      const scanning =
+        current &&
+        progress.radios.some(
+          (r, i) => r.scanning && (layer === -1 || i === layer),
+        );
+      const active = current
+        ? f.rows.filter(
+            (s, i) =>
+              s?.edge &&
+              (!scanning || s.scanning) &&
+              (layer === -1 || i === layer),
+          )
+        : [];
+      paintRow(liveRow, active);
+      g.imageSmoothingEnabled = false;
+      g.drawImage(liveRow, lo, 0, hi - lo, 1, left, stripY, w, stripHeight);
+
+      text(
+        !current ? "WAIT" : scanning ? "LIVE" : "HOLD",
+        left - 7,
+        stripY + 12,
+        "right",
+        scanning ? colors[0] : "#909eb0",
+      );
+      if (scanning)
+        f.rows.forEach((s, i) => {
+          if (
+            s?.scanning &&
+            s.edge &&
+            s.edge > lo &&
+            s.edge < hi &&
+            (layer === -1 || layer === i)
+          ) {
+            g.fillStyle = colors[i];
+            g.fillRect(x(s.edge) - 1, stripY, 2, stripHeight);
+          }
+        });
+      if (marker != null && marker >= lo && marker < hi) {
+        const X = x(marker + 0.5);
+        line(X, stripY, X, stripY + stripHeight, "#f3f6fd");
+      }
+      if (stripOnly) continue;
+    }
+    const max =
+      !water && f
+        ? Math.max(
+            -110,
+            ...f.rows.filter(Boolean).map((s) => Math.max(...s.bins)),
+          )
+        : -35;
+    const upper = Math.min(0, Math.max(-30, Math.ceil((max + 3) / 10) * 10)),
+      lower = -110;
+    const y = (v) => base - ((v - lower) / (upper - lower)) * height;
+    const rows = water
+      ? frames
+          .slice(Math.max(0, idx - 119), idx + 1)
+          .filter((row) => layer === -1 || row.rows[layer])
+          .reverse()
+      : [];
+    const stepY = height / Math.max(12, rows.length);
+    if (water) {
+      g.imageSmoothingEnabled = false;
+      for (let j = 0; j < rows.length; j++) {
+        const y0 = top + j * stepY;
+        g.drawImage(
+          imageRow(rows[j], layer),
+          lo,
+          0,
+          hi - lo,
+          1,
+          left,
+          y0,
+          w,
+          stepY + 0.6,
+        );
+        if (j % Math.max(1, Math.ceil(37 / stepY)) === 0)
+          text(clock(rows[j].t), left - 7, y0 + 9, "right");
+      }
+      text("LOCAL", left - 7, 13, "right");
+      $("waterTime").textContent = rows.length
+        ? rows.length + " sweeps · newest first"
+        : "Waiting for first complete sweep";
+    } else {
+      const backdrop = g.createLinearGradient(0, top, 0, base);
+      backdrop.addColorStop(0, "#0c121c");
+      backdrop.addColorStop(1, "#101d28");
+      g.fillStyle = backdrop;
+      g.fillRect(left, top, w, height);
+      text("dBFS", left - 9, 12, "right");
+      for (let v = lower; v <= upper; v += 10) {
+        line(left, y(v), right, y(v));
+        text(v, left - 8, y(v) + 4, "right");
+      }
+    }
+    const step =
+      hi - lo === 1670
+        ? W > 720
+          ? 10
+          : 20
+        : hi - lo <= 200
+          ? W > 600
+            ? 1
+            : W > 360
+              ? 2
+              : 5
+          : W > 520
+            ? 5
+            : 10;
+    for (
+      let v = Math.ceil((2400 + lo / 20) / step) * step;
+      v <= 2400 + hi / 20;
+      v += step
+    ) {
+      const X = x((v - 2400) * 20);
+      if (X > right - 38) continue;
+      line(X, top, X, base, water ? "#ffffff18" : "#27303d");
+      text(v, X, base + 18, "center");
+    }
+    text("MHz", right, base + 18, "right");
+    if (!water) {
+      g.save();
+      g.beginPath();
+      g.rect(left, top, w, height);
+      g.clip();
+      for (const [i, r] of (progress?.radios || []).entries()) {
+        if (!r.tuning || hide.has(i)) continue;
+        const target = (r.tuning - 2400) * 20;
+        const X = x(target);
+        const glow = g.createLinearGradient(
+          x(target - 22),
+          0,
+          x(target + 22),
+          0,
+        );
+        glow.addColorStop(0, "#8fbcff00");
+        glow.addColorStop(0.5, "#8fbcff45");
+        glow.addColorStop(1, "#8fbcff00");
+        g.fillStyle = glow;
+        g.fillRect(
+          x(target - 22),
+          top,
+          x(target + 22) - x(target - 22),
+          height,
+        );
+        line(X, top, X, base, colors[i]);
+      }
+      f?.rows.forEach((s, i) => {
+        if (!s || hide.has(i)) return;
+        const grad = g.createLinearGradient(0, top, 0, base);
+        grad.addColorStop(0, colors[i] + "72");
+        grad.addColorStop(0.6, colors[i] + "28");
+        grad.addColorStop(1, colors[i] + "03");
+        const limit = Math.min(hi, s.bins.length);
+        const edge = s.edge ?? limit;
+        function portion(a, b, opacity) {
+          if (b <= a) return;
+          g.globalAlpha = opacity;
+          g.beginPath();
+          g.moveTo(x(a), y(s.bins[a]));
+          for (let j = a; j < b; j++) {
+            const v =
+              s.bins[j] * 0.6 +
+              (s.bins[j - 1] ?? s.bins[j]) * 0.2 +
+              (s.bins[j + 1] ?? s.bins[j]) * 0.2;
+            g.lineTo(x(j + 0.5), y(v));
+          }
+          g.strokeStyle = colors[i];
+          g.lineJoin = "round";
+          g.lineWidth = 1.55;
+          g.stroke();
+          g.lineTo(x(b), base);
+          g.lineTo(x(a), base);
+          g.fillStyle = grad;
+          g.fill();
+          g.globalAlpha = 1;
+        }
+        portion(lo, Math.min(limit, edge), s.scanning === false ? 0.45 : 1);
+        portion(Math.max(edge, lo), limit, 0.32);
+        if (s.edge && edge < 1670 && edge >= lo && edge < hi && s.scanning) {
+          const tail = g.createLinearGradient(x(edge) - 36, 0, x(edge), 0);
+          tail.addColorStop(0, colors[i] + "00");
+          tail.addColorStop(1, colors[i] + "22");
+          g.fillStyle = tail;
+          g.fillRect(x(edge) - 36, top, 36, height);
+          line(x(edge), top, x(edge), base, colors[i] + "bb");
+          g.beginPath();
+          g.arc(x(edge), y(s.bins[edge - 1]), 7, 0, 2 * Math.PI);
+          g.fillStyle = colors[i] + "40";
+          g.fill();
+          g.beginPath();
+          g.arc(x(edge), y(s.bins[edge - 1]), 3, 0, 2 * Math.PI);
+          g.fillStyle = colors[i];
+          g.fill();
+        }
+      });
+      g.restore();
+    }
+    if (!f) text("No samples", W / 2, H / 2, "center");
+    if (marker != null && marker >= lo && marker < hi) {
+      const X = x(marker + 0.5);
+      g.setLineDash([3, 3]);
+      line(X, top, X, base, "#f3f6fd");
+      g.setLineDash([]);
+      text(
+        mhz(marker) + " MHz",
+        Math.min(right - 41, Math.max(left + 40, X)),
+        14,
+        "center",
+        "#f1f4f9",
+      );
+    }
+    const inStrip = (y) => showLive && y >= stripY && y < stripY + stripHeight;
+    el.onpointermove = (e) => {
+      const rect = el.getBoundingClientRect(),
+        r = (e.clientX - rect.left - left) / w;
+      hover = r < 0 || r >= 1 ? null : Math.floor(lo + r * (hi - lo));
+      if (!water && pin == null) requestAnimationFrame(draw);
+      if (water && pin == null) {
+        const j = Math.floor((e.clientY - rect.top - top) / stepY);
+        el.title =
+          inStrip(e.clientY - rect.top) && hover !== null
+            ? mhz(hover) + " MHz · click to pin"
+            : rows[j] && hover !== null
+              ? clock(rows[j].t) + " · " + mhz(hover) + " MHz · click to replay"
+              : "";
+        requestAnimationFrame(draw);
+      }
+    };
+    el.onpointerleave = () => {
+      hover = null;
+      draw();
+    };
+    el.onclick = (e) => {
+      const rect = el.getBoundingClientRect(),
+        r = (e.clientX - rect.left - left) / w;
+      if ((!water && !f) || r < 0 || r >= 1) return;
+      const target = Math.floor(lo + r * (hi - lo));
+      const onStrip = inStrip(e.clientY - rect.top);
+      if (water && !onStrip) {
+        const j = Math.floor((e.clientY - rect.top - top) / stepY);
+        if (!rows[j]) return;
+        freeze();
+        idx = frames.indexOf(rows[j]);
+        pin = target;
+        render();
+      } else {
+        pin = pin === null ? target : null;
+        draw();
+      }
+      $("freq").value = mhz(target);
+    };
+  }
+  $("cursor").innerHTML =
+    marker == null || !f
+      ? "Hover to inspect · Click to pin"
+      : mhz(marker) +
+        " MHz  " +
+        f.rows
+          .map((s, i) =>
+            s?.bins[marker] != null
+              ? box(i, letter(i) + " " + s.bins[marker] + " dBFS")
+              : "",
+          )
+          .join("  ") +
+        (pin !== null ? " · pinned" : "");
+}
+function occupancy(fc, band, i) {
+  const lo = Math.max(0, Math.round((fc - 2400 - band / 2) * 20)),
+    hi = Math.min(1670, Math.round((fc - 2400 + band / 2) * 20));
+  let total = 0,
+    hits = 0;
+  for (let j = idx, n = 0; j >= 0 && n < 20; j--) {
+    const row = frames[j].rows[i];
+    if (!row) continue;
+    n++;
+    total += hi - lo;
+    for (let j = lo; j < hi; j++)
+      if (row.bins[j] >= row.floor + info.busy) hits++;
+  }
+  return total ? Math.round((100 * hits) / total) : null;
+}
+function summary() {
+  const zigbee = new Set([
+    ...(info.zigbee_channels || []),
+    ...zigbeeSources.map(networkChannel).filter(Boolean),
+  ]);
+  const selected = {
+    wifi: [1, 6, 11],
+    zigbee: zigbee.size ? [...zigbee].sort((a, b) => a - b) : [15, 25],
+    ble: [37, 38, 39],
+  };
+  const html =
+    Object.entries(selected)
+      .map(([band, channels]) => {
+        const entries = channels.map((ch) => {
+          const center = channelPlans[band].find(([n]) => n === ch)?.[1];
+          if (!center) return "";
+          const vals = info.receivers
+            .map((_, i) => occupancy(center, band === "wifi" ? 20 : 2, i))
+            .filter((v) => v !== null);
+          const v = vals.length ? Math.max(...vals) : null;
+          return `<button class="quick ${band}" data-range="${band + ch}" data-fc="${center}" title="Inspect ${channelNames[band]} ${ch} · ${center} MHz"><span>${channelNames[band]} ${ch}</span><span class="line"><b style="width:${v || 0}%"></b></span><span>${v == null ? "—" : v + "%"}</span></button>`;
+        });
+        return `<div>${entries.join("")}</div>`;
+      })
+      .join("") +
+    "<small>Highest occupancy across receivers · all signals</small>";
+  if ($("summary").rendered !== html) {
+    $("summary").innerHTML = html;
+    $("summary").rendered = html;
+  }
+}
+function channels() {
+  const wifi = $("protocol").value === "Wi-Fi",
+    ble = $("protocol").value === "Bluetooth LE";
+  $("channelHint").textContent =
+    `Share of sampled 50 kHz bins at least ${info.busy} dB above each receiver’s floor over up to 20 sweeps. ${wifi ? "20 MHz Wi-Fi" : ble ? "2 MHz Bluetooth LE" : "2 MHz 802.15.4"} windows show all energy in the channel, regardless of its source. Select a row to inspect the spectrum.`;
+  const band = wifi ? "wifi" : ble ? "ble" : "zigbee";
+  $("channelsList").innerHTML = channelPlans[band]
+    .map(([ch, fc]) => {
+      return `<div class="chan"><div><b>Ch ${ch}${ble && ch >= 37 ? " · Adv" : ""}</b><div class="sub">${fc} MHz</div></div><div>${info.receivers
+        .map((r, i) => {
+          const v = occupancy(fc, wifi ? 20 : 2, i);
+          return `<div class="between" title="${name(i)}">${box(i, letter(i))}<div class="line"><b style="width:${v || 0}%;--c:${colors[i]}"></b></div><span>${v == null ? "—" : v + "%"}</span></div>`;
+        })
+        .join(
+          "",
+        )}</div><button data-range="${band + ch}" data-fc="${fc}">Inspect</button></div>`;
+    })
+    .join("");
+}
+$("summary").onclick =
+  $("channelsList").onclick =
+  $("devices").onclick =
+    (e) => {
+      const target = e.target.closest("[data-fc]");
+      if (!target) return;
+      const v = +target.dataset.fc;
+      range.value = target.dataset.range || "0";
+      pin = num(v);
+      $("freq").value = v;
+      changePage("monitor");
+      scrollTo(0, 0);
+    };
+function eventHTML(e) {
+  return `<button class="event" data-time="${e.t}" data-peak="${e.peak}"><span class="stripe" style="--c:${colors[e.rx]}"></span><div><b>${mhz(e.peak)} MHz</b>
+ <small>${name(e.rx)} · ${dateTime(e.t)}</small></div>${page === "events" ? `<small>${((e.hi - e.lo + 1) / 20).toFixed(2)} MHz wide</small>` : ""}<em>+${e.db} dB</em><i>${svg("arrow")}</i></button>`;
+}
+let eventSeq = 0;
+async function loadEvents(t) {
+  const id = ++eventSeq;
+  oldest = t;
+  try {
+    const before = t || (paused ? cur()?.t : info.last) || info.now;
+    const list = await api("events", { before });
+    if (id !== eventSeq) return;
+    latestEvents = before;
+    evt = list;
+    $("eventHint").textContent =
+      `New peaks at least ${info.threshold} dB above the sweep median. Select an event to replay it. Width is estimated from neighbouring active bins. New sweeps are timestamped on completion.`;
+    $("eventList").innerHTML =
+      evt.map(eventHTML).join("") ||
+      '<p class="hint">No events in this interval.</p>';
+    $("older").disabled =
+      !evt.length || evt.at(-1).t <= info.first || (!demo && evt.length < 120);
+    $("export").disabled = !evt.length;
+  } catch (e) {
+    problem(e);
+  }
+}
+$("newer").onclick = () => {
+  if (paused) resume();
+  loadEvents(0);
+};
+$("older").onclick = () => loadEvents(evt.at(-1).t - 1);
+$("export").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(
+    new Blob(
+      [
+        [
+          "utc,receiver,peak_mhz,width_mhz,db_above_floor,simulated",
+          ...evt.map((e) =>
+            [
+              new Date(e.t).toISOString(),
+              letter(e.rx),
+              mhz(e.peak),
+              (e.hi - e.lo + 1) / 20,
+              e.db,
+              demo,
+            ].join(","),
+          ),
+        ].join("\n"),
+      ],
+      { type: "text/csv" },
+    ),
+  );
+  a.download = demo ? "airtrace-demo.csv" : "airtrace-events.csv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 500);
+};
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-time]");
+  if (!b) return;
+  pin = +b.dataset.peak;
+  $("freq").value = mhz(pin);
+  $("range").value = 0;
+  changePage("monitor");
+  await seek(+b.dataset.time);
+  scrollTo(0, 0);
+});
+let positions = [];
+function savePositions() {
+  try {
+    updateProfile({ map: { ...profile.map, positions } });
+  } catch {
+    initMap();
+    problem(Error("Unable to save positions."));
+  }
+}
+function initMap() {
+  const plan = $("plan");
+  const stored = streamer ? [] : structuredClone(profile.map.positions);
+  positions = info.receivers.map(
+    (_, i) =>
+      stored[i] || [
+        (100 * (i + 1)) / (info.receivers.length + 1),
+        i % 2 ? 62 : 38,
+      ],
+  );
+  const url = !streamer && profile.map.image;
+  if (url && url.startsWith("data:image/")) {
+    plan.style.backgroundImage = 'url("' + url + '")';
+    plan.style.backgroundSize = "100% 100%";
+    plan.style.aspectRatio = profile.map.ratio;
+  } else {
+    plan.removeAttribute("style");
+  }
+  $("pins").replaceChildren();
+  positions.forEach((p, i) => {
+    const b = document.createElement("button");
+    b.className = "pin";
+    b.textContent = letter(i);
+    b.title = rx(i).name;
+    b.style.setProperty("--c", colors[i]);
+    const place = () => {
+      b.style.left = p[0] + "%";
+      b.style.top = p[1] + "%";
+    };
+    place();
+    $("pins").append(b);
+    if (streamer) {
+      b.disabled = true;
+      return;
+    }
+    b.onpointerdown = (e) => {
+      b.setPointerCapture(e.pointerId);
+    };
+    b.onpointermove = (e) => {
+      if (!b.hasPointerCapture(e.pointerId)) return;
+      const r = plan.getBoundingClientRect();
+      p[0] = Math.min(94, Math.max(6, (100 * (e.clientX - r.left)) / r.width));
+      p[1] = Math.min(92, Math.max(8, (100 * (e.clientY - r.top)) / r.height));
+      place();
+      mapData();
+    };
+    b.onpointerup = () => savePositions();
+    b.onkeydown = (e) => {
+      const v = {
+        ArrowDown: [0, 2],
+        ArrowUp: [0, -2],
+        ArrowLeft: [-2, 0],
+        ArrowRight: [2, 0],
+      }[e.key];
+      if (v) {
+        e.preventDefault();
+        v.forEach((d, k) => (p[k] = Math.min(94, Math.max(6, p[k] + d))));
+        place();
+        mapData();
+        savePositions();
+      }
+    };
+  });
+}
+$("image").onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    const img = await createImageBitmap(file),
+      s = Math.min(1, 1600 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = img.width * s;
+    c.height = img.height * s;
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    img.close();
+    updateProfile({
+      map: {
+        ...profile.map,
+        image: c.toDataURL("image/jpeg", 0.86),
+        ratio: c.width / c.height,
+      },
+    });
+    initMap();
+    mapData();
+  } catch (err) {
+    alert("Unable to store this image. Try a smaller PNG or JPEG.");
+  }
+  e.target.value = "";
+};
+$("resetMap").onclick = () => {
+  updateProfile({ map: Profiles.empty().map });
+  initMap();
+  mapData();
+};
+function mapData() {
+  const f = cur(),
+    v = +$("freq").value,
+    k = num(v);
+  $("heat").style.background = "none";
+  if (!f || !Number.isFinite(v) || v < 2400 || v >= 2483.5) {
+    $("area").textContent = f
+      ? "Enter a frequency in the 2.4 GHz band."
+      : "No measurements yet.";
+    return;
+  }
+  const values = positions
+    .map((p, i) => {
+      const r = f.rows[i];
+      if (!r) return null;
+      const db = Math.max(...r.bins.slice(Math.max(0, k - 2), k + 3)) - r.floor;
+      return { i, p, db };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.db - a.db);
+  const [first, second] = values;
+  let message = "Two readings within one minute are needed.";
+  if (second) {
+    message =
+      first.db < info.busy
+        ? "No clear activity at this frequency."
+        : first.db - second.db < 6
+          ? "Similar readings. Try moving one receiver."
+          : `Stronger near ${name(first.i)} · inspect this area first.`;
+    if (first.db >= info.busy)
+      $("heat").style.background = values
+        .map(
+          ({ p, db }) =>
+            `radial-gradient(circle at ${p[0]}% ${p[1]}%,rgba(255,156,58,${Math.max(0, Math.min(0.8, db / 45))}),transparent 38%)`,
+        )
+        .join(",");
+  }
+  $("area").innerHTML =
+    `<b>${message}</b><div>Independent sweeps · Peak within ±125 kHz · Compare persistent signals only</div>` +
+    values
+      .map(
+        ({ i, db }) =>
+          `<div>${box(i, letter(i) + " · " + name(i))} &nbsp; ${db >= 0 ? "+" : ""}${db} dB above floor · ${clock(f.times[i])}</div>`,
+      )
+      .join("");
+}
+$("freq").oninput = mapData;
+$("strongest").onclick = () => {
+  let max = -Infinity,
+    k;
+  cur()?.rows.forEach((r) =>
+    r?.bins.forEach((v, i) => {
+      if (v - r.floor > max) {
+        max = v - r.floor;
+        k = i;
+      }
+    }),
+  );
+  if (k != null) {
+    $("freq").value = mhz(k);
+    mapData();
+  }
+};
+// DEVICES
+let feed = {},
+  report = null,
+  reportTime = null,
+  pendingTime = null,
+  fetching = false,
+  offset = 0,
+  importSource;
+const center = (ch) => 2405 + 5 * (ch - 11);
+const liveZigbee = () =>
+  feed.devices?.filter((d) => d.source === "Zigbee2MQTT") || [];
+const networkChannel = (src) =>
+  saved[src]?.channel ||
+  (src === "Zigbee2MQTT" && liveZigbee()[0]?.channel) ||
+  counts?.networks?.[src] ||
+  progress?.networks?.[src];
+const link = () => (paused ? cur()?.audio : feed.audio);
+const nearHop = (fc) => link()?.channels.some((v) => Math.abs(v - fc) <= 1);
+const channelNumber = (x) =>
+  Number.isInteger(+x) && +x >= 11 && +x <= 26 ? +x : null;
+// Address assignments and imported identity data never leave this browser.
+let selectedSender,
+  counts = null,
+  nextReport = 0,
+  reportSeq = 0;
+function hexId(x) {
+  if (x == null || x === "") return;
+  if (typeof x === "string") {
+    x = x.trim();
+    if (/^[a-f0-9]{1,4}$/i.test(x) && /[a-f]/i.test(x)) x = "0x" + x;
+  }
+  const n =
+    typeof x === "number"
+      ? x
+      : /^0x[0-9a-f]{1,4}$/i.test(x)
+        ? Number(x)
+        : /^\d+$/.test(x)
+          ? +x
+          : NaN;
+  if (Number.isInteger(n) && n >= 0 && n < 65536)
+    return n.toString(16).padStart(4, "0").toUpperCase();
+}
+function radioId(x, n) {
+  if (typeof x !== "string") return;
+  const h = x.trim().replace(/^0x/i, "").replace(/[:.-]/g, "").toUpperCase();
+  if (h.length === n && /^[A-F0-9]+$/.test(h))
+    return n === 12 ? h.match(/../g).join(":") : h;
+}
+const senderKey = (r) => (r.wifi || r.channel) + "-" + r.id;
+const networksFor = (ch) =>
+  ch ? zigbeeSources.filter((k) => networkChannel(k) === ch) : ["Bluetooth"];
+const groupTitle = (ch) =>
+  ch ? [...networksFor(ch), "Ch " + ch].join(" · ") : "Bluetooth LE";
+// A live minute may contain only short addresses. Keep a separate, bounded
+// index of identity observations, never add its counts to the selected period.
+let identities = new Map(),
+  nextIdentityRefresh = 0;
+function remember(rows, index = identities) {
+  for (const r of rows) {
+    if (r.wifi) continue;
+    const extended = r.channel ? radioId(r.id.split("/")[1], 16) : undefined;
+    if (r.meta == null && !extended) continue;
+    const key = senderKey(r),
+      old = index.get(key);
+    if (r.channel) {
+      const id = r.meta === "" ? "" : extended || radioId(r.meta, 16);
+      if (id !== undefined)
+        index.set(key, old === undefined || old === id ? id : "");
+    } else if (!old || r.meta.length > old.length) index.set(key, r.meta);
+  }
+}
+async function refreshIdentities() {
+  if (
+    demo ||
+    document.hidden ||
+    Date.now() < nextIdentityRefresh ||
+    !["monitor", "devices"].includes(page)
+  )
+    return;
+  nextIdentityRefresh = Date.now() + 300000;
+  try {
+    const history = await api("talkers", { minutes: 1440 });
+    const index = new Map();
+    remember(history.senders, index);
+    remember(progress?.senders || [], index);
+    identities = index;
+  } catch {
+    // Do not keep old address assignments indefinitely during an outage.
+    identities.clear();
+    nextIdentityRefresh = Date.now() + 30000;
+  }
+  if (page === "devices" && counts) drawTalkers();
+  if (page === "monitor" && progress) paintNow();
+}
+// A bridge/devices export has short addresses but usually no PAN. Use a
+// unique network observed for its imported IEEE addresses on this channel.
+// A short address from a neighbouring PAN must never inherit that name.
+const zigbeeSources = ["ZHA", "Zigbee2MQTT"];
+function observedPans() {
+  const result = new Map();
+  for (const src of zigbeeSources) {
+    const net = saved[src],
+      channel = networkChannel(src);
+    if (!channel || !net) continue;
+    if (net.pan) {
+      if (net.pan !== "FFFF") result.set(src, net.pan);
+      continue;
+    }
+    if (!net.devices) continue;
+    const known = new Set(net.devices.map((d) => d.ieee).filter(Boolean));
+    if (!known.size) continue;
+    const prefix = channel + "-";
+    const pans = new Set();
+    for (const [key, ieee] of identities) {
+      const pan = key.slice(prefix.length, prefix.length + 4);
+      if (key.startsWith(prefix) && pan !== "FFFF" && known.has(ieee))
+        pans.add(pan);
+    }
+    if (pans.size) result.set(src, pans.size === 1 ? [...pans][0] : null);
+  }
+  return result;
+}
+// Classify the observed sender, independently of a channel's display name.
+// A different PAN is only meaningful if we know every local PAN on that channel.
+function describeSender(r, pans) {
+  const label = lookup(r, pans);
+  const known = isMatched(label) || label?.tag === "Label";
+  if (r.wifi) {
+    const role = r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client";
+    const link = r.wifi === "client" && wifiLinks()?.[r.id];
+    const side = wifiSide(
+      r.wifi === "ap" ? r.id : !link?.disconnected && link?.bssid,
+    );
+    const clients = r.wifi === "ap" && UniFi.clientsFor(wifiLinks(), r.id);
+    return {
+      ...r,
+      label,
+      link,
+      clients,
+      wifiSide: side,
+      status: known ? "known" : "unverified",
+      group: role + " · Ch " + r.channel,
+    };
+  }
+  const pan = r.id.split("/")[0];
+  const sources = r.channel ? networksFor(r.channel) : [];
+  const owners = sources.filter((src) => pans.get(src) === pan);
+  const other =
+    r.channel &&
+    pan !== "FFFF" &&
+    !owners.length &&
+    sources.length &&
+    sources.every((src) => pans.get(src));
+  const status = other
+    ? "other"
+    : known
+      ? "known"
+      : owners.length
+        ? "home"
+        : "unverified";
+  const network = owners.length === 1 ? owners[0] : null;
+  const group = r.channel
+    ? (network ? network + " · " : "") + "Ch " + r.channel
+    : bleAt.has(r.mhz)
+      ? "Bluetooth LE · Ch " + bleAt.get(r.mhz)
+      : "Bluetooth LE";
+  const inferred = network && !saved[network]?.pan;
+  return { ...r, label, status, group, inferred };
+}
+
+const identityLabels = { known: "Known", unverified: "Unknown" };
+const zigbeeLabels = {
+  known: "Known",
+  home: "Unknown here",
+  other: "Other PAN",
+  unverified: "PAN unclear",
+};
+const wifiLabels = {
+  ap: "APs",
+  linked: "Linked clients",
+  unlinked: "No AP link",
+};
+function senderStatus(r) {
+  if (r.wifi && !streamer)
+    return r.wifiSide === "wifiHome"
+      ? "My Wi-Fi"
+      : r.wifiSide === "wifiOther"
+        ? "Other Wi-Fi"
+        : r.link?.disconnected
+          ? "Disconnected"
+          : "No AP link";
+  return (r.channel && !r.wifi ? zigbeeLabels : identityLabels)[r.status];
+}
+function senderDetails(r) {
+  const status = senderStatus(r);
+  if (r.wifi)
+    return `<em data-status="${r.status}">${esc(r.group)}</em> · ${status} · ${r.data} data${r.beacons ? " · " + r.beacons + " beacons" : ""} · ${r.retries} retries${r.label && wifiCaption(r) ? " · " + esc(wifiCaption(r)) : ""}`;
+  return `<em data-status="${r.status}">${status}</em> · ${esc(r.group)}${r.inferred ? " · inferred" : ""}${r.label ? " · " + esc(r.label.tag) : ""}`;
+}
+function filterStatus(id, rows) {
+  const bar = $(id);
+  const choice = $(id === "liveStatus" ? "liveGroup" : "senderGroup").value;
+  const wifi = !streamer && wifiFilters.includes(choice);
+  const mesh = choice === "zigbee" || /^\d+$/.test(choice);
+  const labels = mesh ? zigbeeLabels : wifi ? wifiLabels : identityLabels;
+  // Never let a hidden subfilter keep suppressing rows in another view.
+  if (bar.dataset.view !== choice) {
+    bar.dataset.view = choice;
+    bar.dataset.active = "";
+    bar.replaceChildren();
+  }
+  const active = bar.dataset.active;
+  function category(row) {
+    if (wifi)
+      return row.wifi === "ap" ? "ap" : row.wifiSide ? "linked" : "unlinked";
+    if (mesh) return row.status;
+    return row.status === "known" ? "known" : "unverified";
+  }
+  for (const [key, name] of Object.entries(labels)) {
+    if (
+      wifi &&
+      ((choice === "client" && key === "ap") ||
+        (choice === "ap" && key !== "ap") ||
+        (key === "unlinked" &&
+          ["wifiLinked", "wifiHome", "wifiOther"].includes(choice)))
+    )
+      continue;
+    let button = bar.querySelector(`[data-status="${key}"]`);
+    if (!button) {
+      button = document.createElement("button");
+      button.dataset.status = key;
+      button.append(document.createElement("span"), name);
+      button.title = name;
+      button.onclick = () => {
+        bar.dataset.active = bar.dataset.active === key ? "" : key;
+        if (id === "liveStatus") {
+          senderPage = 0;
+          paintNow();
+          firstVisibleSender();
+        } else drawTalkers();
+      };
+      bar.append(button);
+    }
+    const n = rows.filter((r) => category(r) === key).length;
+    if (button.firstChild.textContent !== String(n))
+      button.firstChild.textContent = n;
+    button.setAttribute("aria-pressed", String(active === key));
+  }
+  return active ? rows.filter((r) => category(r) === active) : rows;
+}
+function associationReason(r, label) {
+  if (r.wifi && label?.src === "UniFi")
+    return r.wifi === "ap"
+      ? "Exact UniFi match on the transmitting BSSID."
+      : "Exact UniFi match on this client MAC. Private addresses may change.";
+  if (r.wifi && !label)
+    return "Import a UniFi list under Known devices or enter a name here. APs need a matching BSSID.";
+  if (r.wifi)
+    return "A label follows this Wi-Fi role and transmitter MAC across channels. A private address can change.";
+  if (label?.tag === "Label")
+    return "Manual label. Remove it to resume automatic matching.";
+  if (label?.device)
+    return (
+      label.src +
+      " · " +
+      label.tag +
+      (label.tag === "Possible match" ? " · No confirmed network ID." : "")
+    );
+  const prior = identities.get(senderKey(r));
+  if (r.channel && (prior === "" || r.meta === ""))
+    return "Conflicting IEEE addresses for this sender. Automatic matching paused.";
+  const devices = networksFor(r.channel).flatMap(
+    (src) => saved[src]?.devices || [],
+  );
+  if (!devices.some((d) => d.ieee || d.nwk || d.mac))
+    return "No usable addresses saved for this network. Use Match devices to import them.";
+  if (!r.channel)
+    return "No unique Bluetooth address match. Advertised names alone cannot identify a device. Private addresses can change.";
+  if (!r.meta && !prior && r.id.split("/")[1]?.length === 4)
+    return "Only a short address has been heard. Waiting for an IEEE address or a matching network entry.";
+  return "No unique saved device matches this address and network. Check the channel and import.";
+}
+function lookup(r, pans = observedPans()) {
+  const manual = labels[senderKey(r)];
+  if (r.wifi) {
+    const device = UniFi.find(saved.UniFi?.devices, senderKey(r));
+    if (manual) return { name: manual, tag: "Label", device };
+    return device
+      ? { name: device.name, tag: "UniFi", src: "UniFi", device }
+      : null;
+  }
+  if (!manual) return automaticMatch(r, pans);
+  // A manual name is an override on the same inventory entry. Keep its
+  // counts attached when a user gives a matched device a custom name.
+  const candidates = networksFor(r.channel)
+    .flatMap((src) => saved[src]?.devices || [])
+    .filter((d) => d.name === manual);
+  const device =
+    candidates.length === 1 ? candidates[0] : automaticMatch(r, pans)?.device;
+  return { name: manual, tag: "Label", device };
+}
+function automaticMatch(r, pans) {
+  const [pan, short] = r.id.split("/");
+  const prior = identities.get(senderKey(r));
+  if (r.channel && (r.meta === "" || prior === "")) return null;
+  const direct = r.channel && (radioId(r.meta, 16) || radioId(short, 16));
+  if (direct && prior && direct !== prior) return null;
+  const ieee = r.channel && (direct || prior);
+  const exact = [],
+    possible = [];
+  for (const src of networksFor(r.channel)) {
+    const net = saved[src];
+    if (!net || (r.channel && net.pan && net.pan !== pan)) continue;
+    for (const device of net.devices || []) {
+      if (!r.channel) {
+        if (device.mac === r.id)
+          exact.push({ name: device.name, device, src, tag: "BLE address" });
+      } else if (ieee && device.ieee) {
+        if (device.ieee === ieee)
+          exact.push({
+            name: device.name,
+            device,
+            src,
+            tag: direct ? "IEEE address" : "Recent IEEE",
+          });
+      } else if (short?.length === 4 && device.nwk === short) {
+        if (pans.has(src) && pans.get(src) !== pan) continue;
+        possible.push({
+          name: device.name,
+          device,
+          src,
+          tag: net.pan
+            ? "PAN + NWK"
+            : pans.get(src)
+              ? "Inferred PAN + NWK"
+              : "Possible match",
+        });
+      }
+    }
+  }
+  if (exact.length === 1) return exact[0];
+  if (!exact.length && possible.length === 1) return possible[0];
+  if (!r.channel && (r.meta || prior))
+    return { name: r.meta || prior, tag: "Advertised name" };
+  return null;
+}
+const isMatched = (label) =>
+  !!label?.device && !["Possible match", "Label"].includes(label.tag);
+// The inventory stays in this browser. Distinguish a receiver that has
+// only seen a short address from an IEEE missing a unique inventory match.
+function missingNames(rows, channel, pan) {
+  let short = 0,
+    ieee = 0,
+    conflict = 0;
+  for (const r of rows) {
+    if (
+      r.status !== "home" ||
+      r.channel !== channel ||
+      !r.id.startsWith(pan + "/")
+    )
+      continue;
+    const prior = identities.get(senderKey(r));
+    if (prior === "" || r.meta === "") conflict++;
+    else if (r.meta || prior || r.id.split("/")[1].length === 16) ieee++;
+    else short++;
+  }
+  const details = [
+    short && `${short} short address${short === 1 ? "" : "es"} only`,
+    ieee && `${ieee} unmatched IEEE`,
+    conflict && `${conflict} conflicting`,
+  ].filter(Boolean);
+  return details.length
+    ? `<small>Unnamed · ${details.join(" · ")}</small>`
+    : "";
+}
+function showMatching(rows, pans) {
+  if (demo || streamer) return;
+  const stats = sources
+    .map((src) => {
+      const list = saved[src]?.devices || [];
+      const ready = list.filter((d) => d.mac || d.nwk || d.ieee).length;
+      const linked = new Set(
+        rows
+          .filter((r) => r.label?.src === src && isMatched(r.label))
+          .map((r) => r.label.device),
+      ).size;
+      const tentative = rows.filter(
+        (r) => r.label?.src === src && !isMatched(r.label),
+      ).length;
+      const ch = networkChannel(src);
+      const expected = counts.networks?.[src];
+      const note =
+        expected && ch !== expected
+          ? `Check channel · receiver uses ${expected}`
+          : !list.length
+            ? "No import in this browser"
+            : !ready
+              ? "Missing addresses · import names below"
+              : `${ready} of ${list.length} have addresses${tentative ? ` · ${tentative} possible` : ""}`;
+      const pan = pans.get(src);
+      const evidence = !zigbeeSources.includes(src)
+        ? ""
+        : `<small>${pan ? (saved[src]?.pan ? "Saved" : "Inferred") + " PAN " + esc(pan) : pan === null ? "Conflicting networks" : "Network unverified"}</small>`;
+      const missing = pan ? missingNames(rows, ch, pan) : "";
+      return `<div><strong>${src}${ch ? ` · Ch ${esc(ch)}` : ""}</strong><b>${linked} matched</b><small>${esc(note)}</small>${evidence}${missing}</div>`;
+    })
+    .join("");
+  if ($("matchStats").innerHTML !== stats) $("matchStats").innerHTML = stats;
+}
+function openMatching() {
+  changePage("devices");
+  const group = $(this?.id === "matchLive" ? "liveGroup" : "senderGroup").value;
+  const wifi = wifiFilters.includes(group);
+  $("zhaExport").open = !wifi;
+  $("wifiExport").open = wifi;
+  $("matching").scrollIntoView({ block: "start" });
+}
+$("matchLive").onclick = openMatching;
+$("matchDevices").onclick = openMatching;
+const rate = (r) => (1000 * r.count) / r.ms;
+const seconds = (ms) => (ms / 1000).toFixed(1).replace(/\.0$/, "") + " s";
+// ESB endpoints share one pipe address. These are roles on the monitored
+// link, separate from SDR identities, address matching and manual labels.
+function audioRows(a) {
+  if (!a?.ms) return [];
+  return [
+    {
+      audio: "tx",
+      name: "Wireless audio transmitter",
+      count: a.tx,
+      last: a.at,
+      unit: "packets",
+    },
+    {
+      audio: "rx",
+      name: "Wireless audio receiver",
+      count: a.ack,
+      last: a.last_ack,
+      unit: "ACKs received by TX",
+    },
+  ].map((r) => ({ ...r, ms: a.ms, status: "known", fresh: a.fresh }));
+}
+function audioRow(r, speed) {
+  const detail = r.fresh ? "ESB telemetry" : "ESB telemetry · stale";
+  return `<button type="button" class="rank sender audioSender" data-audio="${r.audio}">
+    <span><b>${r.name}</b><small><em data-status="known">${detail}</em> · ${r.unit}</small></span>
+    ${speed}
+    <span><b>${r.count.toLocaleString("en-GB")}</b><small>${r.audio === "tx" ? "packets" : "ACKs"}</small></span>
+    <span>${r.last ? clock(r.last) : "None"}<small>${seconds(r.ms)} tracked</small></span>
+  </button>`;
+}
+function drawTalkers() {
+  const d = counts;
+  if (!d) return;
+  const cov = d.coverage;
+  const groups = Object.keys(cov)
+    .map(Number)
+    .filter(
+      (fc) =>
+        fc % 5 === 0 &&
+        fc >= 2405 &&
+        (fc !== 2480 ||
+          d.channels?.includes(26) ||
+          d.senders.some((r) => !r.wifi && r.channel === 26)),
+    )
+    .map((fc) => 11 + (fc - 2405) / 5);
+  const filter = $("senderGroup");
+  const hasAudio = !!(d.audio_configured || d.audio);
+  const groupOptions = JSON.stringify([
+    hasAudio,
+    groups.map((ch) => [ch, groupTitle(ch)]),
+  ]);
+  if (filter.dataset.groups !== groupOptions) {
+    const old = filter.value;
+    for (const option of filter.querySelectorAll("[data-dynamic]"))
+      option.remove();
+    const addOption = (name, value) => {
+      const option = new Option(name, value);
+      option.dataset.dynamic = "";
+      filter.add(option);
+    };
+    if (hasAudio) addOption("Wireless audio", "audio");
+    for (const ch of groups) addOption(groupTitle(ch), ch);
+    filter.value = [...filter.options].some((o) => o.value === old)
+      ? old
+      : "all";
+    filter.dataset.groups = groupOptions;
+  }
+  const chosen = filter.value;
+  $("listener").textContent = d.radios
+    ? d.radios
+        .map(
+          (r, i) =>
+            listenerStatus(r, i) +
+            " · " +
+            seconds(d.sampled?.[i] || 0) +
+            " sampled",
+        )
+        .join("   /   ")
+    : !d.receiver
+      ? hasAudio
+        ? "Wireless audio · transmitter telemetry"
+        : "Frame counting requires a phase-capable receiver."
+      : listenerName(d.receiver) +
+        " · " +
+        (d.tuning
+          ? "Listening at " + d.tuning + " MHz"
+          : d.latest
+            ? "Last sample " + dateTime(d.latest)
+            : "Waiting for the first full sweep") +
+        (d.error
+          ? streamer
+            ? " · Listener unavailable"
+            : " · " + d.error
+          : "");
+  const cards = groups.map((ch) => [ch, cov[center(ch)]]);
+  const bleTime = [2402, 2426, 2480].reduce((n, k) => n + (cov[k] || 0), 0);
+  if (bleTime) cards.push([0, bleTime]);
+  $("coverageStats").innerHTML =
+    cards
+      .map(([ch, ms]) => {
+        const rows = d.senders.filter((r) => !r.wifi && r.channel === ch),
+          key = ch || "ble";
+        return `<button data-group="${key}" aria-pressed="${String(key) === chosen}"><b>${esc(groupTitle(ch))}</b><strong>${rows.length} <span>sender${rows.length === 1 ? "" : "s"}</span></strong><small>${rows.reduce((n, r) => n + r.count, 0)} frames · ${seconds(ms)} sampled</small></button>`;
+      })
+      .join("") +
+    (hasAudio
+      ? `<button data-group="audio" aria-pressed="${chosen === "audio"}"><b>Wireless audio</b><strong>${d.audio ? ((100 * d.audio.ack) / d.audio.tx).toFixed(1) + "% <span>ACKed</span>" : "—"}</strong><small>${d.audio ? (d.audio.fresh ? "TX + RX" : "Stale") + " · " + seconds(d.audio.ms) + " tracked" : "Waiting for TX counters"}</small></button>`
+      : "");
+  if (d.wifi) {
+    const wifiRows = d.senders.filter((r) => r.wifi);
+    const apCount = wifiRows.filter((r) => r.wifi === "ap").length;
+    const coverage = Object.entries(d.wifi.coverage);
+    const card = document.createElement("button");
+    card.dataset.group = "wifi";
+    card.setAttribute("aria-pressed", String(chosen === "wifi"));
+    card.innerHTML = `<b>Wi-Fi · 2.4 GHz</b><strong>${apCount} <span>APs</span> ${wifiRows.length - apCount} <span>clients</span></strong><small>${coverage.length ? seconds(coverage.reduce((n, [, ms]) => n + ms, 0)) + " sampled" : "Waiting for samples"}</small>`;
+    $("coverageStats").append(card);
+  }
+  matchedRows = new Map();
+  const pans = observedPans();
+  const labelled = d.senders.map((r) => describeSender(r, pans));
+  showMatching(labelled, pans);
+  renderNetworks(labelled, chosen);
+  for (const row of labelled) {
+    const device =
+      row.label?.device || (row.label?.tag === "Label" ? senderKey(row) : null);
+    if (device) matchedRows.set(device, matchedRows.has(device) ? null : row);
+  }
+  const dataOnly = chosen === "wifiData";
+  $("rankRate").textContent = dataOnly ? "Data / s" : "Rate / s";
+  $("rankCount").textContent = dataOnly ? "Data" : "Count";
+  const filtered = labelled
+    .filter((r) => inGroup(r, chosen))
+    .map((r) => (dataOnly ? { ...r, count: r.data } : r));
+  if (["all", "known", "audio"].includes(chosen))
+    filtered.push(...audioRows(d.audio));
+  const list = filterStatus("rankStatus", filtered).sort(
+    (a, b) => rate(b) - rate(a) || b.count - a.count || b.last - a.last,
+  );
+  const missing = sources.filter(
+    (k) =>
+      saved[k]?.devices?.length &&
+      !saved[k].devices.some((x) => x.nwk || x.mac || x.ieee),
+  );
+  $("senderInfo").textContent = streamer
+    ? "Streamer mode · Select a blue address to reveal it for 10 seconds."
+    : "Sorted by rate per second. Select an SDR sender to label it." +
+      (missing.length
+        ? " Saved without addresses · " +
+          missing.join(", ") +
+          ". See matching help below."
+        : "");
+  if (d.wifi && wifiFilters.includes(chosen)) {
+    const coverage = Object.entries(d.wifi.coverage)
+      .map(([ch, ms]) => "Ch " + ch + " · " + seconds(ms))
+      .join(" / ");
+    $("senderInfo").textContent = coverage
+      ? "Wi-Fi listening time · " +
+        coverage +
+        (dataOnly
+          ? ". Rates and counts exclude beacons. Last seen and windows include all frames."
+          : ". Rates include beacons and retries.")
+      : "Waiting for Wi-Fi samples.";
+    if (d.wifi.dropped)
+      $("senderInfo").textContent += " Omitted frames · " + d.wifi.dropped;
+  }
+  if (list.some((r) => r.audio))
+    $("senderInfo").textContent +=
+      " Audio uses transmitter counters. Select either row for link details.";
+  const max = (list.length && rate(list[0])) || 1;
+  const html =
+    list
+      .map((r) => {
+        const v = rate(r);
+        const speed = `<span class="speed"><b>${v === 0 ? "0" : v < 0.01 ? v.toPrecision(2) : v.toFixed(2)}</b><span class="meter"><i style="width:${(v / max) * 100}%"></i></span></span>`;
+        if (r.audio) return audioRow(r, speed);
+        const id = streamer
+          ? streamerTitle(r, r.label)
+          : displayId(r) +
+            (r.channel && r.meta
+              ? " · " + r.meta
+              : r.meta === ""
+                ? " · Conflicting addresses"
+                : "");
+        const tag = streamer ? "div" : "button";
+        const title = streamer
+          ? `<span class="senderTitle"><b>${esc(id)}</b>${maskButton("rank", rowKey(r), radioAddress(r))}</span>`
+          : `<b>${esc(r.label?.name || wifiCaption(r) || id)}</b>`;
+        return `<${tag} class="rank sender" data-label="${esc(rowKey(r))}">
+ <span>${title}${wifiSummary(r)}<small>${senderDetails(r)}</small>${(r.label || wifiCaption(r)) && !streamer ? `<small>${esc(id)}</small>` : ""}</span>
+ ${speed}
+ <span><b>${r.count}</b><small>${r.windows} window${r.windows === 1 ? "" : "s"}</small></span>
+ <span>${clock(r.last)}<small>${seconds(r.ms)} sampled</small></span></${tag}>`;
+      })
+      .join("") ||
+    (chosen === "audio" && !d.audio
+      ? '<div class="hint">No transmitter counter samples in this period. Check the DK console log.</div>'
+      : '<div class="hint">No verified senders in this selection yet.</div>');
+  if ($("ranking").innerHTML !== html) refreshMarkup($("ranking"), html);
+  showInventory();
+}
+function refreshTalkers() {
+  if (Date.now() < nextReport) return;
+  nextReport = Date.now() + 5000;
+  const seq = ++reportSeq;
+  api("talkers", { minutes: $("period").value })
+    .then((d) => {
+      if (seq !== reportSeq) return;
+      remember(d.senders);
+      counts = d;
+      drawTalkers();
+      showDevices();
+    })
+    .catch((e) => {
+      if (seq === reportSeq)
+        $("listener").textContent = "Counts unavailable · " + e.message;
+    });
+}
+$("period").onchange = () => {
+  nextReport = 0;
+  refreshTalkers();
+};
+$("senderGroup").onchange = drawTalkers;
+$("coverageStats").onclick = (e) => {
+  const key = e.target.closest("button")?.dataset.group;
+  if (key) {
+    $("senderGroup").value = $("senderGroup").value === key ? "all" : key;
+    drawTalkers();
+  }
+};
+$("liveRows").onclick = $("ranking").onclick = (e) => {
+  if (e.target.closest("[data-audio]")) {
+    if (page !== "devices") changePage("devices");
+    $("audioPanel").focus({ preventScroll: true });
+    $("audioPanel").scrollIntoView({ block: "center" });
+    return;
+  }
+  if (streamer) return;
+  const key = e.target.closest("[data-label]")?.dataset.label;
+  const r = (
+    e.currentTarget === $("liveRows") ? progress : counts
+  )?.senders.find((x) => senderKey(x) === key);
+  if (!r) return;
+  selectedSender = key;
+  $("senderHeading").textContent =
+    r.wifi === "ap" ? "Wi-Fi access point" : "Name this sender";
+  showApClients(r.wifi === "ap" ? r.id : null);
+  const sender = describeSender(r, observedPans());
+  $("senderId").textContent =
+    (r.wifi === "ap" && sender.label?.name ? sender.label.name + " · " : "") +
+    sender.group +
+    " · " +
+    displayId(r) +
+    (wifiCaption(r) ? " · " + wifiCaption(r) : "") +
+    (r.channel && r.meta
+      ? " · IEEE " + r.meta
+      : r.channel && identities.get(key)
+        ? " · Recent IEEE " + identities.get(key)
+        : "");
+  $("deviceOptions").replaceChildren();
+  for (const k of r.wifi ? [] : networksFor(r.channel)) {
+    for (const d of saved[k]?.devices || [])
+      $("deviceOptions").append(new Option(d.model, d.name));
+  }
+  const { label, status, inferred } = sender;
+  const reason =
+    status === "other" && !r.wifi
+      ? "This network ID differs from your saved or inferred networks on this channel."
+      : !r.wifi && r.channel && status === "unverified"
+        ? "Network unverified. Check Zigbee network IDs under Known devices."
+        : inferred
+          ? "Network inferred from saved devices heard on this channel."
+          : "";
+  $("associationReason").textContent = [
+    reason,
+    linkCaption(sender.link),
+    sender.wifi === "client" && !sender.link
+      ? "No AP link recorded. Discovery is limited to approved radios."
+      : "",
+    status === "other" && !label ? "" : associationReason(r, label),
+  ]
+    .filter(Boolean)
+    .join(" ");
+  $("newName").value = label?.name || "";
+  $("forgetLabel").disabled = !labels[key];
+  $("labelSender").showModal();
+  if (r.wifi === "ap") {
+    $("cancelLabel").focus();
+    $("labelSender").scrollTop = 0;
+  } else $("newName").select();
+};
+function storeLabel(name) {
+  const next = { ...labels };
+  if (name) next[selectedSender] = name;
+  else delete next[selectedSender];
+  if (!demo)
+    try {
+      updateProfile({ overrides: next });
+    } catch {
+      $("senderId").textContent =
+        "Could not save this label. Check browser storage.";
+      return;
+    }
+  if (demo) labels = next;
+  $("labelSender").close();
+  if (page === "monitor") {
+    document.activeElement.blur();
+    paintNow();
+  }
+  drawTalkers();
+}
+$("labelForm").onsubmit = (e) => {
+  e.preventDefault();
+  storeLabel($("newName").value.trim());
+};
+$("cancelLabel").onclick = () => $("labelSender").close();
+$("forgetLabel").onclick = () => storeLabel("");
+
+function parseNetwork(src, data) {
+  const zha = src === "ZHA",
+    root = data?.data ?? data ?? {};
+  if (src === "Bluetooth") {
+    const histories = [
+      root.manager?.all_history,
+      root.manager?.connectable_history,
+    ].filter(Array.isArray);
+    const history = histories.length
+      ? histories.flat()
+      : Array.isArray(root.devices)
+        ? root.devices
+        : null;
+    if (!Array.isArray(history))
+      throw Error("Choose Home Assistant Bluetooth integration diagnostics.");
+    const seen = new Set(),
+      devices = [];
+    for (const x of history) {
+      if (typeof x?.name !== "string" || !x.name.trim() || x.name === x.address)
+        continue;
+      const mac = radioId(x.address ?? x.mac, 12);
+      if (mac && (seen.has(mac) || radioId(x.name, 12) === mac)) continue;
+      if (mac) seen.add(mac);
+      devices.push({
+        name: x.name.trim().slice(0, 120),
+        model: "BLE snapshot",
+        mac,
+      });
+    }
+    if (!devices.length || devices.length > 2000)
+      throw Error("Expected 1–2,000 named Bluetooth devices.");
+    return { devices };
+  }
+  let entries = root.devices ?? (Array.isArray(root) ? root : null);
+  if (entries && typeof entries === "object" && !Array.isArray(entries))
+    entries = Object.values(entries);
+  if (!Array.isArray(entries)) throw Error("Expected a device list.");
+  const devices = [];
+  const shortAddresses = new Map();
+  for (const [addr, short] of Object.entries(
+    root.application_state?.network_info?.nwk_addresses || {},
+  )) {
+    const ieee = radioId(addr, 16),
+      nwk = hexId(short);
+    if (ieee && nwk) shortAddresses.set(ieee, nwk);
+  }
+  for (const x of entries) {
+    if (
+      !x ||
+      typeof x !== "object" ||
+      /coordinator/i.test(x.type || x.logical_type || "")
+    )
+      continue;
+    const model = zha
+      ? [x.manufacturer, x.model].filter(Boolean).join(" ")
+      : [x.definition?.vendor, x.definition?.model || x.model_id]
+          .filter(Boolean)
+          .join(" ");
+    const name =
+      x.friendly_name || x.name_by_user || x.name || (zha ? model : "");
+    if (typeof name !== "string" || !name.trim()) continue;
+    devices.push({
+      name: name.slice(0, 120),
+      nwk: hexId(x.network_address ?? x.networkAddress ?? x.nwk),
+      ieee: radioId(x.ieee_address ?? x.ieeeAddr ?? x.ieee, 16),
+      model: model === name ? "" : model.slice(0, 120),
+    });
+  }
+  if (!devices.length || devices.length > 2000)
+    throw Error("Expected 1–2,000 devices with names or models.");
+  for (const d of devices) if (d.ieee) d.nwk ??= shortAddresses.get(d.ieee);
+  return {
+    devices,
+    ...(shortAddresses.size
+      ? { shortAddresses: Object.fromEntries(shortAddresses) }
+      : {}),
+    pan: hexId(
+      root.application_state?.network_info?.pan_id ?? root.network?.pan_id,
+    ),
+    channel:
+      channelNumber(
+        root.application_state?.network_info?.channel ??
+          root.network?.channel ??
+          root.channel,
+      ) ??
+      saved[src]?.channel ??
+      null,
+  };
+}
+// Merge by stable radio address. Keep the network metadata and short
+// addresses from the bridge export when adding Home Assistant names.
+function registryImport(data) {
+  if (!Array.isArray(data?.devices))
+    throw Error("Expected the rendered device list.");
+  const incoming = new Map();
+  for (const row of data.devices) {
+    const src = row?.source ?? "ZHA";
+    if (
+      !sources.includes(src) ||
+      src === "UniFi" ||
+      typeof row?.name !== "string" ||
+      !row.name.trim()
+    )
+      continue;
+    const field = src === "Bluetooth" ? "mac" : "ieee";
+    const address = radioId(
+      row.address ?? row[field],
+      field === "mac" ? 12 : 16,
+    );
+    if (!address) continue;
+    if (!incoming.has(src)) incoming.set(src, new Map());
+    const group = incoming.get(src);
+    const name = row.name.trim().slice(0, 120);
+    if (group.has(address) && group.get(address).name !== name)
+      throw Error(
+        `Conflicting ${src} names for one address. Check the export.`,
+      );
+    group.set(address, {
+      name,
+      [field]: address,
+      model: typeof row.model === "string" ? row.model.slice(0, 120) : "",
+    });
+  }
+  if (!incoming.size)
+    throw Error(
+      "No usable addresses. Paste the rendered Home Assistant template result.",
+    );
+  const next = { ...saved },
+    summary = [];
+  for (const [src, group] of incoming) {
+    next[src] = Profiles.merge(saved[src], {
+      devices: [...group.values()].map((d) => ({ ...d, registry: true })),
+    });
+    summary.push(`${group.size} ${src}`);
+  }
+  commitNetworks(next);
+  return summary.join(" · ") + " saved";
+}
+$("haTemplate").onclick = (e) => e.target.select();
+$("haImport").onclick = () => {
+  try {
+    $("haMessage").textContent = registryImport(
+      JSON.parse($("haResult").value),
+    );
+    $("haResult").value = "";
+  } catch (err) {
+    $("haMessage").textContent =
+      err instanceof SyntaxError
+        ? "Paste the rendered JSON result."
+        : err.message;
+  }
+};
+function commitNetworks(next) {
+  try {
+    updateProfile({ networks: next });
+  } catch {
+    throw Error("Unable to save in this browser.");
+  }
+  showDevices();
+  drawTalkers();
+  showSignals();
+}
+async function saveNetwork(src, data, suffix = "") {
+  try {
+    if (src === "UniFi" && !data) await stopRoaming();
+    commitNetworks({ ...saved, [src]: data });
+    if ($("panSettings").open) loadPanFields();
+    $("importStatus").textContent = data?.devices?.length
+      ? `${src} · ${data.devices.length} saved in this browser` + suffix
+      : "";
+  } catch (err) {
+    $("importStatus").textContent = err.message;
+  }
+}
+$("importPanel").hidden = demo || streamer;
+for (const src of sources) {
+  const el = document.createElement("div");
+  el.className = "network";
+  el.innerHTML = `<strong>${src}</strong><select id="channel${src}" aria-label="${src} channel"><option value="">No channel</option></select><button id="inspect${src}"></button><button class="upload">Import JSON</button><button class="clear">Clear</button>`;
+  $("networks").append(el);
+  const select = el.querySelector("select");
+  select.hidden = !zigbeeSources.includes(src);
+  if (src === "UniFi")
+    el.querySelector(".upload").textContent = "Import CSV / JSON";
+  for (let n = 11; n <= 26; n++) select.add(new Option("Ch " + n, n));
+  select.onchange = () =>
+    saveNetwork(src, { ...saved[src], channel: channelNumber(select.value) });
+  el.querySelector(".clear").onclick = () => saveNetwork(src, null);
+  el.querySelector(".upload").onclick = () => {
+    importSource = src;
+    $("deviceFile").accept =
+      src === "UniFi"
+        ? ".csv,.tsv,text/csv,.json,application/json"
+        : ".json,application/json";
+    $("deviceFile").click();
+  };
+}
+
+const wifiPaste = $("wifiPaste");
+const wifiReview = $("wifiReview");
+function mergeUniFi(devices, incoming = {}) {
+  const net = Profiles.merge(saved.UniFi, { devices });
+  const links = { ...net.links };
+  for (const d of devices) {
+    const next = d.role === "client" && incoming[d.mac];
+    if (next && (!links[d.mac] || next.at >= links[d.mac].at))
+      links[d.mac] = next;
+  }
+  return Object.keys(links).length ? { ...net, links } : net;
+}
+let draftLinks = {},
+  wifiDraft = [];
+function selectedUniFi() {
+  if (demo || streamer) return [];
+  return wifiDraft
+    .filter((row) => row.name.trim())
+    .map(({ mac, role, name }) => ({ mac, role, name: name.trim() }));
+}
+function updateUniFiSummary(skipped, incomplete) {
+  const devices = selectedUniFi();
+  const missing = wifiDraft.length - devices.length;
+  $("wifiSave").disabled = $("wifiDownload").disabled = !devices.length;
+  $("wifiPreview").textContent = [
+    devices.length +
+      " named " +
+      (wifiDraft[0].role === "ap" ? "APs" : "clients"),
+    missing ? missing + " unnamed" : "",
+    skipped ? skipped + " skipped" : "",
+    incomplete ? incomplete + " missing MAC" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+function previewUniFi() {
+  const preview = $("wifiPreview");
+  $("wifiSave").disabled = $("wifiDownload").disabled = true;
+  preview.textContent = "";
+  wifiReview.replaceChildren();
+  draftLinks = {};
+  wifiDraft = [];
+  if (demo || streamer || !wifiPaste.value.trim()) return;
+  try {
+    const { devices, skipped, incomplete, links } = UniFi.clipboard(
+      wifiPaste.value,
+    );
+    wifiDraft = devices;
+    draftLinks = links || {};
+    const fragment = document.createDocumentFragment();
+    for (const [i, row] of devices.entries()) {
+      const line = document.createElement("div");
+      const mac = document.createElement("label");
+      const name = document.createElement("input");
+      name.type = "text";
+      name.id = mac.htmlFor = "wifiName" + i;
+      mac.textContent = row.mac;
+      name.value = row.name;
+      name.maxLength = 120;
+      name.spellcheck = false;
+      name.autocomplete = "off";
+      name.placeholder = row.conflict
+        ? "Conflicting names"
+        : "Enter a name or skip";
+      line.append(mac, name);
+      if (row.options?.length) {
+        const list = document.createElement("datalist");
+        list.id = "wifiOptions" + i;
+        for (const option of row.options)
+          list.append(new Option(option, option));
+        name.setAttribute("list", list.id);
+        line.append(list);
+      }
+      name.oninput = () => {
+        row.name = name.value;
+        updateUniFiSummary(skipped, incomplete);
+      };
+      fragment.append(line);
+    }
+    wifiReview.append(fragment);
+    wifiReview.scrollTop = 0;
+    updateUniFiSummary(skipped, incomplete);
+  } catch (err) {
+    preview.textContent =
+      err instanceof SyntaxError ? "Check the pasted columns." : err.message;
+  }
+}
+wifiPaste.oninput = previewUniFi;
+$("wifiReset").onclick = () => {
+  wifiPaste.value = "";
+  previewUniFi();
+};
+$("wifiSave").onclick = () => {
+  const devices = selectedUniFi();
+  if (!devices.length) return;
+  try {
+    const net = mergeUniFi(devices, draftLinks);
+    commitNetworks({ ...saved, UniFi: net });
+    wifiPaste.value = "";
+    previewUniFi();
+    $("wifiPreview").textContent =
+      devices.length + " imported · " + net.devices.length + " saved in UniFi";
+    $("importStatus").textContent = "";
+  } catch (err) {
+    $("wifiPreview").textContent = err.message;
+  }
+};
+$("wifiDownload").onclick = () => {
+  const devices = selectedUniFi();
+  if (!devices.length) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(
+    new Blob([UniFi.download(devices)], {
+      type: "text/csv;charset=utf-8",
+    }),
+  );
+  a.download =
+    "unifi-" + (devices[0].role === "ap" ? "aps" : "clients") + ".csv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+function loadPanFields() {
+  for (const src of zigbeeSources) $("pan" + src).value = saved[src]?.pan || "";
+}
+if (!streamer && !demo) loadPanFields();
+$("panSettings").ontoggle = () => {
+  if ($("panSettings").open && !streamer && !demo) {
+    loadPanFields();
+    $("panMessage").textContent = "";
+  }
+};
+$("panForm").onsubmit = (e) => {
+  e.preventDefault();
+  if (streamer || demo) return;
+  const next = { ...saved };
+  for (const src of zigbeeSources) {
+    const field = $("pan" + src);
+    const pan = field.value.trim().replace(/^0x/i, "").toUpperCase();
+    if (field.value.trim() && (!/^[0-9A-F]{4}$/.test(pan) || pan === "FFFF")) {
+      $("panMessage").textContent =
+        src + " needs four hexadecimal digits from 0000 to FFFE.";
+      field.focus();
+      return;
+    }
+    if (pan || next[src]?.pan)
+      next[src] = { ...next[src], pan: pan || undefined };
+  }
+  try {
+    commitNetworks(next);
+    loadPanFields();
+    $("panMessage").textContent = "Network IDs saved in this browser.";
+  } catch (err) {
+    $("panMessage").textContent = err.message;
+  }
+};
+$("deviceFile").onchange = async (e) => {
+  const file = e.target.files[0],
+    src = importSource;
+  if (!file) return;
+  e.target.value = "";
+  try {
+    if (file.size > 32 * 1024 * 1024) throw Error("Choose a file under 32 MB.");
+    if (src === "UniFi") {
+      if (file.size > 4 * 1024 * 1024) throw Error("Choose a file under 4 MB.");
+      const { devices, skipped, links } = UniFi.parse(await file.text());
+      saveNetwork(
+        src,
+        mergeUniFi(devices, links),
+        " · " +
+          devices.length +
+          " imported" +
+          (skipped ? " · " + skipped + " skipped" : ""),
+      );
+      return;
+    }
+    const data = JSON.parse(await file.text());
+    const parsed = parseNetwork(src, data);
+    saveNetwork(src, Profiles.merge(saved[src], parsed));
+  } catch (err) {
+    $("importStatus").textContent =
+      src +
+      " · " +
+      (err instanceof SyntaxError ? "Invalid JSON." : err.message);
+  }
+};
+let matchedRows = new Map();
+function deviceActivity(d) {
+  if (!(counts?.radios?.length || counts?.receiver) || !d.original) return "";
+  const row = matchedRows.get(d.original);
+  const status =
+    row === null
+      ? "Multiple address matches"
+      : row
+        ? (row.label.tag === "Possible match" ? "Possible · " : "") +
+          row.count +
+          " frames · " +
+          rate(row).toFixed(2) +
+          "/s"
+        : d.nwk || d.mac || d.ieee || d.source === "Manual"
+          ? "No matching sender"
+          : "No saved address";
+  return `<small>${status}</small>`;
+}
+function showInventory() {
+  const devices = (feed.devices || [])
+    .map((d) => ({ ...d }))
+    .filter(
+      (d) => d.source !== "Zigbee2MQTT" || !saved.Zigbee2MQTT?.devices?.length,
+    );
+  const names = new Map(),
+    pans = observedPans();
+  for (const [key, name] of Object.entries(labels)) {
+    const [channel, id] = key.split("-");
+    const r = ["ap", "client"].includes(channel)
+      ? { wifi: channel, id, channel: 0 }
+      : { channel: Number(channel), id };
+    const device = lookup(r, pans)?.device;
+    if (device) names.set(device, name);
+    else
+      devices.push({
+        name,
+        model: displayId(r),
+        role: r.wifi,
+        address: radioAddress(r),
+        source: r.wifi
+          ? r.wifi === "ap"
+            ? "Wi-Fi AP"
+            : "Wi-Fi client"
+          : "Manual",
+        original: key,
+      });
+  }
+  for (const src of sources)
+    for (const d of saved[src]?.devices || []) {
+      devices.push({
+        ...d,
+        name: names.get(d) || d.name,
+        model:
+          src === "UniFi"
+            ? (d.role === "ap" ? "AP · " : "Client · ") + d.mac
+            : d.model,
+        source: src,
+        original: d,
+      });
+    }
+  $("deviceCount").textContent = demo
+    ? "Demo · imports disabled"
+    : devices.length + " known · current inventory";
+  $("inventoryView").hidden = !devices.length;
+  const q = $("deviceSearch").value.trim().toLowerCase();
+  if (streamer)
+    for (const d of devices) {
+      d.name = streamName(d.name, "Unnamed device");
+    }
+  if (!streamer)
+    for (const d of devices) {
+      if (d.role === "client") d.connection = wifiLinks()?.[d.mac || d.address];
+    }
+  const markup =
+    devices
+      .filter((d) =>
+        (streamer
+          ? [d.name, d.source]
+          : [
+              d.name,
+              d.original?.name,
+              d.model,
+              d.source,
+              d.nwk,
+              d.mac,
+              d.ieee,
+              linkCaption(d.connection),
+              d.role === "ap" &&
+                UniFi.clientsFor(wifiLinks(), d.mac || d.address)
+                  ?.last.map(([mac]) => [clientTitle(mac), mac].join(" "))
+                  .join(" "),
+            ]
+        )
+          .join(" ")
+          .toLowerCase()
+          .includes(q),
+      )
+      .map((d) => {
+        const extra = streamer
+          ? maskButton(
+              "inventory",
+              d.source,
+              d.mac || d.ieee || d.nwk || d.address,
+            )
+          : esc(d.model || "") +
+            (d.at ? ` · ${d.rssi} dBm · ${clock(d.at)}` : "");
+        return `<div><b>${esc(d.name)}${d.role === "client" ? clientNetwork(d.connection) : d.role === "ap" ? apSummary(d.mac || d.address) : ""}</b><span>${extra}</span><span>${esc(d.source)}${deviceActivity(d)}</span></div>`;
+      })
+      .join("") || "<div>No matches</div>";
+  if ($("inventory").innerHTML !== markup)
+    refreshMarkup($("inventory"), markup);
+}
+$("deviceSearch").oninput = showInventory;
+function showDevices() {
+  const a = link(),
+    hops = a?.channels || [];
+  $("audioState").textContent = a
+    ? (a.acked ? "Linked" : "No ACKs") + " · " + clock(a.at)
+    : paused
+      ? "No snapshot"
+      : feed.enabled
+        ? "No fresh data"
+        : "Not connected";
+  $("audioState").className = a?.acked ? "on" : "sub";
+  $("linkStats").hidden = !a;
+  $("linkStats").innerHTML = a
+    ? [
+        ["ACKs / s", a.acked],
+        ["Retries", a.retry.toFixed(1) + "%"],
+        ["Lost / min", a.lost ?? "—"],
+        ["RSSI", a.rssi == null ? "—" : a.rssi + " dBm"],
+      ]
+        .map(([k, v]) => `<div>${k}<b>${v}</b></div>`)
+        .join("")
+    : "";
+  if (!$("hops").childElementCount)
+    for (let fc = 2402; fc <= 2480; fc += 2) {
+      const b = document.createElement("button");
+      b.dataset.fc = fc;
+      b.textContent = fc;
+      $("hops").append(b);
+    }
+  $("hops").hidden = !hops.length;
+  for (const b of $("hops").children) {
+    const active = hops.includes(+b.dataset.fc);
+    b.classList.toggle("used", active);
+    b.title =
+      b.dataset.fc + " MHz · " + (active ? "In hop map" : "Outside hop map");
+  }
+  const adv = [2402, 2426, 2480].flatMap((v, i) =>
+    hops.includes(v) ? [37 + i] : [],
+  );
+  $("hopHint").textContent = !a
+    ? paused
+      ? "No audio telemetry recorded with this sweep."
+      : "Waiting for the optional wireless-audio monitor."
+    : (paused ? "Sweep start" : "Transmitter") +
+      " · " +
+      (hops.length
+        ? `${hops.length} of 40 frequencies in the hop map. Select MHz to inspect.${adv.length ? " Shares BLE advertising channel " + adv.join(", ") + "." : ""}`
+        : "Hop map unavailable.");
+  for (const src of sources) {
+    const ch = networkChannel(src),
+      select = $("channel" + src),
+      b = $("inspect" + src);
+    if (document.activeElement !== select) select.value = ch || "";
+    b.hidden = !ch;
+    b.dataset.fc = center(ch);
+    b.dataset.range = "zigbee" + ch;
+    b.textContent =
+      center(ch) + " MHz" + (nearHop(center(ch)) ? " · audio overlap" : "");
+    select.parentNode.querySelector(".clear").disabled = !saved[src];
+  }
+  $("feedHint").textContent = streamer
+    ? "Names are visible. Select an address to reveal it for 10 seconds."
+    : demo
+      ? "Simulated audio and signals. Local imports and live feeds are hidden."
+      : `MQTT · ${info.mqtt}. Saved devices and manual names share one profile. Back it up in Settings. Sender counts come directly from the radio.`;
+  showInventory();
+}
+const kinds = {
+  zigbee: "Zigbee / Thread",
+  ble: "Bluetooth LE",
+  unknown: "Unknown",
+};
+function showSignals() {
+  const kind = $("kind").value;
+  const list = report?.signals || [],
+    times = report?.times || [];
+  const filtered = list.filter(
+    (s) => kind === "all" || (kind === "overlap" ? s.audio : s.kind === kind),
+  );
+  $("types").innerHTML = Object.entries(kinds)
+    .map(
+      ([k, v]) =>
+        `<button data-kind="${k}" aria-pressed="${kind === k}">${v}<b>${list.filter((s) => s.kind === k).length}</b></button>`,
+    )
+    .join("");
+  $("coverage").textContent = times.length
+    ? `${times.length} sweeps · ${clock(times[0])} – ${clock(times.at(-1))} · Timed sweeps by receiver · ${report.coverage.map((r, i) => letter(i) + " " + r.timed + "/" + r.rows).join(" · ")}`
+    : "Waiting for observations…";
+  if (offset >= filtered.length) offset = 0;
+  $("signals").innerHTML =
+    filtered
+      .slice(offset, offset + 12)
+      .map((s) => {
+        const networks =
+          s.kind === "zigbee"
+            ? zigbeeSources.filter((src) => networkChannel(src) === s.channel)
+            : [];
+        return `<button class="signal" data-time="${s.t}" data-peak="${s.peak}">
+ <span><b>${kinds[s.kind]}${s.channel ? " · Ch " + s.channel : ""}</b> ${networks.length ? " · " + networks.join(" + ") : ""}<small>${box(s.rx, name(s.rx))} · ${mhz(s.peak)} MHz · ${s.db > 0 ? "+" : ""}${s.db} dB</small></span>
+ <span>${esc(s.why)}<small>${s.us ? `${s.bursts} bursts · strongest ${s.us} µs (+${s.rise} dB)` : "Peak only"}${s.audio ? " · " + s.audio + " overlaps" : ""}</small></span>
+ <span><b>${s.hits} sweep${s.hits === 1 ? "" : "s"}</b><small>${clock(s.last)}</small></span></button>`;
+      })
+      .join("") ||
+    '<div class="hint">No matching observations in this window.</div>';
+  $("pagination").hidden = filtered.length <= 12;
+  $("signalPage").textContent =
+    `${offset + 1}–${Math.min(offset + 12, filtered.length)} of ${filtered.length}`;
+  $("backSignals").disabled = !offset;
+  $("moreSignals").disabled = offset + 12 >= filtered.length;
+}
+$("kind").onchange = () => {
+  offset = 0;
+  showSignals();
+};
+$("types").onclick = (e) => {
+  const k = e.target.closest("button")?.dataset.kind;
+  if (k) {
+    $("kind").value = $("kind").value === k ? "all" : k;
+    $("kind").onchange();
+  }
+};
+$("backSignals").onclick = () => {
+  offset = Math.max(0, offset - 12);
+  showSignals();
+};
+$("moreSignals").onclick = () => {
+  offset += 12;
+  showSignals();
+};
+function refreshDevices() {
+  refreshTalkers();
+  if (!fetching) {
+    fetching = true;
+    api("devices")
+      .then((d) => {
+        const changed =
+          JSON.stringify(feed.devices) !== JSON.stringify(d.devices);
+        feed = d;
+        showDevices();
+        if (changed) showSignals();
+      })
+      .catch((e) => {
+        feed = {};
+        showDevices();
+        problem(e);
+      })
+      .finally(() => (fetching = false));
+  }
+  showDevices();
+  const t = cur()?.t;
+  if (t === reportTime || t === pendingTime) return;
+  reportTime = null;
+  report = null;
+  showSignals();
+  if (!t) return;
+  pendingTime = t;
+  api("activity", { before: t })
+    .then((d) => {
+      if (t === cur()?.t) {
+        reportTime = t;
+        report = d;
+        showSignals();
+      }
+    })
+    .catch(problem)
+    .finally(() => {
+      if (pendingTime === t) pendingTime = null;
+    });
+}
+// Sender count, wrapped labels and panel layout can change without a window resize.
+const plotObserver = new ResizeObserver(() => draw());
+plotObserver.observe($("spectrum"));
+plotObserver.observe($("waterfall"));
+window.addEventListener("hashchange", () =>
+  changePage(location.hash === "#devices" ? "devices" : "monitor"),
+);
+changePage(location.hash === "#devices" ? "devices" : "monitor");
+tick();

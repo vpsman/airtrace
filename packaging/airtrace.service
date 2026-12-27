@@ -1,0 +1,30 @@
+[Unit]
+Description=Airtrace 2.4 GHz spectrum monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=airtrace
+Group=airtrace
+WorkingDirectory=/var/lib/airtrace
+StateDirectory=airtrace
+StateDirectoryMode=0750
+ExecStart=/usr/bin/airtrace /etc/airtrace/airtrace.toml
+Restart=on-failure
+RestartSec=5
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

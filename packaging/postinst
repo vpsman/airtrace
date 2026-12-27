@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+if [ "$1" = configure ]; then
+    systemd-sysusers /usr/lib/sysusers.d/airtrace.conf
+    chown root:airtrace /etc/airtrace/airtrace.toml
+    chmod 0640 /etc/airtrace/airtrace.toml
+    if deb-systemd-helper --quiet was-enabled airtrace.service; then
+        deb-systemd-helper enable airtrace.service >/dev/null
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        deb-systemd-invoke restart airtrace.service
+    fi
+fi

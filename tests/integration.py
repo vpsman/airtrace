@@ -1,0 +1,349 @@
+"""Offline hardware substitute. Run after cargo build --release."""
+import json
+import math
+import os
+from pathlib import Path
+import random
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / 'target/release/airtrace'
+
+
+def listen():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    return s
+
+
+def exact(s, n):
+    data = bytearray()
+    while len(data) < n:
+        chunk = s.recv(n - len(data))
+        if not chunk:
+            raise EOFError
+        data += chunk
+    return bytes(data)
+
+
+def radio(server, index, plans):
+    rng = random.Random(index)
+    noise = bytes(rng.randint(125, 130) for _ in range(4096))
+    # 250 kS/s, +75 kHz, centre 2444.5 MHz.
+    amp = [64, 22, 32][index]
+    stall = index == 2
+    tone = bytes(round(128 + amp * trig(t * 0.6 * math.pi))
+                 for t in range(2048) for trig in (math.cos, math.sin))
+    with server:
+        while True:
+            s, _ = server.accept()
+            with s:
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                try:
+                    if stall:
+                        # No header, then a timeout and a six second local retry.
+                        stall = False
+                        time.sleep(3.5)
+                        continue
+                    s.sendall(b'RTL0' + bytes(8))
+                    cmd = exact(s, 5)
+                    if cmd[0] in (0xe3, 0xe4, 0xe5):
+                        managed = cmd[0] != 0xe3
+                        discover = cmd[0] == 0xe5
+                        if managed:
+                            assert cmd[1:4] == bytes([0,1,1])
+                            addresses = exact(s, 12)
+                            assert addresses == bytes.fromhex('020000000002020000000001') or (
+                                discover and addresses == bytes.fromhex('020000000004020000000001'))
+                        ch = cmd[-1]
+                        assert index == 0 and ch in (1,6,11)
+                        rows = []
+                        if ch == 11:
+                            for role in [1,2]:
+                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,role]),role,4 if role==1 else int(managed),8,4 if role==1 else 0,2,390) + (b"Test" if role==1 else b""))
+                            if discover:
+                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,3]),2,1,8,0,2,320))
+                        s.sendall(bytes(1440) + (b"AT-WIFI4" if discover else b"AT-WIFI3" if managed else b"AT-WIFI2") + struct.pack(">HHHH",ch,400,len(rows),0) + b"".join(rows))
+                        continue
+                    if cmd[0] == 0xe1:
+                        mhz = int.from_bytes(cmd[1:], 'big')
+                        assert mhz in (2402, 2425, 2426, 2475, 2480)
+                        plans[index].add(mhz)
+                        # Simulate one queued rtl_tcp block before the marker.
+                        s.sendall(bytes(1440) + b'AT-PHS4!' + cmd[1:] + bytes(10000))
+                        size = 1500000 if mhz in (2425, 2475) else 250000
+                        data = bytearray(size)
+                        if mhz == 2402:
+                            # One independently encoded BLE frame at 4 samples/bit.
+                            encoded = bytes.fromhex('d6be898e8dd456a33ea363b637c4e3')
+                            for i, b in enumerate(encoded):
+                                for j in range(8):
+                                    data[i*4+j//2] |= (15 if b & (1 << j) else 0) << (4 if j%2 == 0 else 0)
+                        s.sendall(data)
+                        continue
+                    assert cmd == struct.pack('>BI', 2, 250000)
+                    for step in range(418):
+                        freq = 2400100000 + step * 200000
+                        assert exact(s, 5) == struct.pack('>BI', 1, freq)
+                        # Prior frequency data must be discarded.
+                        block = bytes([255]) * 2000 + (tone if freq == 2444500000 else noise)
+                        time.sleep(.006)
+                        s.sendall(block[:101])
+                        s.sendall(block[101:])
+                except (EOFError, ConnectionError):
+                    pass
+
+
+def run():
+    with tempfile.TemporaryDirectory() as directory:
+        with listen() as sock:
+            port = sock.getsockname()[1]
+        url = f'http://127.0.0.1:{port}/api/'
+        config = Path(directory) / 'test.toml'
+        receivers = [listen(), listen(), listen()]
+        plans = [set() for _ in receivers]
+        txt = (ROOT / "airtrace.example.toml").read_text().replace('8787', str(port))
+        txt = 'allowed_hosts = ["airtrace.example.invalid"]\n' + txt
+        txt += '\n[[receiver]]\nname="Receiver C"\naddress="127.0.0.1:1236"\n'
+        for i, s in enumerate(receivers):
+            address = '127.0.0.1:' + str(s.getsockname()[1])
+            txt = txt.replace(f'127.0.0.1:{1234+i}', address)
+            threading.Thread(target=radio, args=(s, i, plans), daemon=True).start()
+        txt = txt.replace('settle_ms = 20', 'settle_ms = 4').replace('dwell_ms = 16', 'dwell_ms = 8')
+        if os.getenv('TEST_MQTT'):
+            txt += '\n[mqtt]\nhost="127.0.0.1"\nport=18884\nid="test_airtrace"\nzigbee2mqtt="z2m"\nespresense="esp"\n'
+        txt += '\n[talkers]\nchannels=[15,25]\n'
+        txt += '\n[wifi]\nbroadcast_names=true\nroaming=true\nchannels=[1,6,11]\nreceivers=["Receiver A"]\n'
+        discovery = bool(os.getenv("TEST_DISCOVERY"))
+        if discovery:
+            txt += 'discover_receivers=["Receiver A"]\n'
+        config.write_text(txt)
+
+        def fetch(api):
+            with urlopen(url + api, timeout=4) as r:
+                return json.load(r)
+
+        def track(session="1", action="status", version="2", discover=None, client="02:00:00:00:00:02"):
+            body = dict(session=session * 32, action=action)
+            if action in ("start", "set"):
+                body.update(clients=[client], aps=["02:00:00:00:00:01"])
+            if discover is not None:
+                body["discover"]=discover
+            if version=="1":
+                del body["action"]
+            request = Request(url + "wifi/roaming", json.dumps(body).encode(),
+                              headers={"Content-Type":"application/json","X-Airtrace-Roaming":version})
+            with urlopen(request, timeout=4) as r:
+                return json.load(r)
+
+        p = subprocess.Popen([APP, config], cwd=directory)
+        try:
+            for _ in range(180):
+                time.sleep(.1)
+                assert p.poll() is None
+                try:
+                    if len(fetch('frames')) >= 4 and fetch('status')['health'][2]['error']:
+                        break
+                except OSError:
+                    pass
+            try:
+                track(action="set",version="1")
+                raise AssertionError("Old lease converted to permanent tracking")
+            except HTTPError as e:
+                assert e.code in (400,422)
+            with urlopen(Request(url + "status", headers={"Host": "airtrace.example.invalid:443"}), timeout=4) as response:
+                assert response.status == 200
+            for path in ("status", "live", "wifi/roaming"):
+                request = Request(url + path, headers={"Host": "unlisted.example.invalid"},
+                                  data=b"{}" if path == "wifi/roaming" else None)
+                try:
+                    with urlopen(request, timeout=4):
+                        raise AssertionError("Unexpected Host accepted")
+                except HTTPError as error:
+                    assert error.code == 400
+            assert not track()["active"]
+            started = track(action="start")
+            assert not started["discover"] and started["windows"] == 0
+            if discovery:
+                assert track(action="discovery", discover=True)["discover"]
+                alternate = "02:00:00:00:00:04"
+                changed = track(action="set", client=alternate)
+                assert changed["discover"] and changed["clients"] == [alternate]
+                assert track(action="set")["discover"]
+            try:
+                track(action="set", discover=True)
+                raise AssertionError("Inventory update accepted discovery preference")
+            except HTTPError as e:
+                assert e.code in (400, 422)
+            try:
+                track("2")
+                raise AssertionError("Concurrent registration accepted")
+            except HTTPError as e:
+                assert e.code == 409
+            stalled = fetch('frames')
+            assert fetch('status')['health'][2]['error']
+            assert not any(f['rows'][2] for f in stalled)
+            assert all(sum(f['rows'][i] is not None for f in stalled) >= 2 for i in (0,1))
+            assert all(len(plans[i]) == 5 for i in (0,1))
+            with urlopen(url+'live', timeout=4) as stream:
+                assert stream.headers.get_content_type() == "text/event-stream"
+                snapshots = []
+                for line in stream:
+                    if line.startswith(b"data:"):
+                        snapshots.append(json.loads(line[5:]))
+                    if len(snapshots) >= 4:
+                        break
+                assert len({s["now"] for s in snapshots}) == 4
+                assert any(s["radios"][0]["scanning"] and 0<len(s["bins"][0])<1670 for s in snapshots)
+                assert {h["wifi"] for h in snapshots[-1]["senders"] if "wifi" in h} == {"ap","client"}
+                assert any(h["id"]=="06:05:04:03:02:01" for h in snapshots[-1]["senders"])
+            with urlopen(url+'live?interval_ms=1000', timeout=4) as stream:
+                times = (json.loads(line[5:])["now"] for line in stream if line.startswith(b"data:"))
+                first = next(times)
+                assert 750 < next(times) - first < 2000
+            frames = fetch('frames')
+            assert len(frames) >= 2
+            assert all(sum(row is not None for row in f['rows']) == 1 for f in frames)
+            assert all(a['t'] < b['t'] for a,b in zip(frames,frames[1:]))
+            a, b = [next(f['rows'][i] for f in frames if f['rows'][i]) for i in (0,1)]
+            assert len(a['bins']) == 1670
+            assert a['bins'].index(max(a['bins'])) == 891
+            assert abs(max(a['bins']) + 6) <= 1
+            assert abs(max(b['bins']) + 15) <= 1
+            assert any(e['peak'] == 891 for e in fetch('events'))
+            for i in (0,1):
+                mine = [f for f in frames if f['rows'][i]]
+                assert mine[0]['events'] and not any(f['events'] for f in mine[1:])
+            assert fetch(f'frames?before={frames[0]["t"]}') == frames[:1]
+            assert fetch(f'frames?after={frames[0]["t"]}')[0] == frames[1]
+            demo = fetch('status?demo=true')
+            assert [r['name'] for r in demo['receivers']] == ['Demo A', 'Demo B']
+            assert len(demo['health']) == 2 and all(not h['error'] for h in demo['health'])
+            assert not demo['roaming'] and demo['mqtt'] == 'Disabled' and demo['days'] == 1
+            assert not {r['address'] for r in demo['receivers']} & {r['address'] for r in fetch('status')['receivers']}
+            simulated = fetch('frames?demo=true')
+            assert len(simulated) == 120 and all(len(f['rows']) == 2 for f in simulated)
+            assert fetch('frames')[0] == frames[0]
+            report = fetch(f'activity?before={frames[0]["t"]}')
+            assert report['times'] == [frames[0]['t']]
+            assert sum(r['timed'] for r in report['coverage']) == 1
+            assert any(s['kind'] == 'unknown' and s['peak'] == 891 for s in report['signals'])
+            assert {s['kind'] for s in fetch('activity?demo=true')['signals']} == {'unknown', 'zigbee', 'ble'}
+            assert len(fetch('devices?demo=true')['audio']['channels']) == 16
+            assert fetch('devices')['audio'] is None
+            radio_counts = fetch('talkers?minutes=5')
+            assert not any(r['error'] for r in radio_counts['radios'])
+            assert all(radio_counts['sampled'][str(i)] >= 7500 for i in (0,1))
+            for _ in range(160):
+                if fetch('talkers?minutes=5')['sampled'].get('2',0) >= 7500:
+                    break
+                time.sleep(.1)
+            assert len(plans[2]) == 5 and any(f['rows'][2] for f in fetch('frames'))
+            wifi = {r["wifi"]:r for r in radio_counts["senders"] if "wifi" in r}
+            assert set(radio_counts["wifi"]["coverage"]) == {"1","6","11"}
+            assert wifi["ap"]["ssid"]=="Test" and wifi["client"]["ssid"] is None
+            assert wifi["ap"]["count"] == wifi["ap"]["windows"]*12
+            assert wifi["client"]["retries"] == wifi["client"]["windows"]*2
+            assert wifi["ap"]["ms"] == radio_counts["wifi"]["coverage"]["11"]
+            assert radio_counts['coverage']['2475'] >= 3000
+            assert radio_counts['senders'][0]['id'] == '06:05:04:03:02:01'
+            assert radio_counts['senders'][0]['count'] >= 1
+            assert len(fetch('talkers?minutes=60&demo=true')['senders']) == 5
+            matched = track()
+            assert matched["names"]["0"][1] == "Test"
+            assert matched["last"]["0"][1] == 0
+            assert matched["discover"] == discovery
+            if discovery:
+                assert matched["guests"]["02:00:00:00:00:03"]["ap"]==0
+                assert "guests" not in radio_counts
+            else:
+                assert not matched["guests"]
+            assert "ap_slot" not in json.dumps(radio_counts) + json.dumps(snapshots)
+            if not os.getenv('TEST_MQTT'):
+                # Close every API client and restart. The next cycle must be managed
+                # even before the first status request reaches the new process.
+                p.terminate()
+                p.wait(5)
+                if discovery:
+                    # Suspend without deleting the record. Both settings must
+                    # change together, as in the recovery steps in the guide.
+                    suspended = txt.replace("\nroaming=true\n", "\nroaming=false\n")
+                    config.write_text(suspended.replace('discover_receivers=["Receiver A"]', 'discover_receivers=[]'))
+                    p = subprocess.Popen([APP, config], cwd=directory)
+                    for _ in range(50):
+                        assert p.poll() is None
+                        try:
+                            track()
+                            raise AssertionError("Suspended tracking still accessible")
+                        except HTTPError as e:
+                            assert e.code == 404
+                            break
+                        except OSError:
+                            time.sleep(.1)
+                    else:
+                        raise AssertionError("Suspended server did not start")
+                    p.terminate()
+                    p.wait(5)
+                    config.write_text(txt)
+                p = subprocess.Popen([APP, config], cwd=directory)
+                time.sleep(8)
+                after = track()
+                assert after["active"] and after["discover"] == discovery
+                assert after["windows"] > matched["windows"]
+                assert after["last"]["0"][0] > matched["last"]["0"][0]
+                assert after["last"]["0"][1] == 0 and after["names"]["0"][1]=="Test"
+            if discovery:
+                disabled=track(action="discovery",discover=False)
+                assert not disabled["guests"] and not disabled["discover"]
+                assert not track(action="set")["discover"]
+                assert disabled["last"]["0"][1]==0
+                assert disabled["windows"] >= matched["windows"]
+                assert disabled["clients"] == matched["clients"] and disabled["aps"] == matched["aps"]
+            assert not track(action="stop")["active"]
+            for stale_action in ("set", "discovery"):
+                try:
+                    track(action=stale_action, discover=False if stale_action == "discovery" else None)
+                    raise AssertionError("Stale change restarted stopped tracking")
+                except HTTPError as e:
+                    assert e.code == 409
+                assert not track()["active"]
+            fresh=track("2","start")
+            assert fresh["last"] == {} and not fresh["discover"]
+            try:
+                track("1", "stop")
+                raise AssertionError("A stale stop ended a newer session")
+            except HTTPError as e:
+                assert e.code == 409
+            assert track("2")["active"]
+            assert not track("2", "stop")["active"]
+            if not os.getenv('TEST_MQTT'):
+                p.terminate()
+                p.wait(5)
+                p = subprocess.Popen([APP, config], cwd=directory)
+                time.sleep(1)
+                assert not track()["active"]
+                print("PASS: unattended collection through restart, owner isolation and persistent stop")
+            if os.getenv('TEST_MQTT'):
+                time.sleep(3)
+                assert fetch('status')['mqtt'] == 'Connected'
+                if os.getenv('TEST_INVENTORY'):
+                    devices = fetch('devices')['devices']
+                    assert devices[0]['name'] == 'desk lamp' and devices[0]['channel'] == 16
+                    assert devices[1]['name'] == 'watch' and devices[1]['rssi'] == -56
+                    assert not fetch('devices?demo=true')['devices']
+            print("PASS: three independent receivers, stalled peer and recovery, 418 hops, tone frequency and level, event detection, playback, isolated demo")
+        finally:
+            p.terminate()
+            p.wait(5)
+
+
+if __name__ == '__main__':
+    run()
