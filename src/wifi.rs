@@ -302,9 +302,9 @@ struct Totals {
     retries: u64,
     windows: u64,
     last: u64,
-    last_channel: u8,
     name: Option<(u64, String)>,
     channels: BTreeMap<u8, u64>,
+    older_channels: BTreeMap<u8, u64>,
     history: BTreeMap<u64, u64>,
 }
 pub fn summarize<'a>(
@@ -328,19 +328,17 @@ pub fn summarize<'a>(
                 continue;
             }
             let v = totals.entry((r.ap, &r.id)).or_default();
-            if last >= v.last {
-                v.last = last;
-                v.last_channel = w.ch;
-            }
+            v.last = v.last.max(last);
             if let Some(name) = &r.ssid {
                 if v.name.as_ref().is_none_or(|(seen, _)| last >= *seen) {
                     v.name = Some((last, name.clone()));
                 }
             }
+            let count = r.data as u64 + r.beacons as u64;
             if !active {
+                *v.older_channels.entry(w.ch).or_default() += count;
                 continue;
             }
-            let count = r.data as u64 + r.beacons as u64;
             v.data += r.data as u64;
             v.beacons += r.beacons as u64;
             v.retries += r.retries as u64;
@@ -352,11 +350,13 @@ pub fn summarize<'a>(
         }
     }
     for ((ap, id), v) in totals {
-        let ch = v
-            .channels
-            .iter()
-            .max_by_key(|(_, n)| *n)
-            .map_or(v.last_channel, |(&ch, _)| ch);
+        // Only use older observations to pick a channel when the minute is quiet.
+        let channels = if v.channels.is_empty() {
+            &v.older_channels
+        } else {
+            &v.channels
+        };
+        let ch = *channels.iter().max_by_key(|(_, n)| *n).unwrap().0;
         // One identity across tunings. Include quiet windows on every channel
         // where this transmitter was actually heard.
         let ms: u64 = v.channels.keys().map(|k| coverage[k]).sum();
@@ -470,5 +470,17 @@ mod tests {
         assert!(out.is_empty());
         summarize([&w].into_iter(), 301_300, false, &mut out);
         assert_eq!(out[1]["count"], 7);
+
+        // One frame on a later tuning should not determine a quiet AP's channel.
+        b.at = 2000;
+        b.rows[0].beacons = 0;
+        b.rows[0].data = 1;
+        for (now, channel, count) in [(3000, 1, 8), (61_500, 6, 1), (63_000, 1, 0)] {
+            out.clear();
+            summarize([&w, &b].into_iter(), now, true, &mut out);
+            assert_eq!(out[1]["last"], 2300);
+            assert_eq!(out[1]["channel"], channel);
+            assert_eq!(out[1]["count"], count);
+        }
     }
 }

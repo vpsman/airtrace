@@ -2035,7 +2035,10 @@ function rankLive(senders, audio) {
               ? a.count - b.count
               : b.count - a.count;
     return (
-      diff || b.count - a.count || senderKey(a).localeCompare(senderKey(b))
+      diff ||
+      b.count - a.count ||
+      (a.count === 0 && b.last - a.last) ||
+      senderKey(a).localeCompare(senderKey(b))
     );
   });
 }

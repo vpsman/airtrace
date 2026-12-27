@@ -126,6 +126,18 @@ try {
   assert.equal(await p.locator("#range option").count(), 70);
   assert(await p.isVisible(".tools #liveInterval"));
   assert.match(await p.innerText("#liveTotal"), /124 senders in 5 min .* in 60 s/);
+  assert.deepEqual(
+    await p.evaluate(() => {
+      const quiet = progress.senders.slice(0, 2).map((r, i) => ({
+        ...r,
+        count: 0,
+        history: [],
+        last: progress.now - (i ? 65_000 : 220_000),
+      }));
+      return rankLive(quiet, null).map((r) => progress.now - r.last);
+    }),
+    [65_000, 220_000],
+  );
   for (const [type, color] of [
     ["ble", "rgb(138, 186, 255)"],
     ["zigbee", "rgb(255, 104, 101)"],
@@ -230,8 +242,14 @@ try {
   await p.click("#liveFocus");
   assert(await p.isHidden("#spectrum"));
   assert(await p.isVisible("#liveInterval"));
+  await p.setViewportSize({ width: 390, height: 900 });
+  assert(await p.isHidden("#range"));
+  const refresh = await p.locator("#liveInterval").boundingBox();
+  const pause = await p.locator("#pause").boundingBox();
+  assert(Math.abs(refresh.y - pause.y) < 2, "expanded mobile toolbar");
   await p.keyboard.press("Escape");
   assert(await p.isVisible("#spectrum"));
+  await p.setViewportSize({ width: 1440, height: 900 });
   await p.selectOption("#liveInterval", "2000");
   await p.reload({ waitUntil: "domcontentloaded" });
   await p.waitForSelector(".heard", { timeout: 11000 });

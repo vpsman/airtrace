@@ -703,7 +703,7 @@ dialog p {
   .tools {
     gap: 6px;
   }
-  .tools:has(#cadence:not([hidden])):has(#range:not([hidden])) {
+  body:has(#monitor:not(.senderFocus)) .tools:has(#cadence:not([hidden])) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
   }
