@@ -108,6 +108,8 @@ cargo test --locked --release
 cargo build --locked --release
 python3 tests/integration.py
 TEST_DISCOVERY=1 python3 tests/integration.py
+TEST_WIFI_AIRTIME=1 python3 tests/integration.py
+TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 python3 tests/integration.py
 ```
 
 The integration tests start simulated receivers on loopback and use temporary databases. To test MQTT, run `TEST_MQTT=1 python3 tests/integration.py` with a disposable broker on `127.0.0.1:18884` that accepts anonymous local connections. This mode publishes test data and skips the restart checks. For the optional [browser tests](tests/), run the example instance in another terminal. Use a disposable checkout with Node.js and npm (tested with Node.js 24 and Playwright 1.66.1). Install Chromium's system dependencies first if your system lacks them.

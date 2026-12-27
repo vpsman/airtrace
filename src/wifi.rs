@@ -208,14 +208,16 @@ fn decode_report(
             s.read_exact(&mut buf[16..22])?;
             let timed = word(&buf, 16);
             let us = u32::from_be_bytes(buf[18..22].try_into().unwrap());
-            ensure!(
-                u32::from(timed) <= frames
-                    && us >= u32::from(timed)
-                    && us <= u32::from(timed) * 33_000
-                    && us <= 500_000,
-                "Invalid Wi-Fi timing"
-            );
-            (timed, us)
+            // The timing record is fixed-width. Discard an impossible
+            // estimate locally, preserving valid counts and subsequent rows.
+            if u32::from(timed) <= frames
+                && (u32::from(timed)..=u32::from(timed) * 33_000).contains(&us)
+                && us <= 500_000
+            {
+                (timed, us)
+            } else {
+                (0, 0)
+            }
         } else {
             (0, 0)
         };
@@ -356,7 +358,14 @@ pub fn collect_channels(
             sample(&mut connect(r.address)?, false)
         })();
         state.lock().unwrap().finish_window(result.is_ok());
-        let w = result.map_err(|e| anyhow::anyhow!("Wi-Fi ch {ch} · {e}"))?;
+        let w = result.map_err(|e| {
+            let hint = if r.wifi_airtime {
+                " · wifi_airtime requires Wi-Fi counter firmware v6"
+            } else {
+                ""
+            };
+            anyhow::anyhow!("Wi-Fi ch {ch} · {e}{hint}")
+        })?;
         let mut live = a.live.lock().unwrap();
         while live.wifi.len() >= 512
             || live
@@ -465,7 +474,7 @@ mod tests {
         assert_eq!(w.rows[0].data, 2);
     }
     #[test]
-    fn timing_requires_a_matching_flag_and_complete_valid_counters() {
+    fn timing_requires_a_matching_flag_and_preserves_counts_on_bad_estimates() {
         let mut input = b"RTL0........AT-WIFI2".to_vec();
         input.extend([0, 0x86, 1, 144, 0, 1, 0, 0]);
         input.extend([2, 0, 0, 0, 0, 1, 1, 4, 0, 2, 0, 1, 0, 0, 0, 33]);
@@ -484,7 +493,14 @@ mod tests {
         assert_eq!(w.rows[0].ssid.as_deref(), Some("Test"));
         assert!(timed(&report(0, 0)).is_ok());
         for (n, us) in [(4, 100), (1, 0), (0, 99), (1, 40000)] {
-            assert!(timed(&report(n, us)).is_err());
+            let mut mixed = report(n, us);
+            mixed[25] = 2;
+            mixed.extend_from_slice(&valid[28..]);
+            mixed[55] = 2;
+            let w = timed(&mixed).unwrap();
+            assert_eq!((w.rows[0].timed, w.rows[0].us), (0, 0));
+            assert_eq!((w.rows[0].data, w.rows[0].beacons), (2, 1));
+            assert_eq!((w.rows[1].timed, w.rows[1].us), (2, 2000));
         }
         assert!(timed(&valid[..49]).is_err());
         assert!(decode(&mut valid.as_slice(), 0, 6).is_err());

@@ -692,6 +692,7 @@ def run():
                 time.sleep(3)
                 assert fetch('status')['mqtt'] == 'Connected'
                 if os.getenv('TEST_INVENTORY'):
+                    assert fetch('status')['zigbee2mqtt_channel'] == 16
                     devices = fetch('devices')['devices']
                     assert devices[0]['name'] == 'desk lamp' and devices[0]['channel'] == 16
                     assert devices[1]['name'] == 'watch' and devices[1]['rssi'] == -56

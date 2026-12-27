@@ -29,12 +29,13 @@ static inline unsigned wifi_airtime_us(unsigned bytes, unsigned mode, unsigned r
     unsigned ndbps = ht[wide][mcs];
     unsigned tenths = sgi ? 36 : 40;
     if (aggregate) {
-        // The driver supplies individual MPDUs, without reliable boundaries
-        // for the whole aggregate. Include each delimiter but omit shared
-        // overhead rather than charging a full preamble for every MPDU.
+        // Assume sig_len covers one MPDU. Without aggregate boundaries,
+        // include its delimiter but omit shared preamble and padding.
         return ((bits + 32) * tenths + 5 * ndbps) / (10 * ndbps);
     }
     unsigned symbols = (bits + 22 + ndbps - 1) / ndbps;
     if (stbc) symbols += symbols & 1;
-    return (stbc ? 40 : 36) + (symbols * tenths + 5) / 10;
+    // HT mixed TXTIME rounds the full data field up to a 4 us boundary
+    // even with short GI (IEEE 802.11-2012, equations 20-91 and 20-92).
+    return (stbc ? 40 : 36) + 4 * ((symbols * tenths + 39) / 40);
 }

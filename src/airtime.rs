@@ -275,10 +275,16 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
             continue;
         }
         // A Wi-Fi transmitter can be heard on several overlapping channels.
-        let key_ch = if band == "wifi" { 0 } else { ch };
+        let key_ch = if wifi { 0 } else { ch };
         let ble = band == "ble";
         let role: String = r.get(3)?;
-        let group = groups.entry((band.clone(), key_ch)).or_default();
+        // Coverage and observations are written atomically. If a database
+        // is incomplete, isolate orphaned samples instead of failing every
+        // radio or producing rates with a zero denominator.
+        let Some(ms) = coverage.get(&(band.clone(), ch)).filter(|ms| ms[slot] > 0) else {
+            continue;
+        };
+        let group = groups.entry((band, key_ch)).or_default();
         if group
             .rows
             .last()
@@ -295,35 +301,29 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         }
         let sender = group.rows.last_mut().unwrap();
         let n: u64 = r.get(6)?;
-        let us: u64 = r.get(7)?;
+        let mut us: u64 = r.get(7)?;
         let frames = sender.channels.entry(ch).or_default();
         if *frames == 0 {
-            sender.ms += coverage
-                .get(&(band, ch))
-                .context("Missing sampling time")?
-                .iter()
-                .sum::<u64>();
+            sender.ms += ms.iter().sum::<u64>();
         }
         *frames += n;
         sender.count += n;
-        sender.us += us;
         sender.last = sender.last.max(r.get(8)?);
         if wifi {
-            if timed > 0 {
+            if let Some(samples) = wifi_ms.get(&ch).filter(|v| timed > 0 && v[slot] > 0) {
                 let timed_frames = sender.timed_channels.entry(ch).or_default();
                 if *timed_frames == 0 {
-                    sender.timed_ms += wifi_ms
-                        .get(&ch)
-                        .context("Missing Wi-Fi coverage")?
-                        .iter()
-                        .sum::<u64>();
+                    sender.timed_ms += samples.iter().sum::<u64>();
                 }
                 *timed_frames += timed;
                 sender.timed += timed;
+            } else {
+                us = 0;
             }
         } else {
             talkers::merge(&mut sender.meta, meta.as_deref(), ble);
         }
+        sender.us += us;
         let v = sender.series.entry(slot).or_default();
         v[0] += n;
         v[1] += us;
@@ -631,6 +631,31 @@ mod tests {
         assert_eq!(row["series"]["22"], json!([10, 0]));
         assert_eq!(row["series"]["23"], json!([122, 640]));
         assert!(row["meta"].is_null());
+    }
+
+    #[test]
+    fn missing_coverage_is_isolated_to_the_affected_samples() {
+        let mut cfg = example();
+        cfg.wifi = Some(toml::from_str("channels=[1,6,11]").unwrap());
+        let db = Store::open(":memory:").unwrap();
+        let now = now();
+        for ch in [1, 6, 11] {
+            Sample::wifi(&db.0, now, ch, 400, true, 0)
+                .unwrap()
+                .add("ap", "A", 3, 800, now, Some(&"2".into()))
+                .unwrap();
+        }
+        db.0.execute("DELETE FROM airtime WHERE id='' AND ch=1", [])
+            .unwrap();
+        db.0.execute("UPDATE airtime SET meta=NULL WHERE id='' AND ch=6", [])
+            .unwrap();
+        let report = history(&db.0, &cfg, now, 1).unwrap();
+        let row = &report["senders"][0];
+        assert_eq!(row["count"], 6);
+        assert_eq!(row["ms"], 800);
+        assert_eq!(row["timed"], 2);
+        assert_eq!(row["timed_ms"], 400);
+        assert_eq!(row["us"], 800);
     }
 
     #[test]

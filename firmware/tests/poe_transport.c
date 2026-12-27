@@ -144,7 +144,8 @@ int main(void) {
     assert(!legacy_us(4) && !legacy_us(16));
     #define ht_us(mcs, wide, sgi, agg, stbc, ldpc) wifi_airtime_us(100, 1, 0, mcs, wide, sgi, agg, stbc, ldpc)
     assert(ht_us(0,0,0,0,0,0) == 164);
-    assert(ht_us(7,1,1,0,0,0) == 43);
+    assert(ht_us(7,1,1,0,0,0) == 44); // Short GI, 2 symbols round up to 8 us.
+    assert(ht_us(0,0,1,0,0,0) == 152); // 32 symbols round up to 116 us.
     assert(ht_us(7,1,1,1,0,0) == 6);
     assert(ht_us(1,1,0,0,1,0) == 72);
     assert(!ht_us(8,0,0,0,0,0) && !ht_us(1,0,0,0,0,1));

@@ -162,9 +162,14 @@ function createAirtime() {
     $("airReport").hidden = !ranked.length;
     message.hidden = !!ranked.length;
     if (!ranked.length) {
-      message.textContent = metric === "us" && frames && !timed && !note.hidden
-        ? "Choose Frames for Wi-Fi counts. No Wi-Fi frames have timing data in this period."
-        : "No senders recorded for this selection yet. History starts with new listening windows after upgrading.";
+      if (metric === "us" && frames && !timed && !note.hidden) {
+        message.textContent = "Choose Frames for Wi-Fi counts. No Wi-Fi frames have timing data in this period.";
+      } else if (metric === "us" && !info.zigbee_channels && !data.coverage.some((c) => c.band === "wifi")) {
+        message.textContent = "No airtime sampled yet. Enable [talkers] for Bluetooth LE and 802.15.4 or " +
+          "[wifi] with wifi_airtime on a v6 receiver. History starts with new listening windows.";
+      } else {
+        message.textContent = "No senders recorded for this selection yet. History starts with new listening windows after upgrading.";
+      }
       return;
     }
     const times = candidates.map(sampled).concat(others.flatMap((r) =>
@@ -203,7 +208,8 @@ function createAirtime() {
       return arc;
     }).join("");
     const ratio = second && first[metric] / second[metric];
-    const comparison = !second ? "Only sender heard" : ratio === 1 ? "Tied for first" :
+    const single = metric === "us" ? "Only timed sender" : "Only sender heard";
+    const comparison = !second ? single : ratio === 1 ? "Tied for first" :
       ratio < 1.05 ? "Just ahead of #2" : +ratio.toFixed(1) + "× the runner-up";
     $("airLeader").innerHTML = `
       <div class="airRing">
@@ -244,15 +250,16 @@ function createAirtime() {
     const columns = amounts.map((amount, i) => {
       const from = Math.max(start, origin + i * step), to = Math.min(now, origin + (i + 1) * step);
       const gap = !coverage.some((c) => sampled(c)?.[i] > 0);
+      const missing = gap && coverage.some((c) => c.ms[i] > 0) ? "No timed samples" : "No samples";
       const label = shortDate(from) + " – " + shortDate(to);
       const details = groups.map((g, index) =>
         `<span style="--tone:${tone(index)}"><i></i>${esc(g.name)} <b>${value(g.values[i])}</b></span>`).join("");
-      const html = `<b>${label}</b>` + (gap ? "<span>No samples</span>" :
+      const html = `<b>${label}</b>` + (gap ? `<span>${missing}</span>` :
         details + `<span class="airTipTotal">Total <b>${value(amount)}</b></span>`);
       const segments = groups.map((g, index) => g.values[i] ?
         `<i style="height:${g.values[i] / max * 100}%;background:${tone(index)}"></i>` : "").join("");
       return { html, bar: `<button data-bucket="${origin + i * step}" tabindex="${i ? -1 : 0}" class="${gap ? "gap" : ""}"
-        aria-label="${label} · ${gap ? "No samples" : value(amount) + " " + unit}">${segments}</button>` };
+        aria-label="${label} · ${gap ? missing : value(amount) + " " + unit}">${segments}</button>` };
     });
     const labels = Array.from({ length: 5 }, (_, i) => {
       const slot = Math.round(i * (size - 1) / 4);

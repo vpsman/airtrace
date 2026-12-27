@@ -132,6 +132,10 @@ try {
   const now = Date.now();
   const light = { id: "1234/5678", meta: "0011223344556677", channel: 15, band: "zigbee",
     count: 100, us: 300000, ms: 60000, series: [[100, 300000]], last: now, windows: 1 };
+  // The local example starts with both packet listeners disabled.
+  await p.goto((process.argv[2] || "http://127.0.0.1:18787/") + "#airtime");
+  await p.waitForSelector('#airMessage:has-text("[talkers]")');
+  assert.match(await p.innerText("#airMessage"), /\[wifi\]/);
   const detailed = [];
   p.on("request", (r) => { if (r.url().includes("/api/talkers?")) detailed.push(r.url()); });
   await p.route("**/api/talkers?*", (r) => r.fulfill({ json: {
@@ -152,7 +156,7 @@ try {
       { band: "wifi", channel: 0, senders: 1, count: 1, us: null, series: [[1, 0]], min_ms: 12000, max_ms: 12000 },
     ],
   } }));
-  await p.goto((process.argv[2] || "http://127.0.0.1:18787/") + "#airtime");
+  await p.goto((process.argv[2] || "http://127.0.0.1:18787/") + "?test=leaders#airtime");
   await p.waitForSelector('.airWinner h2:text("Reading light")');
   assert.equal(await p.innerText(".airRing strong"), "50%");
   assert.equal(await p.innerText("#airCount"), "300 of 601");
@@ -244,7 +248,12 @@ try {
   await rows.first().click();
   assert.match(await p.innerText("#airRows"), /1.5 ms per timed frame/);
   await p.selectOption("#airBand", "wifi");
-  assert.equal(await p.locator(".airBars .gap").count(), 1);
+  assert.match(await p.innerText(".airWinner"), /Only timed sender/);
+  const gap = p.locator(".airBars .gap");
+  assert.equal(await gap.count(), 1);
+  assert.match(await gap.getAttribute("aria-label"), /No timed samples/);
+  await gap.hover();
+  assert.match(await p.innerText("#airTip"), /No timed samples/);
   await p.click('[data-metric="count"]');
   assert.equal(await p.locator(".airBars .gap").count(), 0);
   assert.equal(await p.innerText(".airWinner b"), "1,200 frames");
