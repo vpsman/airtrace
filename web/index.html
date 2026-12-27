@@ -1,18 +1,19 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-standalone>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="theme-color" content="#0b0e14" />
     <title>Airtrace · Spectrum monitor</title>
-    <link rel="stylesheet" href="/app.css" />
-    <script defer src="/profile.js"></script>
-    <script defer src="/app.js"></script>
+    <link rel="stylesheet" href="./app.css" />
+    <script defer src="./profile.js"></script>
+    <script defer src="./demo.js"></script>
+    <script defer src="./app.js"></script>
   </head>
   <body>
     <header>
       <div class="wrap bar">
-        <a class="brand" href="/"
+        <a class="brand" href="./"
           ><svg
             width="36"
             height="34"
@@ -73,9 +74,9 @@
           <label id="cadence" class="liveControl" hidden
             >Refresh
             <select id="liveInterval" aria-label="Live refresh interval">
-              <option value="250">250 ms</option>
+              <option value="250" selected>250 ms</option>
               <option value="500">500 ms</option>
-              <option value="1000" selected>1 s</option>
+              <option value="1000">1 s</option>
               <option value="2000">2 s</option>
               <option value="5000">5 s</option>
               <option value="10000">10 s</option>
@@ -726,10 +727,12 @@
           />
         </label>
         <p id="privacyNote">
-          Wi-Fi network names and connection details stay hidden. Saved names and manual labels stay visible. Blue address buttons
-          reveal one address for 10 seconds. Receiver details and your floor
-          plan stay hidden. Applies to this browser and reloads the dashboard.
-          Share just the tab to keep the address bar private.
+          Saved names and manual labels stay visible. Wi-Fi network names,
+          connection details, receiver details and floor plans stay hidden.
+          Click a masked address to show it for 10 seconds. Anyone watching
+          or recording can see it during that time. Press Escape to hide it.
+          <span id="privacyScope">This setting reloads the dashboard and applies
+          to this browser. Share just the tab to keep the address bar private.</span>
         </p>
         <form id="receiverForm" hidden>
           <strong>Receiver descriptions</strong>

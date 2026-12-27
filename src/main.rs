@@ -526,7 +526,9 @@ fn only_explicit_dashboard_names_are_accepted() {
 
 fn router(a: Shared) -> Router {
     Router::new()
- .route("/",get(||async{Html(include_str!("../web/index.html"))}))
+ // The static web directory always runs the simulator. Only this server offers live mode.
+ .route("/",get(||async{Html(include_str!("../web/index.html").replace(" data-standalone", ""))}))
+ .route("/demo.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/demo.js"))}))
  .route("/app.css",get(||async{([(header::CONTENT_TYPE,"text/css")],include_str!("../web/app.css"))}))
  .route("/profile.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/profile.js"))}))
  .route("/app.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/app.js"))}))

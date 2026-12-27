@@ -1,0 +1,97 @@
+// Run against a local Airtrace instance with Playwright and Chromium.
+import { chromium } from "playwright";
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+import { execFileSync } from "node:child_process";
+const url = process.argv[2] || "http://127.0.0.1:18787/";
+const offline = pathToFileURL(
+  execFileSync("python3", ["packaging/demo.py"], { encoding: "utf8" }).trim(),
+).href;
+const browser = await chromium.launch();
+try {
+  const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  p.setDefaultTimeout(8000);
+  const errors = [];
+  p.on("pageerror", (e) => errors.push(e.message));
+  p.on("request", (r) => {
+    if (r.url().includes("/api/") || (p.url() === offline && r.url() !== offline))
+      errors.push(r.url());
+  });
+  await p.addInitScript(() => {
+    localStorage.setItem("airtrace.profile.v1", "untouched");
+  });
+  // Emulate a static project site under a subdirectory, with no backend.
+  await p.route("https://example.test/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const file = path.match(/^\/airtrace\/(app\.css|app\.js|profile\.js|demo\.js)?$/);
+    if (!file) return route.abort();
+    return route.fulfill({ path: "web/" + (file[1] || "index.html") });
+  });
+  for (const address of [url + "?demo", "https://example.test/airtrace/", offline]) {
+    await p.goto(address);
+    await p.waitForSelector("#liveRows .heard");
+    assert.match(await p.innerText("#source"), address === url + "?demo" ? /Exit/ : /Restart/);
+    assert(await p.isVisible("#sweepNow .readout"));
+    assert(await p.isVisible("#waterfall"));
+    assert(await p.isVisible("#tuneNow"));
+    assert.equal(await p.locator("#radios .line").count(), 2);
+    assert.equal(await p.locator("#liveRows .heard").count(), 12);
+    assert.equal(await p.evaluate(() => frames.length), 120);
+    assert(
+      await p.evaluate(() =>
+        frames.every((f) =>
+          f.rows.some((row) => row?.bins.length === 1670 && row.bins.every(Number.isFinite)),
+        ),
+      ),
+    );
+    const start = await p.evaluate(() => progress.now);
+    assert.equal(await p.inputValue("#liveInterval"), "250");
+    await p.waitForFunction((t) => progress.now > t + 500, start);
+    await p.evaluate(() => {
+      progress.radios.forEach((r, i) => {
+        if (!r.scanning) return;
+        const t = r.start + 12500;
+        const original = Date.now;
+        try {
+          Date.now = () => t;
+          const row = simulation.read("frames", { after: t - 1 })[0].rows[i];
+          if (!progress.bins[i].every((v, k) => row.bins[k] === v))
+            throw Error("Recorded sweep differs from live samples");
+        } finally {
+          Date.now = original;
+        }
+      });
+    });
+    await p.click("#pause");
+    for (const group of ["ble", "wifi", "audio", "zigbee", "matched", "wifiLinked"]) {
+      await p.selectOption("#liveGroup", group);
+      assert(await p.isVisible("#liveRows .heard"), group);
+    }
+    const frozen = await p.innerText("#liveRows");
+    await p.click("#prev");
+    assert.equal(await p.innerText("#liveRows"), frozen);
+    await p.click("#pause");
+    await p.waitForSelector("#liveRows .heard");
+    await p.click("[data-page=devices]");
+    await p.waitForSelector("#signals .signal");
+    await p.waitForSelector("#ranking .sender");
+    assert(await p.isHidden("#roamPanel"));
+    await p.click("[data-page=events]");
+    await p.waitForSelector("#eventList .event");
+    const event = p.locator("#eventList .event").nth(2);
+    const when = await event.getAttribute("data-time");
+    await p.click(`#eventList [data-time="${when}"]`);
+    await p.waitForFunction((t) => paused && cur().t === +t, when);
+    await p.click("[data-page=map]");
+    assert.match(await p.innerText("#area"), /dB above floor/);
+    await p.click("[data-page=channels]");
+    await p.click("#channelsList [data-fc='2437']");
+    assert(await p.isVisible("#spectrum"));
+    assert.equal(await p.evaluate(() => localStorage.getItem("airtrace.profile.v1")), "untouched");
+    assert(await p.isHidden("#notice"));
+  }
+  assert.deepEqual(errors, []);
+  console.log("PASS embedded and standalone demo, sweep replay, senders, navigation and isolation");
+} finally {
+  await browser.close();
+}

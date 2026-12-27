@@ -8,28 +8,33 @@ try {
   p.setDefaultTimeout(12000);
   const errors = [];
   p.on("pageerror", (e) => errors.push(e.message));
+  // Freeze the simulation clock so Wi-Fi sampling windows are repeatable.
+  await p.clock.setFixedTime(1781251200000);
   await p.goto(url + "?demo#devices", { waitUntil: "domcontentloaded" });
   await p.waitForSelector(".audioSender");
   assert.deepEqual(await p.locator(".audioSender .speed b").allTextContents(), [
     "366.67",
     "302.00",
   ]);
-  assert.equal(await p.locator("#ranking .sender").count(), 7);
+  assert.equal(await p.locator("#ranking .sender").count(), 15);
   await p.click('#coverageStats [data-group="wifi"]');
-  assert.equal(await p.locator("#ranking .sender").count(), 2);
+  assert.equal(await p.locator("#ranking .sender").count(), 5);
   await p.selectOption("#senderGroup", "ap");
   assert.match(
     await p.innerText("#ranking"),
-    /Wi-Fi AP · Ch 6.*82 data.*98 beacons.*3 retries/,
+    /Wi-Fi AP · Ch 6.*5659 data.*6917 beacons.*546 retries/,
   );
-  assert.equal(await p.innerText("#ranking .speed b"), "18.00");
+  assert.equal(await p.innerText("#ranking .speed b"), "20.96");
   await p.selectOption("#senderGroup", "wifiData");
   assert.deepEqual(await p.locator("#ranking .speed b").allTextContents(), [
-    "8.20",
-    "4.20",
+    "13.50",
+    "9.43",
+    "4.71",
+    "2.17",
+    "1.30",
   ]);
   await p.selectOption("#senderGroup", "client");
-  assert.equal(await p.locator("#ranking .sender").count(), 1);
+  assert.equal(await p.locator("#ranking .sender").count(), 2);
   assert.match(await p.innerText("#ranking"), /Wi-Fi client · Ch 6/);
   await p.click('#coverageStats [data-group="audio"]');
   assert.equal(await p.locator("#ranking .sender").count(), 2);
@@ -65,7 +70,7 @@ try {
   assert.equal(await p.locator(".audioSender .addressMask").count(), 0);
   assert.equal(await p.locator(".audioSender").count(), 2);
   await p.selectOption("#senderGroup", "wifi");
-  assert.equal(await p.locator("#ranking .addressMask").count(), 2);
+  assert.equal(await p.locator("#ranking .addressMask").count(), 5);
   assert.doesNotMatch(await p.innerText("#ranking"), /02:00:/);
   await p.addInitScript(() => {
     window.EventSource = class {

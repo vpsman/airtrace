@@ -10,7 +10,6 @@ const icons = {
   bluetooth: "m5 6 13 11-6 5V2l6 5L5 18",
   mesh: "M4 7 12 2l8 5v10l-8 5-8-5zM4 7l8 5 8-5m-8 5v10",
   audio: "M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4",
-  eye: "M2 12q10-16 20 0-10 16-20 0zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
   private:
     "M3 3l18 18M10 5a11 11 0 0 1 12 7 15 15 0 0 1-3 4M6 6a16 16 0 0 0-4 6q10 14 16 6M9 9a4 4 0 0 0 6 6",
   pulse: "M2 12h5l3-9 4 18 3-9h5",
@@ -32,7 +31,9 @@ const svg = (k) =>
 document
   .querySelectorAll("[data-icon]")
   .forEach((i) => (i.innerHTML = svg(i.dataset.icon)));
-const demo = new URLSearchParams(location.search).has("demo"),
+const standalone = document.documentElement.hasAttribute("data-standalone"),
+  demo = standalone || new URLSearchParams(location.search).has("demo"),
+  simulation = demo ? createDemo() : null,
   colors = [
     "#53e4c3",
     "#ffb367",
@@ -53,7 +54,7 @@ window.addEventListener("pageshow", () => {
 let profile,
   profileError = false;
 try {
-  profile = demo ? Profiles.empty() : Profiles.load();
+  profile = demo ? simulation.profile : Profiles.load();
 } catch {
   profileError = true;
   profile = Profiles.empty();
@@ -77,7 +78,7 @@ function reloadClean() {
   location.reload();
 }
 $("privacyToggle").checked = streamer;
-if (demo) $("privacyNote").textContent = "This setting only affects the demo in this tab.";
+if (demo) $("privacyScope").textContent = "This setting only affects the demo in this tab.";
 $("privacyToggle").onchange = () => {
   try {
     privacyStore.setItem(privacyKey, $("privacyToggle").checked ? "on" : "off");
@@ -93,9 +94,9 @@ $("privacyBadge").onclick = () => $("settings").click();
 $("backups").hidden = demo || streamer;
 $("backupExport").disabled = profileError;
 $("profileWarning").hidden = !profileError;
+$("matchDevices").hidden = $("matchLive").hidden = demo || streamer;
 if (streamer) {
   document.body.classList.add("streamer");
-  $("matchDevices").hidden = $("matchLive").hidden = true;
   $("deviceSearch").placeholder = "Find by name or network";
   $("deviceSearch").autocomplete = "off";
   $("mapHelp").textContent =
@@ -118,7 +119,7 @@ function streamName(value, fallback) {
   // Some integrations use the MAC itself as the friendly name or a suffix.
   const name = String(value || "")
     .replace(
-      /(?:0x)?(?:[a-f\d]{2}[:-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}|(?:0x)?[a-f\d]{12,16}|(?:PAN\s+|0x)[a-f\d]{4}\b|(?:\d{1,3}\.){3}\d{1,3}/gi,
+      /(?:0x)?(?:[a-f\d]{2}[:-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}|[a-f\d]{4}\/(?:[a-f\d]{16}|[a-f\d]{4})\b|(?:0x)?[a-f\d]{12,16}|(?:PAN\s+|0x)[a-f\d]{4}\b|(?:\d{1,3}\.){3}\d{1,3}/gi,
       "",
     )
     .replace(/^[\s_.:()·-]+|[\s_.:()·-]+$/g, "");
@@ -155,7 +156,12 @@ function maskButton(scope, key, address) {
   const action = open
     ? "Hide " + type + " address"
     : "Reveal " + type + " address for 10 seconds";
-  return `<button type="button" class="addressMask" data-reveal="${token}" aria-pressed="${open}" title="${action}" aria-label="${action}${open ? " " + esc(address) : ""}">${svg(open ? "private" : "eye")}<span>${open ? esc(address) : type}</span>${open ? "" : '<i aria-hidden="true">••••••</i>'}</button>`;
+  // The blur is generated from a constant CSS placeholder. Never paint the
+  // address (even under a filter) or put it in an attribute while concealed.
+  return `<button type="button" class="addressMask" data-reveal="${token}" aria-pressed="${open}" aria-label="${action}${open ? " " + esc(address) : ""}">${open ? esc(address) : ""}</button>`;
+}
+function maskedTitle(name, scope, key, address) {
+  return `<span class="senderTitle"><b>${esc(name)}</b>${maskButton(scope, key, address)}</span>`;
 }
 function setReveal(token) {
   clearTimeout(hideTimer);
@@ -477,12 +483,17 @@ $("channelGuide").onclick = (e) => {
     ?.focus({ preventScroll: true });
 };
 async function api(path, o = {}) {
-  const r = await fetch(
-    "/api/" + path + "?" + new URLSearchParams({ demo, ...o }),
-    { cache: "no-store", signal: AbortSignal.timeout(8000) },
-  );
-  if (!r.ok) throw Error("HTTP " + r.status);
-  const data = await r.json();
+  let data;
+  if (demo) {
+    data = simulation.read(path, o);
+  } else {
+    const r = await fetch(
+      "/api/" + path + "?" + new URLSearchParams({ demo, ...o }),
+      { cache: "no-store", signal: AbortSignal.timeout(8000) },
+    );
+    if (!r.ok) throw Error("HTTP " + r.status);
+    data = await r.json();
+  }
   if (streamer && path === "status") {
     data.receivers.forEach((r, i) => {
       r.name = "Receiver " + letter(i);
@@ -506,7 +517,7 @@ function changePage(p) {
   syncStream();
   const hash = p === "devices" ? "#devices" : "";
   if (location.hash !== hash)
-    history.replaceState(null, "", location.pathname + location.search + hash);
+    history.replaceState(null, "", location.href.split("#")[0] + hash);
   document
     .querySelectorAll("[data-page]")
     .forEach((b) => b.classList.toggle("active", p === b.dataset.page));
@@ -523,7 +534,13 @@ document
   .forEach(
     (b) => (b.onclick = () => changePage(b.dataset.page || b.dataset.go)),
   );
-$("source").onclick = () => location.assign(demo ? "/" : "/?demo");
+if (standalone) {
+  document.querySelector(".brand").href = location.href.split("#")[0];
+  $("source").title = "Restart the simulation";
+  $("source").onclick = reloadClean;
+} else {
+  $("source").onclick = () => location.assign(demo ? "/" : "/?demo");
+}
 $("demo").onclick = () => location.assign("/?demo");
 $("range").onchange = () => {
   pin = null;
@@ -594,10 +611,10 @@ function showSystem() {
   $("backupSummary").textContent = streamer ? "" : profileSummary(profile);
   $("system").innerHTML = !info
     ? "Waiting for server status."
-    : `<b>Data source</b><p>${demo ? "Simulated sweeps. These never enter the database or MQTT." : "Live rtl_tcp · 250 kS/s per receiver. Each sweep samples 418 frequencies sequentially. Short bursts can be missed."}</p>
+    : `<b>Data source</b><p>${demo ? "Simulated receivers and senders run in this tab. Reload to reset your changes." : "Live rtl_tcp · 250 kS/s per receiver. Each sweep samples 418 frequencies sequentially. Short bursts can be missed."}</p>
  <b>Receiver connections</b>${info.receivers.map((r, i) => `<p>${name(i)} · ${esc(r.address)}<br>${esc(info.health[i].error || (info.health[i].connected ? "Receiving" : "Waiting"))}</p>`).join("")}
- <b>Measurements</b><p>50 kHz bins · busy at +${info.busy} dB · alert at +${info.threshold} dB above the median of each sweep. Relative power only. Live receivers use automatic gain.</p><b>Home Assistant</b><p>MQTT · ${esc(info.mqtt)}. Change receiver addresses and MQTT settings in the server TOML configuration.</p>
- <b>History</b><p>${info.days} days retained on the server. Times use your browser’s local timezone.</p>`;
+ <b>Measurements</b><p>50 kHz bins · busy at +${info.busy} dB · alert at +${info.threshold} dB above the median of each sweep. Relative power only. Live receivers use automatic gain.</p>${demo ? "" : `<b>Home Assistant</b><p>MQTT · ${esc(info.mqtt)}. Change receiver addresses and MQTT settings in the server TOML configuration.</p>`}
+ <b>History</b><p>${demo ? "One day of simulated history." : info.days + " days retained on the server."} Times use your browser’s local timezone.</p>`;
 }
 function stop() {
   playing = false;
@@ -707,9 +724,7 @@ setInterval(() => {
 }, 750);
 function render() {
   const f = cur(),
-    online = demo
-      ? info.receivers.length
-      : info.health.filter((h) => h.connected).length;
+    online = info.health.filter((h) => h.connected).length;
   $("empty").hidden = !!f;
   $("emptyText").textContent = online
     ? "Receiving samples. The first sweep is in progress."
@@ -729,7 +744,9 @@ function render() {
           ? "LIVE SWEEPS"
           : "OFFLINE");
   $("source").textContent = demo
-    ? "Demo · Exit"
+    ? standalone
+      ? "Demo · Restart"
+      : "Demo · Exit"
     : online
       ? "Live · " + online + " online"
       : "Offline · Try demo";
@@ -740,14 +757,13 @@ function render() {
   $("footMode").textContent = demo
     ? "Simulated data · MQTT off"
     : "50 kHz bins · " + info.days + " days retention";
-  $("info").textContent = demo
-    ? "2 second demo interval"
-    : "MQTT " +
-      info.mqtt.toLowerCase() +
-      "  ·  " +
-      (info.last
-        ? "Last sweep " + dateTime(info.last)
-        : "Waiting for first sweep");
+  $("info").textContent =
+    "MQTT " +
+    info.mqtt.toLowerCase() +
+    "  ·  " +
+    (info.last
+      ? "Last sweep " + dateTime(info.last)
+      : "Waiting for first sweep");
   if (
     !paused &&
     !demo &&
@@ -775,7 +791,7 @@ function render() {
       return `<div class="rx"><div class="row"><b class="dot" style="color:${colors[i]}"></b><strong>${name(i)}</strong><span class="small ${ok && !demo ? "on" : ""}">${status}</span></div>
  <div class="sub">${demo ? "Simulated input " + letter(i) : esc(r.address)}</div>
  ${s ? `<div class="values"><div>Peak · dBFS<b>${Math.max(...s.bins)}</b></div><div>Floor · dBFS<b>${s.floor}</b></div><div>Busy<b>${s.busy}%</b></div><div>Sweep<b>${(s.elapsed / 1000).toFixed(1)} s</b></div></div>` : `<div class="sub">${f ? "No data in this sweep" : esc(h.error || "Connecting…")}</div>`}
- ${!demo && ok && !paused ? `<div class="line" title="Sweep progress"><b style="--c:${colors[i]};width:${h.progress / 16.7}%"></b></div>` : ""}</div>`;
+ ${ok && !paused ? `<div class="line" title="Sweep progress"><b style="--c:${colors[i]};width:${h.progress / 16.7}%"></b></div>` : ""}</div>`;
     })
     .join("");
   $("legend").innerHTML = info.receivers
@@ -930,7 +946,7 @@ let reveal = null,
 function scheduleStatus() {
   clearInterval(statusTimer);
   const delay =
-    page === "monitor" && !demo && !paused ? Math.max(2000, cadence()) : 2000;
+    page === "monitor" && !paused ? Math.max(2000, cadence()) : 2000;
   statusTimer = setInterval(tick, delay);
 }
 let senderPage = 0;
@@ -1033,11 +1049,11 @@ function stopReveal() {
 }
 function syncStream() {
   scheduleStatus();
-  const live = page === "monitor" && !paused && !demo;
+  const live = page === "monitor" && !paused;
   $("cadence").hidden = $("tuneNow").hidden = !live;
   if (page !== "monitor") focusSenders(false);
-  $("sweepNow").hidden = demo || paused;
-  $("airNow").hidden = demo || (paused && !progress);
+  $("sweepNow").hidden = paused;
+  $("airNow").hidden = paused && !progress;
   $("senderSnapshot").hidden = !paused || !progress;
   if (paused && progress)
     $("senderSnapshot").textContent = "Paused at " + dateTime(progress.now);
@@ -1051,11 +1067,12 @@ function syncStream() {
   }
   if (stream) return;
   receivedAt = Date.now();
-  const source = new EventSource("/api/live?interval_ms=" + cadence());
+  const source = demo
+    ? simulation.stream(cadence(), receive)
+    : new EventSource("/api/live?interval_ms=" + cadence());
   stream = source;
-  source.onmessage = (e) => {
+  function receive(next) {
     if (source !== stream) return;
-    const next = JSON.parse(e.data);
     // Also accept the shared sweep clock from a 0.7 server.
     next.radios ??= next.bins.map((_, i) => ({
       start: next.start,
@@ -1097,7 +1114,9 @@ function syncStream() {
     paintNow();
     if (reveal) animateTrace();
     else draw(true);
-  };
+  }
+  if (demo) return;
+  source.onmessage = (e) => receive(JSON.parse(e.data));
   source.onerror = () => {
     if (source !== stream) return;
     stopReveal();
@@ -2210,7 +2229,7 @@ function paintSenders(d) {
     );
     const title =
       streamer && !r.audio
-        ? `<span class="senderTitle"><b>${esc(r.title)}</b>${maskButton("live", key, radioAddress(r))}</span>`
+        ? maskedTitle(r.title, "live", key, radioAddress(r))
         : `<b>${esc(r.title)}</b>`;
     const details = r.audio
       ? `<em data-status="known">ESB ${r.audio.toUpperCase()}${r.fresh ? "" : " · stale"}</em> · ${unit} · ${seconds(r.ms)} tracked`
@@ -2379,7 +2398,7 @@ function draw(liveOnly = false) {
     g.setTransform(ratio, 0, 0, ratio, 0, 0);
     const left = 62,
       right = W - 14,
-      showLive = water && !demo && !paused,
+      showLive = water && !paused,
       stripY = 23,
       stripHeight = 16,
       top = showLive ? stripY + stripHeight + 5 : stripY,
@@ -3545,7 +3564,7 @@ function drawTalkers() {
       !saved[k].devices.some((x) => x.nwk || x.mac || x.ieee),
   );
   $("senderInfo").textContent = streamer
-    ? "Streamer mode · Select a blue address to reveal it for 10 seconds."
+    ? "Streamer mode · Select a masked address to reveal it for 10 seconds."
     : "Sorted by rate per second. Select an SDR sender to label it." +
       (missing.length
         ? " Saved without addresses · " +
@@ -3586,7 +3605,7 @@ function drawTalkers() {
                 : "");
         const tag = streamer ? "div" : "button";
         const title = streamer
-          ? `<span class="senderTitle"><b>${esc(id)}</b>${maskButton("rank", rowKey(r), radioAddress(r))}</span>`
+          ? maskedTitle(id, "rank", rowKey(r), radioAddress(r))
           : `<b>${esc(r.label?.name || wifiCaption(r) || id)}</b>`;
         return `<${tag} class="rank sender" data-label="${esc(rowKey(r))}">
  <span>${title}${wifiSummary(r)}<small>${senderDetails(r)}</small>${(r.label || wifiCaption(r)) && !streamer ? `<small>${esc(id)}</small>` : ""}</span>
@@ -3697,15 +3716,13 @@ function storeLabel(name) {
   const next = { ...labels };
   if (name) next[selectedSender] = name;
   else delete next[selectedSender];
-  if (!demo)
-    try {
-      updateProfile({ overrides: next });
-    } catch {
-      $("senderId").textContent =
-        "Could not save this label. Check browser storage.";
-      return;
-    }
-  if (demo) labels = next;
+  try {
+    updateProfile({ overrides: next });
+  } catch {
+    $("senderId").textContent =
+      "Could not save this label. Check browser storage.";
+    return;
+  }
   $("labelSender").close();
   if (page === "monitor") {
     document.activeElement.blur();
@@ -4201,15 +4218,14 @@ function showInventory() {
           .includes(q),
       )
       .map((d) => {
-        const extra = streamer
-          ? maskButton(
-              "inventory",
-              d.source,
-              d.mac || d.ieee || d.nwk || d.address,
-            )
-          : esc(d.model || "") +
-            (d.at ? ` · ${d.rssi} dBm · ${clock(d.at)}` : "");
-        return `<div><b>${esc(d.name)}${d.role === "client" ? clientNetwork(d.connection) : d.role === "ap" ? apSummary(d.mac || d.address) : ""}</b><span>${extra}</span><span>${esc(d.source)}${deviceActivity(d)}</span></div>`;
+        const source = `<span>${esc(d.source)}${deviceActivity(d)}</span>`;
+        if (streamer) {
+          const address = d.mac || d.ieee || d.nwk || d.address;
+          return `<div>${maskedTitle(d.name, "inventory", d.source, address)}${source}</div>`;
+        }
+        const extra = esc(d.model || "") +
+          (d.at ? ` · ${d.rssi} dBm · ${clock(d.at)}` : "");
+        return `<div><b>${esc(d.name)}${d.role === "client" ? clientNetwork(d.connection) : d.role === "ap" ? apSummary(d.mac || d.address) : ""}</b><span>${extra}</span>${source}</div>`;
       })
       .join("") || "<div>No matches</div>";
   if ($("inventory").innerHTML !== markup)
@@ -4277,7 +4293,7 @@ function showDevices() {
     select.parentNode.querySelector(".clear").disabled = !saved[src];
   }
   $("feedHint").textContent = streamer
-    ? "Names are visible. Select an address to reveal it for 10 seconds."
+    ? "Names are visible. Select a masked address to reveal it for 10 seconds."
     : demo
       ? "Simulated audio and signals. Local imports and live feeds are hidden."
       : `MQTT · ${info.mqtt}. Saved devices and manual names share one profile. Back it up in Settings. Sender counts come directly from the radio.`;

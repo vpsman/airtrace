@@ -10,15 +10,19 @@ The project includes two programs. The experimental **ESP32-S3 receiver** captur
 
 ## Try the demo
 
-You can explore Airtrace without a radio. From the project directory, use Rust 1.85 or later, Cargo and a C compiler. On Debian 13, install the build tools with `sudo apt install build-essential rustc cargo`.
+The demo runs the dashboard with two simulated receivers and a day of history. Open [web/index.html](web/index.html) in a browser from a local checkout. No radio, server or build step is required.
+
+Try **Pause** to freeze the sender list, filter by radio type and step back through the waterfall. Select a peak under **Recent events** to replay it, or select a channel below the spectrum to zoom both plots. **Resume** returns to the moving simulation.
+
+To make a single file you can open offline or share, run this from the project directory with Python 3.
 
 ```sh
-cargo run --release --locked -- airtrace.example.toml
+python3 packaging/demo.py
 ```
 
-Open **[the local demo](http://127.0.0.1:8787/?demo)**. Select a peak under **Recent events**, then step through the surrounding sweeps in **History**. Try the channel numbers below the spectrum to zoom both plots.
+Open `dist/airtrace-demo.html` in your browser. For a static site, serve only the contents of [web](web/). The demo generates its own data in the browser and keeps edits separate from your live profile.
 
-The example listens on loopback and points to two local receiver ports. Connection errors are expected if those ports are idle. The demo generates sample data on demand and keeps it out of the recording database. For a demo without existing recordings, start with a fresh working directory and a separate database. The demo uses two simulated receivers and keeps its streamer setting in the current tab. Live collection continues in the background. Anyone with access to the server can switch to live data, so use a separate example instance for public demonstrations.
+If Airtrace is already running, [open its demo](http://127.0.0.1:8787/?demo) and use **Demo · Exit** to return to live data. Collection continues in the background. Keep the server private because anyone who can reach it can switch to live data.
 
 ## What you can see
 
@@ -93,7 +97,7 @@ Removing or purging the Debian package leaves the database in place. When retiri
 
 ## Development
 
-The server and signal processing live in [src](src/). The dashboard in [web](web/) is embedded at compile time. Rebuild after editing it. Running Airtrace requires no JavaScript build step or external database.
+The server and signal processing live in [src](src/). The dashboard in [web](web/) is embedded at compile time. Rebuild the Rust server after editing it. For a foreground build, use Rust 1.85 or later, Cargo and a C compiler. On Debian 13, install the build tools with `sudo apt install build-essential rustc cargo`. Running Airtrace requires no JavaScript build step or external database.
 
 ```sh
 cargo test --locked --release
