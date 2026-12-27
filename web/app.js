@@ -114,7 +114,11 @@ function senderAlias(r) {
 const rowKey = (r) => (streamer ? senderAlias(r) : senderKey(r));
 // Only a scoped, opaque token enters the DOM while a radio address is masked.
 // A changing sort order or a new address on the same row cannot inherit a reveal.
-const addressTokens = new Map();
+const tokens = new Map();
+function opaqueToken(identity) {
+  if (!tokens.has(identity)) tokens.set(identity, String(tokens.size + 1));
+  return tokens.get(identity);
+}
 let revealed = null,
   hideTimer;
 function streamName(value, fallback) {
@@ -145,10 +149,7 @@ function radioAddress(r) {
 }
 function maskButton(scope, key, address) {
   if (!streamer || !address) return "";
-  const identity = scope + "|" + key + "|" + address;
-  if (!addressTokens.has(identity))
-    addressTokens.set(identity, String(addressTokens.size + 1));
-  const token = addressTokens.get(identity),
+  const token = opaqueToken(scope + "|" + key + "|" + address),
     open = token === revealed;
   const type = address.includes(":")
     ? "MAC"
@@ -173,27 +174,38 @@ function setReveal(token) {
   if (counts) drawTalkers();
   else if (page === "devices") showInventory();
 }
-// Keep keyboard focus on the same receiver, channel or event across polls.
+// Keep keyboard focus and expanded sections on the same items across polls.
 function refreshButtons(el, html) {
   cancelAnimationFrame(el.pendingRender);
   if (el.rendered === html) return;
   // Replacing a pressed button cancels its native click on release.
   // Never delay concealing a revealed address.
   const visible = el.querySelector('[data-reveal][aria-pressed="true"]');
-  if ((!visible || visible.dataset.reveal === revealed) && el.querySelector("button:active")) {
+  if ((!visible || visible.dataset.reveal === revealed) && el.querySelector("button:active, summary:active")) {
     el.pendingRender = requestAnimationFrame(() => refreshButtons(el, html));
     return;
   }
   const active = document.activeElement;
   // A signal's strongest sweep can change without changing its identity.
   const identity = (b) => b.dataset.signal ?? JSON.stringify(b.dataset);
-  const key = el.contains(active) && active.matches("button") && identity(active);
+  const key = el.contains(active) && active.matches("button, summary") && identity(active);
+  let follow = false;
+  if (key && active.matches(":focus-visible")) {
+    const row = active.getBoundingClientRect(), panel = el.getBoundingClientRect();
+    follow = row.bottom > Math.max(0, panel.top) && row.top < Math.min(innerHeight, panel.bottom);
+  }
+  const expanded = new Set(
+    [...el.querySelectorAll("details[open] > summary[data-section]")].map(identity),
+  );
   el.innerHTML = html;
   el.rendered = html;
-  if (key)
-    [...el.querySelectorAll("button")]
-      .find((b) => identity(b) === key)
-      ?.focus({ preventScroll: true });
+  if (expanded.size)
+    for (const summary of el.querySelectorAll("summary[data-section]"))
+      if (expanded.has(identity(summary))) summary.parentElement.open = true;
+  if (!key) return;
+  const next = [...el.querySelectorAll("button, summary")].find((b) => identity(b) === key);
+  next?.focus({ preventScroll: true });
+  if (follow) next?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 function refreshMarkup(el, html) {
   const button = document.activeElement;
@@ -671,6 +683,7 @@ async function resume() {
   $("timeline").hidden = true;
   frames = [];
   idx = -1;
+  clearSignals();
   oldest = 0;
   latestEvents = 0;
   await tick();
@@ -1902,11 +1915,12 @@ function renderNetworks(rows, choice) {
     " AP addresses" +
     (streamer ? "" : " · " + shown.length + " client records");
   const sum = (list, field) => list.reduce((s, r) => s + r[field], 0);
-  const sorted = [...groups.values()].sort(
-    (a, b) => sum(b, "count") - sum(a, "count"),
+  const sorted = [...groups].sort(
+    ([, a], [, b]) => sum(b, "count") - sum(a, "count"),
   );
+  const section = (key) => `<details><summary data-section="${opaqueToken("network|" + key)}">`;
   const networks = sorted
-    .map((group, index) => {
+    .map(([key, group], index) => {
       const r = group[0];
       const caption = streamer
         ? "Network " + (index + 1)
@@ -1927,7 +1941,7 @@ function renderNetworks(rows, choice) {
             `<div class="apLine"><span><b>${esc(title)}</b>${!streamer && ap.label ? " · " + esc(ap.id) : ""}
         <small>Ch ${ap.channel} · ${ap.count} frames · ${esc(senderStatus(ap))}</small></span>${control}</div>` +
             (records.length
-              ? `<details><summary>${records.length} client records</summary>${linkRows(records)}</details>`
+              ? `${section("clients-" + ap.id)}${records.length} client records</summary>${linkRows(records)}</details>`
               : streamer
                 ? ""
                 : '<small class="noClients">No client links recorded</small>')
@@ -1939,32 +1953,21 @@ function renderNetworks(rows, choice) {
         networkOnly.length +
         group.reduce((n, ap) => n + (byRadio.get(ap.id)?.length || 0), 0);
       const extra = networkOnly.length
-        ? `<details><summary>SSID match only · ${networkOnly.length} records</summary>${linkRows(networkOnly)}</details>`
+        ? `${section("only-" + r.ssid)}SSID match only · ${networkOnly.length} records</summary>${linkRows(networkOnly)}</details>`
         : "";
-      return `<details><summary><b>${esc(caption)}</b> · ${group.length} AP${group.length === 1 ? "" : "s"} · ${streamer ? "" : clients + " client records · "}${sum(group, "data")} data · ${sum(group, "beacons")} beacons</summary>${details}${extra}</details>`;
+      return `${section(key)}<b>${esc(caption)}</b> · ${group.length} AP${group.length === 1 ? "" : "s"} · ${streamer ? "" : clients + " client records · "}${sum(group, "data")} data · ${sum(group, "beacons")} beacons</summary>${details}${extra}</details>`;
     })
     .join("");
   const standalone = [...byName]
     .map(
       ([name, items], i) =>
-        `<details><summary>${streamer ? "AP " + (i + 1) : esc(name)} · ${items.length} client records</summary>${linkRows(items)}</details>`,
+        `${section("saved-" + name)}${streamer ? "AP " + (i + 1) : esc(name)} · ${items.length} client records</summary>${linkRows(items)}</details>`,
     )
     .join("");
   const html =
     networks +
     (standalone ? "<h3>Other saved connections</h3>" + standalone : "");
-  const node = $("networkRows");
-  if (node.rendered !== html) {
-    const expanded = new Set(
-      [...node.querySelectorAll("details[open]")].map(
-        (el) => el.firstChild.textContent.split(" · ")[0],
-      ),
-    );
-    node.innerHTML = html;
-    node.rendered = html;
-    for (const el of node.querySelectorAll("details"))
-      el.open = expanded.has(el.firstChild.textContent.split(" · ")[0]);
-  }
+  refreshButtons($("networkRows"), html);
 }
 // Keep the editor outside the frequently refreshed sender rows.
 let editingAp = null, renamingGroup = null;
@@ -4530,6 +4533,11 @@ $("moreSignals").onclick = () => {
   offset += 12;
   showSignals();
 };
+function clearSignals() {
+  reportTime = null;
+  report = null;
+  showSignals();
+}
 function refreshDevices() {
   refreshTalkers();
   if (!fetching) {
@@ -4554,11 +4562,7 @@ function refreshDevices() {
   if (t === reportTime) return;
   // Keep live results visible during a poll, but never show another
   // sweep's candidates when the user moves the playback cursor.
-  if (paused || !t) {
-    reportTime = null;
-    report = null;
-    showSignals();
-  }
+  if (paused || !t) clearSignals();
   if (!t || t === pendingTime) return;
   pendingTime = t;
   api("activity", { before: t })

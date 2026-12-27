@@ -75,6 +75,21 @@ try {
     await p.click("[data-page=devices]");
     await p.waitForSelector("#signals .signal");
     await p.waitForSelector("#ranking button[data-label]");
+    await p.click("#wifiNetworks > summary");
+    assert(await p.evaluate(() => {
+      const lists = () => [...document.querySelectorAll("#networkRows details details > summary")]
+        .filter((s) => s.textContent === "1 client records");
+      const [first, second] = lists();
+      first.closest("#networkRows > details").open = true;
+      first.click();
+      first.focus();
+      counts.senders.find((s) => s.wifi === "ap").count++;
+      drawTalkers();
+      const open = lists().filter((s) => s.parentElement.open);
+      return !!second && open.length === 1 && open[0] === document.activeElement &&
+        open[0].closest("#networkRows > details").open;
+    }), "Keep only the selected network's client list open and focused");
+    await p.click("#wifiNetworks > summary");
     for (const selector of ["#coverageStats [data-group=wifi]", "#ranking button[data-label]", "#ranking [data-audio=tx]"]) {
       const preserved = await p.evaluate((selector) => {
         const button = document.querySelector(selector);
@@ -87,6 +102,7 @@ try {
       }, selector);
       assert(preserved, selector);
     }
+    await p.keyboard.press("Tab");
     await p.focus("#signals .signal");
     assert(await p.evaluate(() => {
       const { time, peak } = document.activeElement.dataset;
@@ -105,7 +121,13 @@ try {
       const signals = report.signals;
       [signals[11], signals[12]] = [signals[12], signals[11]];
       showSignals(true);
-      return offset === 12 && document.activeElement.dataset.signal === key;
+      if (offset !== 12 || document.activeElement.dataset.signal !== key) return false;
+      document.activeElement.scrollIntoView({ block: "center" });
+      [signals[11], signals[12]] = [signals[12], signals[11]];
+      showSignals(true);
+      const rect = document.activeElement.getBoundingClientRect();
+      return offset === 0 && document.activeElement.dataset.signal === key &&
+        rect.top >= -1 && rect.bottom <= innerHeight + 1;
     }), "Follow the focused signal across pages");
     const { oldest, recent, events } = await p.evaluate(() => {
       const { now, first, last } = simulation.read("status", {});
@@ -150,7 +172,13 @@ try {
     assert.equal(await p.innerText("#signalPage"), "13–14 of 14");
     await p.click("#pause");
     assert.match(await p.innerText("#hopHint"), /Sweep completion/);
-    await p.click("#pause");
+    await p.click("#prev");
+    await p.waitForFunction(() => reportTime === cur().t && reportTime < info.last);
+    assert(await p.evaluate(() => {
+      $("pause").click();
+      return !paused && !document.querySelector("#signals .signal") && !report;
+    }), "Clear historical candidates before live data arrives");
+    await p.waitForFunction(() => reportTime === cur()?.t && !!report);
     await p.waitForSelector("#ranking .sender");
     assert(await p.isHidden("#roamPanel"));
     await p.click("[data-page=events]");
