@@ -41,7 +41,26 @@ static void vTaskDelay(unsigned ticks) {
     statistics(&pkt, WIFI_PKT_DATA); // 36 us
 }
 
+// First qualifying data/ACK pair at each OFDM rate from the published
+// trace described in firmware/README.md. Only timing metadata is needed.
+static void check_trace_timing(void) {
+    static const struct { unsigned bytes, rate, ack_delta_us; } pairs[] = {
+        {1514, 12, 265}, // Frame 16, 54 Mb/s
+        {  72,  8,  54}, // Frame 524, 48 Mb/s
+        { 116, 13,  65}, // Frame 527, 36 Mb/s
+        { 124,  9,  81}, // Frame 773, 24 Mb/s
+        {1544, 14, 725}, // Frame 1094, 18 Mb/s
+    };
+    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
+        unsigned estimate = wifi_airtime_us(pairs[i].bytes, 0, pairs[i].rate, 0,
+                                            false, false, false, 0, false);
+        unsigned observed = pairs[i].ack_delta_us - 6 - 10; // Signal extension and SIFS.
+        assert(estimate <= observed + 2 && observed <= estimate + 2);
+    }
+}
+
 int main(void) {
+    check_trace_timing();
     uint8_t out[5000];
     wifi_inventory_t inv = {.automatic=true, .airtime=true};
     assert(!poe_wifi_report(6, true, inv, out, 16 + 54 * WIFI_ROWS - 1));
