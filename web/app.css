@@ -2606,7 +2606,7 @@ body:has(#airtime:not([hidden])) .heading {flex-wrap:wrap}
 #airWifi {flex-basis:100%;color:#9ab4d2}
 .airAxis {flex-direction:column;text-align:right;margin:-5px 0}
 #airLegend {gap:18px;font-size:12px;color:#cbd3e0;justify-content:center}
-#airLegend span,#airTip span,.airIdentity b,.airIdentity small {
+#airLegend span,#airTip bdi,.airIdentity b,.airIdentity small {
   white-space:nowrap;
   text-overflow:ellipsis;
   overflow:hidden;
@@ -2628,8 +2628,9 @@ body:has(#airtime:not([hidden])) .heading {flex-wrap:wrap}
   width:min(250px,94%);
   z-index:1;
 }
-#airTip span {display:block;margin-top:4px;color:#cbd3e0}
-#airTip span b {float:right}
+#airTip span {display:flex;align-items:center;margin-top:4px;color:#cbd3e0}
+#airTip i,#airTip span b {flex:none}
+#airTip span b {margin-left:auto;padding-left:8px}
 #airTip .airTipTotal {padding-top:5px;border-top:1px solid var(--line);color:var(--fg)}
 #airCount {font:12px var(--mono);color:var(--muted);background:#222c3a;padding:3px 7px;border-radius:6px}
 .airSearch {position:relative;max-width:50%}

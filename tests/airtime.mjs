@@ -121,11 +121,16 @@ try {
   await p.evaluate(() => sessionStorage.setItem("airtrace.demo.streamer", "on"));
   await p.reload();
   await rows.first().waitFor();
+  await p.evaluate(() => {
+    labels["ap-02:00:00:00:00:01"] = "Garden Wi-Fi";
+    labels["ap-02:00:00:00:00:03"] = "Upstairs GARDEN Wi-Fi";
+    airtime.draw();
+  });
   for (const metric of ["us", "count"]) {
     await p.click('[data-metric="' + metric + '"]');
     await p.selectOption("#airBand", "wifi");
     await p.focus(".airBars button");
-    assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker|Garden Wi-Fi/);
+    assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker|Garden Wi-Fi/i);
     assert.equal(await rows.locator(".airMasked").count(), 3);
     assert.equal(await p.locator(".airWinner .airMasked").evaluate(
       el => getComputedStyle(el, "::before").filter), "blur(3px)");
@@ -133,7 +138,7 @@ try {
     assert.equal(await rows.count(), 0);
     await p.fill("#airSearch", "");
     await p.selectOption("#airBand", "");
-    assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker|Garden Wi-Fi/);
+    assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker|Garden Wi-Fi/i);
     assert.equal(await p.locator("#airRows button").count(), 0);
   }
   // A direct link has no live stream to supply the imported network's channel.
@@ -249,19 +254,29 @@ try {
   }), light), ["Short match", "Short match", null]);
   // A mixed time range can still have a Wi-Fi leader. Untimed frames
   // never dilute the per-frame estimate or extend its sample denominator.
+  const ssid = "Cafe <b> & patio".padEnd(32, "W");
   await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
     start: now - 7200000, now, size: 2, step: 3600000, networks: {}, wifi_dropped: 3, wifi_timing_errors: 2,
     coverage: [{ band: "wifi", channel: 1, ms: [3000, 2000], timed_ms: [0, 2000] }],
-    senders: [light, { band: "wifi", wifi: "ap", id: "02:00:00:00:00:01", channel: 6, ssid: "Cafe <b> & patio",
+    senders: [light, { band: "wifi", wifi: "ap", id: "02:00:00:00:00:01", channel: 6, ssid,
       timed_channel: 1, count: 1200, timed: 600, us: 900000, ms: 5000, timed_ms: 2000,
       last: now, series: [[500, 0], [700, 900000]] }],
   } }));
   await p.click('[data-days="1"]');
   await p.waitForSelector('.airWinner:has-text("Wi-Fi AP")');
-  assert.equal(await p.innerText(".airWinner h2"), "Cafe <b> & patio");
-  assert.equal(await rows.first().locator(".airIdentity b").innerText(), "Cafe <b> & patio");
+  assert.equal(await p.innerText(".airWinner h2"), ssid);
+  assert.equal(await rows.first().locator(".airIdentity b").innerText(), ssid);
   assert.equal(await p.locator(".airWinner h2 b").count(), 0);
   assert.match(await p.innerText("#airLegend"), /Cafe <b> & patio/);
+  for (const width of [390, 1440]) {
+    await p.setViewportSize({ width, height: 900 });
+    await p.locator(".airBars button").last().hover();
+    const tipRow = p.locator("#airTip span").filter({ hasText: ssid });
+    assert(await tipRow.evaluate(el => {
+      const row = el.getBoundingClientRect(), amount = el.querySelector("b").getBoundingClientRect();
+      return amount.top < row.top + 4 && amount.right <= row.right && row.height < amount.height * 1.5;
+    }), "Keep the value on the same line as a long SSID at " + width);
+  }
   assert.equal(await p.innerText(".airRing strong"), "75%");
   assert.match(await p.innerText("#airWifi"), /600 of 1,200 frames timed.*dropped 3/);
   assert.match(await p.innerText("#airWifi"), /Ignored 2 invalid timing records/);

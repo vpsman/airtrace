@@ -127,7 +127,8 @@ function createAirtime() {
     }
     const label = lookup(r, pans, data);
     const ssid = r.wifi === "ap" && r.ssid;
-    r.name = streamer ? streamerTitle(r, ssid && label?.name === ssid ? null : label)
+    const repeatsSSID = ssid && label?.name.toLowerCase().includes(ssid.toLowerCase());
+    r.name = streamer ? streamerTitle(r, repeatsSSID ? null : label)
       : label?.name || ssid || displayId(r);
     r.key = rowKey(r);
     r.subtitle = r.wifi ? (r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client") :
@@ -142,7 +143,7 @@ function createAirtime() {
   function network(r) {
     if (r.wifi !== "ap" || !r.ssid) return "";
     // Blur a constant placeholder. The broadcast name never enters the masked DOM.
-    if (streamer) return '<bdi class="airMasked" aria-label="SSID concealed"></bdi>';
+    if (streamer) return '<bdi class="airMasked" role="img" aria-label="SSID concealed"></bdi>';
     const text = r.name === r.ssid ? displayId(r) : r.ssid;
     return `<bdi class="airNetwork">${esc(text)}</bdi>`;
   }
@@ -269,7 +270,7 @@ function createAirtime() {
       const missing = gap && coverage.some((c) => c.ms[i] > 0) ? "No timed samples" : "No samples";
       const label = shortDate(from) + " – " + shortDate(to);
       const details = groups.map((g, index) =>
-        `<span style="--tone:${tone(index)}"><i></i>${esc(g.name)} <b>${value(g.values[i])}</b></span>`).join("");
+        `<span style="--tone:${tone(index)}"><i></i><bdi>${esc(g.name)}</bdi> <b>${value(g.values[i])}</b></span>`).join("");
       const html = `<b>${label}</b>` + (gap ? `<span>${missing}</span>` :
         details + `<span class="airTipTotal">Total <b>${value(amount)}</b></span>`);
       const segments = groups.map((g, index) => g.values[i] ?
