@@ -119,6 +119,8 @@ const LIMIT: usize = 300;
 struct Group {
     rows: Vec<Sender>,
     omitted: usize,
+    min_ms: u64,
+    max_ms: u64,
     other: Sender,
 }
 
@@ -138,6 +140,10 @@ impl Group {
         }
         self.rows.retain(|r| {
             if !r.keep {
+                if self.omitted == 0 || r.ms < self.min_ms {
+                    self.min_ms = r.ms;
+                }
+                self.max_ms = self.max_ms.max(r.ms);
                 self.omitted += 1;
                 self.other.count += r.count;
                 self.other.us += r.us;
@@ -166,7 +172,7 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
     let mut coverage = BTreeMap::<(String, u16), Vec<u64>>::new();
     let mut groups = BTreeMap::<(String, u16), Group>::new();
     // Bring each sender's hours together before trimming finished senders.
-    // Sort by ID before channel so Wi-Fi can combine overlapping tunings.
+    // Empty role/ID sorts coverage first. ID before channel combines Wi-Fi tunings.
     let mut stmt = db.prepare(
         "SELECT t,band,ch,role,id,ms,frames,us,last,meta FROM airtime
          WHERE t BETWEEN ? AND ? ORDER BY band,role,id,ch,t",
@@ -202,7 +208,7 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         let key_ch = if band == "wifi" { 0 } else { ch };
         let ble = band == "ble";
         let role: String = r.get(3)?;
-        let group = groups.entry((band, key_ch)).or_default();
+        let group = groups.entry((band.clone(), key_ch)).or_default();
         if group
             .rows
             .last()
@@ -220,7 +226,15 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         let sender = group.rows.last_mut().unwrap();
         let n: u64 = r.get(6)?;
         let us: u64 = r.get(7)?;
-        *sender.channels.entry(ch).or_default() += n;
+        let frames = sender.channels.entry(ch).or_default();
+        if *frames == 0 {
+            sender.ms += coverage
+                .get(&(band, ch))
+                .context("Missing sampling time")?
+                .iter()
+                .sum::<u64>();
+        }
+        *frames += n;
         sender.count += n;
         sender.us += us;
         sender.last = sender.last.max(r.get(8)?);
@@ -240,18 +254,12 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         if group.omitted > 0 {
             others.push(
                 json!({"band":band,"channel":channel,"senders":group.omitted,
+                "min_ms":group.min_ms,"max_ms":group.max_ms,
                 "count":group.other.count,"us":group.other.us,"series":group.other.series}),
             );
         }
         for mut sender in group.rows {
             sender.channel = *sender.channels.iter().max_by_key(|(_, n)| *n).unwrap().0;
-            for &ch in sender.channels.keys() {
-                sender.ms += coverage
-                    .get(&(band.clone(), ch))
-                    .context("Missing sampling time")?
-                    .iter()
-                    .sum::<u64>();
-            }
             let mut row = json!(sender);
             row["band"] = json!(band);
             if !sender.role.is_empty() {
@@ -267,6 +275,7 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         .collect();
     Ok(
         json!({"now":now, "start":start, "origin":origin, "step":step, "size":size, "coverage":samples,
+        "networks":cfg.talkers.as_ref().map(|c| &c.networks),
         "limit":LIMIT, "others":others, "senders":items}),
     )
 }
@@ -363,9 +372,32 @@ mod tests {
     }
 
     #[test]
+    fn omitted_wifi_senders_retain_sampling_extremes() {
+        let mut cfg = example();
+        cfg.wifi = Some(toml::from_str("channels=[1,6]").unwrap());
+        let db = Store::open(":memory:").unwrap();
+        let now = now();
+        let main = Sample::new(&db.0, now, "wifi", 1, 60_000).unwrap();
+        let survey = Sample::new(&db.0, now, "wifi", 6, 12_000).unwrap();
+        for i in 0..LIMIT {
+            main.add("client", &i.to_string(), 10, 0, now, None)
+                .unwrap();
+        }
+        for id in ["rare", "both"] {
+            survey.add("client", id, 1, 0, now, None).unwrap();
+        }
+        main.add("client", "both", 1, 0, now, None).unwrap();
+        let report = history(&db.0, &cfg, now, 7).unwrap();
+        let rest = &report["others"][0];
+        assert_eq!(rest["senders"], 2);
+        assert_eq!(rest["min_ms"], 12_000);
+        assert_eq!(rest["max_ms"], 72_000);
+    }
+
+    #[test]
     fn longer_history_preserves_quiet_coverage_gaps_and_shared_channels() {
         let mut cfg = example();
-        cfg.talkers = Some(toml::from_str("channels=[26]").unwrap());
+        cfg.talkers = Some(toml::from_str("channels=[26]\nnetworks={ZHA=26}").unwrap());
         let mut db = Store::open(":memory:").unwrap();
         let now = now();
         let hour = now / HOUR * HOUR;
@@ -401,6 +433,7 @@ mod tests {
         assert_eq!(day["senders"], json!([]));
         assert_eq!(day["coverage"][0]["ms"][21], 500);
         let week = history(&db.0, &cfg, now, 7).unwrap();
+        assert_eq!(week["networks"]["ZHA"], 26);
         assert_eq!(week["step"], 4 * HOUR);
         let rows = &week["senders"];
         assert_eq!(rows[0]["id"], ble);

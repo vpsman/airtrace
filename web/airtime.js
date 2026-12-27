@@ -4,6 +4,7 @@ function createAirtime() {
   const tones = ["#53e4c3", "#8aaaff", "#ffb36a", "#c59aff", "#61728b"];
   const tone = (i) => tones[Math.min(i, 4)];
   const band = $("airBand"), search = $("airSearch"), message = $("airMessage");
+  const identities = new Map();
   let data, days, metric = "us", seq = 0, next = 0, limit = 25;
   const sum = (list) => list.reduce((a, b) => a + b, 0);
   const number = (n) => n.toLocaleString("en-GB");
@@ -69,6 +70,8 @@ function createAirtime() {
       const result = await api("airtime", { days });
       if (request !== seq) return;
       data = result;
+      identities.clear();
+      remember(data.senders.filter((r) => r.band === "zigbee"), identities);
       message.hidden = true;
       draw();
     } catch (e) {
@@ -150,7 +153,7 @@ function createAirtime() {
         : "No senders recorded for this selection yet. History starts with new listening windows after upgrading.";
       return;
     }
-    const times = candidates.map((r) => r.ms);
+    const times = candidates.map((r) => r.ms).concat(others.flatMap((r) => [r.min_ms, r.max_ms]));
     $("airSampling").hidden = Math.max(...times) <= 2 * Math.min(...times);
     $("airSampling").textContent = "Listening time varies. Totals favour longer scans. " +
       "Compare " + (metric === "us" ? "airtime" : "frames") + " per sampled second in the sender list.";
@@ -331,5 +334,5 @@ function createAirtime() {
       if (sender) openSender(sender);
     }
   };
-  return { refresh, draw };
+  return { refresh, draw, identities, get networks() { return data?.networks; } };
 }

@@ -144,7 +144,7 @@ function radioAddress(r) {
   return (
     radioId(short, 16) ||
     radioId(r.meta, 16) ||
-    identities.get(senderKey(r)) ||
+    senderIdentities().get(senderKey(r)) ||
     short
   );
 }
@@ -3101,10 +3101,10 @@ const liveZigbee = () =>
 const networkChannel = (src) =>
   saved[src]?.channel ||
   (src === "Zigbee2MQTT" && liveZigbee()[0]?.channel) ||
+  (page === "airtime" && airtime.networks?.[src]) ||
   streamNetworks?.[src] ||
   counts?.networks?.[src] ||
-  progress?.networks?.[src] ||
-  historyNetworks?.[src];
+  progress?.networks?.[src];
 const link = () => (paused ? cur()?.audio : feed.audio);
 const nearHop = (fc) => link()?.channels.some((v) => Math.abs(v - fc) <= 1);
 const channelNumber = (x) =>
@@ -3145,8 +3145,10 @@ const groupTitle = (ch) =>
 // A live minute may contain only short addresses. Keep a separate, bounded
 // index of identity observations, never add its counts to the selected period.
 let identities = new Map(),
-  historyNetworks,
   nextIdentityRefresh = 0;
+// Resolve the historical view from the selected period, without importing
+// older address assignments into the live 24-hour index or vice versa.
+const senderIdentities = () => page === "airtime" ? airtime.identities : identities;
 function remember(rows, index = identities) {
   for (const r of rows) {
     if (r.wifi) continue;
@@ -3166,7 +3168,7 @@ async function refreshIdentities() {
     demo ||
     document.hidden ||
     Date.now() < nextIdentityRefresh ||
-    !["monitor", "devices", "topology", "airtime"].includes(page)
+    !["monitor", "devices", "topology"].includes(page)
   )
     return;
   nextIdentityRefresh = Date.now() + 300000;
@@ -3175,16 +3177,13 @@ async function refreshIdentities() {
     const index = new Map();
     remember(history.senders, index);
     remember(progress?.senders || [], index);
-    historyNetworks = history.networks;
     identities = index;
   } catch {
     // Do not keep old address assignments indefinitely during an outage.
     identities.clear();
-    historyNetworks = null;
     nextIdentityRefresh = Date.now() + 30000;
   }
   if (page === "devices" && counts) drawTalkers();
-  if (page === "airtime") airtime.draw();
   if (page === "monitor" && progress) paintNow();
 }
 // A bridge/devices export has short addresses but usually no PAN. Use a
@@ -3206,7 +3205,7 @@ function observedPans() {
     if (!known.size) continue;
     const prefix = channel + "-";
     const pans = new Set();
-    for (const [key, ieee] of identities) {
+    for (const [key, ieee] of senderIdentities()) {
       const pan = key.slice(prefix.length, prefix.length + 4);
       if (key.startsWith(prefix) && pan !== "FFFF" && known.has(ieee))
         pans.add(pan);
@@ -3353,7 +3352,7 @@ function associationReason(r, label) {
       label.tag +
       (label.tag === "Possible match" ? " · No confirmed network ID." : "")
     );
-  const prior = identities.get(senderKey(r));
+  const prior = senderIdentities().get(senderKey(r));
   if (r.channel && (prior === "" || r.meta === ""))
     return "Conflicting IEEE addresses for this sender. Automatic matching paused.";
   const devices = networksFor(r.channel).flatMap(
@@ -3388,7 +3387,7 @@ function lookup(r, pans = observedPans()) {
 }
 function automaticMatch(r, pans) {
   const [pan, short] = r.id.split("/");
-  const prior = identities.get(senderKey(r));
+  const prior = senderIdentities().get(senderKey(r));
   if (r.channel && (r.meta === "" || prior === "")) return null;
   const direct = r.channel && (radioId(r.meta, 16) || radioId(short, 16));
   if (direct && prior && direct !== prior) return null;
@@ -3446,7 +3445,7 @@ function missingNames(rows, channel, pan) {
       !r.id.startsWith(pan + "/")
     )
       continue;
-    const prior = identities.get(senderKey(r));
+    const prior = senderIdentities().get(senderKey(r));
     if (prior === "" || r.meta === "") conflict++;
     else if (r.meta || prior || r.id.split("/")[1].length === 16) ieee++;
     else short++;
@@ -3765,8 +3764,8 @@ function openSender(r) {
     (wifiCaption(r) ? " · " + wifiCaption(r) : "") +
     (r.channel && r.meta
       ? " · IEEE " + r.meta
-      : r.channel && identities.get(key)
-        ? " · Recent IEEE " + identities.get(key)
+      : r.channel && senderIdentities().get(key)
+        ? " · Recent IEEE " + senderIdentities().get(key)
         : "");
   $("deviceOptions").replaceChildren();
   for (const k of r.wifi ? [] : networksFor(r.channel)) {
