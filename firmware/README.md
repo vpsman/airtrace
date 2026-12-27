@@ -36,7 +36,9 @@ python3 poe/test_ota.py
 
 The build produces a merged USB image and a signed application for OTA updates. The tests check buffer rotation, transport, the image layout and simulated updates. An intentional signature failure for a corrupted image is expected in the test output. Check the final test result.
 
-**Validation status.** We cross-compiled the standard and wideband profiles for the ESP32-S3 with pinned dependencies. Signature verification, image checksums, five host tests and ten OTA client tests passed. On 27 December 2026, two ESP32-S3 receivers installed an earlier signed wideband build over the air. Both confirmed their new slots after live I/Q and wideband sweeps and Wi-Fi connection reuse. Hardware rollback, power loss and v6 receiver accuracy remain unverified.
+**Validation status.** We cross-compiled the standard and wideband profiles for the ESP32-S3 with pinned dependencies. Signature verification, image checksums, five host tests and ten OTA client tests passed.
+
+On 27 December 2026 (UTC), two ESP32-S3 receivers installed the signed wideband build with Wi-Fi counters v6 over the air. Both passed live I/Q, phase and Wi-Fi checks before confirmation. The v6 probes covered channels 1–13 and returned timing for all 325 frames observed across both trials. One receiver missed its first wideband report after confirmation. It then passed an I/Q check and two complete wideband sweeps. Both resumed alternating sweeps and batched Wi-Fi collection. The dashboard ranked estimated Wi-Fi airtime alongside BLE and 802.15.4 and retained earlier counts. These checks confirm collection. Hardware rollback, power loss and timing accuracy against an independent receiver remain unverified.
 
 Keep `keys/`, `build-poe/` and all images private. See [Wi-Fi activity](../docs/guide.md#wi-fi-activity) to enable optional discovery of additional clients.
 
