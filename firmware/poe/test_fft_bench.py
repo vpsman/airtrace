@@ -25,7 +25,7 @@ class Bench(unittest.TestCase):
             report = fft.decode(frame, 2415, shots)
             self.assertEqual(len(report['start_us']), shots)
             self.assertEqual(report['peak'][0], 2 / fft.SCALE)
-            for bad in [frame[:-1], frame[:24] + bytes(4) + frame[28:], frame[:-2] + b'\\xff\\xff']:
+            for bad in [frame[:-1], frame[:24] + bytes(4) + frame[28:], frame[:-2] + b'\xff\xff']:
                 with self.assertRaises(ValueError):
                     fft.decode(bad, 2415, shots)
             with self.assertRaises(ValueError):

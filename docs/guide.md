@@ -22,7 +22,7 @@ The collector requests 250 kS/s complex unsigned I/Q. It tunes 418 times from 24
 
 ### Balance spectrum and packet scans
 
-For comparable measurements, give every location the same channel list and timing. This example focuses packet decoding on two Zigbee networks while still measuring energy across the entire band. On receivers with [phase firmware](#most-active-senders) and [Wi-Fi counters](#wi-fi-activity), merge these settings into the collector configuration and restart it. Keep your existing network labels and Wi-Fi options. Run `airtrace airtrace.toml --check` to validate the configuration before restarting. This reads the configuration without opening the database or connecting to any receivers. Omit the Wi-Fi `receivers` list to include every receiver.
+For comparable measurements, give every location the same channel list and timing. This example focuses packet decoding on two Zigbee networks while still measuring energy across the entire band. On receivers with [phase firmware](#most-active-senders) and [Wi-Fi counters](#wi-fi-activity), merge these settings into the collector configuration and restart it. Keep your existing network labels and Wi-Fi options. Before restarting, validate a source installation with `target/release/airtrace airtrace.toml --check`. For the Debian package, run `sudo -u airtrace /usr/bin/airtrace /etc/airtrace/airtrace.toml --check`. This reads the configuration without opening the database or connecting to any receivers. Omit the Wi-Fi `receivers` list to include every receiver.
 
 ```toml
 [talkers]
@@ -69,11 +69,11 @@ Wideband rows in `/api/frames` include `wideband` timing statistics. The collect
 
 ### Alternating complete sweeps
 
-Set `wideband_sweeps = 1` and `whole_sweeps = true` in a receiver block to run a full wideband scan, the configured packet rounds, a full I/Q scan and the packet rounds again. Packet listening replaces the usual 250 ms pause. A failed scan discards its partial data, runs packet rounds and moves on to the other scan type. Keep this option off for older firmware or if shorter maximum packet gaps matter more than finishing each spectrum in one pass.
+Set `wideband_sweeps = 1` and `whole_sweeps = true` in a receiver block to run a full wideband scan, the configured packet rounds, a full I/Q scan and the packet rounds again. Packet listening replaces the usual 250 ms pause. A failed scan discards its partial data, runs packet rounds and moves on to the other scan type. If the scan and all listeners fail, the collector allows at least six seconds for the packet rounds and retry delay together. Keep this option off for older firmware or if shorter maximum packet gaps matter more than finishing each spectrum in one pass.
 
 With `channels = [15, 25, 26]` under `[talkers]` and all 13 Wi-Fi channels, one packet round visits BLE 37 and Zigbee 15, Wi-Fi 1–4, BLE 38 and Zigbee 25, Wi-Fi 5–8, then BLE 39 together with Zigbee 26 and Wi-Fi 9–13. Channel 26 uses the existing 2480 MHz window. Explicitly set `zigbee_dwell_ms = 500` for the same duration as BLE.
 
-For firmware reporting `wifi_reused` in `/status`, set `wifi_batch = true` in that receiver block to share a connection within each Wi-Fi group. Each channel retains its own 400 ms report. A broken shared connection makes the collector retry the unfinished channel separately. The counter advances for every additional successful report on a connection.
+For firmware reporting `wifi_reused` in `/status`, set `wifi_batch = true` in that receiver block to share a connection within each Wi-Fi group. Each channel retains its own 400 ms report. A broken shared connection makes the collector retry the unfinished channel separately. Each retry uses the current tracking settings. The counter advances for every additional successful report on a connection.
 
 ## Devices and signals
 

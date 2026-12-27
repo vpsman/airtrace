@@ -202,28 +202,27 @@ Use the four-group alternative if short I/Q completion time is more important.
 
 ### Possible follow-up for split I/Q
 
-1. Enable Zigbee 26 in the shared channel list and verify one 2480 MHz
-   capture per round with independent BLE and Zigbee counts. Keep 15 and 25
-   assigned to their current networks.
-2. Add a collector option for the eight rounds. Save per-group times and
+The collector already supports Zigbee 26 alongside BLE 39 in a single
+2480 MHz window and separate Wi-Fi reports over one connection with
+`wifi_batch`. The eight-group I/Q schedule below remains a replay model.
+
+1. Add a collector option for the eight rounds. Save per-group times and
    coverage as each block arrives. Publish the wideband scans immediately.
    Keep partial I/Q data separate from full spectra. Use acquisition times
    for burst correlation. Never fill missing bins from an earlier cycle.
-3. On a stream failure, mark the affected block incomplete, serve the next
+2. On a stream failure, mark the affected block incomplete, serve the next
    packet windows on time and retry only the missing work when the radio
    recovers. Test dropped connections, malformed reports and recovery on
    the simulator. Keep the existing schedule available for rollback.
-4. Compare B with its own baseline over matched periods with A unchanged.
+3. Compare B with its own baseline over matched periods with A unchanged.
    Record every scheduled and completed window, per-channel revisit percentiles,
    overflow deltas, drop counters, full-band coverage and valid decodes per
    listening second. Keep fault intervals in the trial results. Check the
    same metrics on A before retaining the new schedule at both sites.
-5. To recover the extra connection time, test reducing the four post-sweep
+4. To recover the extra connection time, test reducing the four post-sweep
    pauses first. Saving 75 ms each would offset six 50 ms connections.
-   If needed, benchmark a firmware command that returns separate Wi-Fi
-   reports for several channels on one connection. Preserve per-channel
-   timestamps, settling, counter resets and discovery metadata. Compare
-   actual listening seconds per hour before claiming unchanged coverage.
+   Compare actual listening seconds per hour with Wi-Fi batching enabled
+   before claiming unchanged coverage.
 
 ## Earlier single-core baseline, 27 December 2026
 

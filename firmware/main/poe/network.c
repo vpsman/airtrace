@@ -114,7 +114,7 @@ static bool wifi_command(receiver_t *rx, uint32_t value) {
 static bool commands(int fd, receiver_t *rx) {
     // A Wi-Fi header ends the command stream. While a partial I/Q write
     // drains, leave the following bytes for read_bounded().
-    if (rx->wifi) return true;
+    if (rx->wifi || rx->wifi_count) return true;
 #ifdef AIRTRACE_WIDEBAND
     if (rx->spectrum) return true;
 #endif
@@ -131,7 +131,7 @@ static bool commands(int fd, receiver_t *rx) {
         // Airtrace extension. An ordinary rtl_tcp sample-rate request
         // must never switch to a different wire format.
 #ifdef AIRTRACE_WIDEBAND
-        if (!rx->wifi_count && rx->cmd[0] == 0xe7) {
+        if (rx->cmd[0] == 0xe7) {
             rx->spectrum = value & 0xffff;
             rx->shots = value >> 16;
             return (rx->shots == 240 || rx->shots == FFT_SHOTS) &&
@@ -140,11 +140,11 @@ static bool commands(int fd, receiver_t *rx) {
 #endif
         // Prefix a bounded sequence of otherwise ordinary Wi-Fi commands.
         if (rx->cmd[0] == 0xe8) {
-            if (rx->wifi_count || value < 2 || value > 13) return false;
+            if (value < 2 || value > 13) return false;
             rx->wifi_count = value;
-            continue;
+            return true;
         }
-        if (rx->wifi_count || (rx->cmd[0] >= 0xe2 && rx->cmd[0] <= 0xe6))
+        if (rx->cmd[0] >= 0xe2 && rx->cmd[0] <= 0xe6)
             return wifi_command(rx, value);
         if (rx->cmd[0] == 0xe1 && value >= 2402 && value <= 2480) {
             rx->hz = value * 1000000u;
@@ -230,17 +230,17 @@ static void serve_receiver(int fd) {
             return;
         }
 #endif
-        if (!offset && rx.wifi) {
+        if (!offset && (rx.wifi || rx.wifi_count)) {
             if (active) poe_radio_stop();
             unsigned count = rx.wifi_count ? rx.wifi_count : 1;
             for (unsigned i = 0; i < count; i++) {
-                if (i) {
-                    // No I/Q or stale inventory between consecutive reports.
+                if (count > 1) {
+                    // Bound every command after the prefix, including the first.
                     rx = (receiver_t){0};
                     if (!read_bounded(fd, rx.cmd, sizeof(rx.cmd))) return;
                     uint32_t value;
                     memcpy(&value, rx.cmd + 1, sizeof(value));
-                    if (!wifi_command(&rx, ntohl(value)) || !send_header(fd, 0)) return;
+                    if (!wifi_command(&rx, ntohl(value)) || (i && !send_header(fd, 0))) return;
                 }
                 // The producer is stopped. The v2 report can span several idle slots.
                 uint8_t *out = (uint8_t *)&poe_iq.block;

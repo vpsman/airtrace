@@ -298,6 +298,9 @@ channels = {list(range(1,14)) if whole else [1]}
                 s.sendall(b'AT-FFT02' + bytes(10))
             if whole:
                 packets(disconnect=0)
+                with urlopen(f'http://127.0.0.1:{port}/api/status', timeout=2) as reply:
+                    health = json.load(reply)['health'][0]
+                assert health['connected'] and health['error'] and health['progress'] == 0
             iq(fail=whole)
             with connect(struct.pack('>BHH', 0xe7, 720, 2406)):
                 with urlopen(f'http://127.0.0.1:{port}/api/frames', timeout=2) as reply:
@@ -322,6 +325,55 @@ channels = {list(range(1,14)) if whole else [1]}
                     print('PASS: rotating Zigbee survey across whole sweeps and failures')
             print('PASS: whole sweeps, shared BLE/Zigbee, Wi-Fi batching, fallback and I/Q fault'
                   if whole else 'PASS: wideband, scheduled I/Q, invalid report fallback and recovery')
+        finally:
+            p.terminate()
+            p.wait(5)
+
+
+def batch_stop():
+    with tempfile.TemporaryDirectory() as directory, listen() as server, listen() as sock:
+        port = sock.getsockname()[1]
+        sock.close()
+        server.settimeout(4)
+        config = Path(directory) / 'stop.toml'
+        txt = (ROOT / 'airtrace.example.toml').read_text().split('[[receiver]]')[0]
+        config.write_text(txt.replace('8787', str(port)) + f"""
+[[receiver]]
+name = "B"
+address = "127.0.0.1:{server.getsockname()[1]}"
+wideband_sweeps = 1
+whole_sweeps = true
+wifi_batch = true
+[wifi]
+channels = [1, 2, 3, 4, 5, 6]
+broadcast_names = true
+roaming = true
+""")
+
+        def tracking(action):
+            body = dict(action=action, session="1" * 32)
+            if action == "start":
+                body.update(clients=["02:00:00:00:00:02"], aps=["02:00:00:00:00:01"])
+            req = Request(f'http://127.0.0.1:{port}/api/wifi/roaming', json.dumps(body).encode(),
+                          headers={"Content-Type":"application/json","X-Airtrace-Roaming":"2"})
+            with urlopen(req, timeout=2) as reply:
+                return json.load(reply)["active"]
+
+        p = subprocess.Popen([APP, config], cwd=directory)
+        try:
+            with server.accept()[0] as s:
+                s.settimeout(3)
+                assert exact(s, 5)[0] == 0xe7
+                assert tracking("start")
+            with server.accept()[0] as s:
+                s.settimeout(3)
+                assert exact(s, 10) == bytes.fromhex("e800000002 e400010101")
+                assert exact(s, 12) == bytes.fromhex("020000000002 020000000001")
+                assert not tracking("stop")
+            with server.accept()[0] as s:
+                s.settimeout(3)
+                assert exact(s, 5) == bytes.fromhex("e300000001")
+            print('PASS: batch retry respects Stop tracking')
         finally:
             p.terminate()
             p.wait(5)
@@ -589,6 +641,7 @@ def run():
 
 
 if __name__ == '__main__':
+    batch_stop()
     hybrid_sweeps()
     hybrid_sweeps(True)
     hybrid_sweeps(True, survey=True)

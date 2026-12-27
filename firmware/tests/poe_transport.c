@@ -26,8 +26,8 @@ static uint8_t output[12 + 2 * IQ_BLOCK_BYTES];
 static uint8_t request[] = {0, 0, 1, 1, 6, 2,0,0,0,0,1, 2,0,0,0,0,2};
 static size_t consumed;
 static uint8_t batch[] = {0xe8,0,0,0,2, 0xe6,0,0,0,6, 0xe2,0,0,0,11};
-static bool batching;
-static int64_t esp_timer_get_time(void) { return polls * 100; }
+static bool batching, stall_first;
+static int64_t esp_timer_get_time(void) { return polls * (stall_first ? 10000 : 100); }
 static void vTaskDelay(unsigned ticks) { assert(ticks == 1); }
 
 static size_t poe_wifi_report(unsigned ch, bool names, wifi_inventory_t inv, uint8_t *out, size_t cap) {
@@ -68,6 +68,10 @@ static int control(void *data, size_t n) {
     static const uint8_t command[] = {2, 0, 1, 0xe8, 0x48}; // 125000
     assert(n && ++polls < 500);
     if (batching) {
+        if (stall_first && consumed == 7) {
+            errno = EAGAIN;
+            return -1;
+        }
         assert(consumed < sizeof(batch));
         *(uint8_t *)data = batch[consumed++];
         return 1;
@@ -119,6 +123,11 @@ int main(void) {
     serve_receiver(0);
     assert(!starts && received == 12 && consumed == 5);
     batch[4] = 2;
+    stall_first = true;
+    consumed = received = polls = writes = 0;
+    serve_receiver(0);
+    assert(!starts && received == 12 && consumed == 7 && polls >= 55 && polls < 60);
+    stall_first = false;
     batch[10] = 1;
     consumed = received = polls = writes = 0;
     serve_receiver(0);

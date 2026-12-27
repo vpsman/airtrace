@@ -251,26 +251,32 @@ pub fn collect_channels(
     let state = &a.radios[i];
     let mut stream = None;
     for (index, &ch) in channels.iter().enumerate() {
-        let scope = roaming::current(a);
-        let discover = cfg.discover_receivers.contains(&r.name)
-            && scope.as_ref().is_some_and(|s| s.discovery_enabled());
-        // A discovery-only session needs no inventory. Other receivers
-        // continue to collect ordinary counters until there are managed pairs.
-        let scope = scope.filter(|s| discover || s.has_pairs());
         let first = r.wifi_batch && index == 0 && channels.len() > 1;
-        let mut request = Vec::new();
-        if first {
-            request.extend([0xe8, 0, 0, 0, channels.len() as u8]);
-        }
-        if let Some(scope) = &scope {
-            scope.send(&mut request, ch, discover)?;
-        } else {
-            request.extend([if cfg.broadcast_names { 0xe3 } else { 0xe2 }, 0, 0, 0, ch]);
-        }
         state.lock().unwrap().tuning = Some(2407 + 5 * ch as u16);
-        let sample = |s: &mut TcpStream, data: &[u8]| -> Result<Window> {
-            s.write_all(data)?;
-            decode_report(s, i, ch, scope.as_deref(), discover)
+        let sample = |s: &mut TcpStream, prefix: bool| -> Result<Window> {
+            // Tracking may have stopped or changed while a failed batch was in flight.
+            let scope = roaming::current(a);
+            let discover = cfg.discover_receivers.contains(&r.name)
+                && scope.as_ref().is_some_and(|s| s.discovery_enabled());
+            let scope = scope.filter(|s| discover || s.has_pairs());
+            let mut request = Vec::new();
+            if prefix {
+                request.extend([0xe8, 0, 0, 0, channels.len() as u8]);
+            }
+            if let Some(scope) = &scope {
+                scope.send(&mut request, ch, discover)?;
+            } else {
+                request.extend([if cfg.broadcast_names { 0xe3 } else { 0xe2 }, 0, 0, 0, ch]);
+            }
+            s.write_all(&request)?;
+            let mut w = decode_report(s, i, ch, scope.as_deref(), discover)?;
+            if let Some(scope) = scope {
+                roaming::record(a, &scope, &w);
+                for row in &mut w.rows {
+                    row.bssid = None;
+                }
+            }
+            Ok(w)
         };
         let result = (|| {
             if first || stream.is_some() {
@@ -280,26 +286,17 @@ pub fn collect_channels(
                     Some(s) => s,
                     None => connect(r.address)?,
                 };
-                if let Ok(w) = sample(&mut s, &request) {
+                if let Ok(w) = sample(&mut s, first) {
                     stream = Some(s);
                     return Ok(w);
                 }
             }
             // Older firmware closes after one report. Finish this group with
             // ordinary single requests, without a sequence prefix.
-            sample(
-                &mut connect(r.address)?,
-                if first { &request[5..] } else { &request },
-            )
+            sample(&mut connect(r.address)?, false)
         })();
         state.lock().unwrap().tuning = None;
-        let mut w = result.map_err(|e| anyhow::anyhow!("Wi-Fi ch {ch} · {e}"))?;
-        if let Some(scope) = scope {
-            roaming::record(a, &scope, &w);
-            for row in &mut w.rows {
-                row.bssid = None;
-            }
-        }
+        let w = result.map_err(|e| anyhow::anyhow!("Wi-Fi ch {ch} · {e}"))?;
         let mut live = a.live.lock().unwrap();
         while live.wifi.len() >= 512
             || live
