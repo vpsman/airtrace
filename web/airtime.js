@@ -21,6 +21,7 @@ function createAirtime() {
   const shortDate = (t) => dateTime(t).slice(0, -3);
   const eligible = (r) => metric === "count" || r.band !== "audio";
   const wifiTiming = (r) => metric === "us" && r.band === "wifi";
+  const displayChannel = (r) => wifiTiming(r) ? r.timed_channel : r.channel;
   const sampled = (r) => wifiTiming(r) ? r.timed_ms : r.ms;
   const matches = (r) => eligible(r) && (!band.value || band.value === r.band ||
     (r.band === "zigbee" && band.value === String(r.channel)));
@@ -129,7 +130,7 @@ function createAirtime() {
     r.key = rowKey(r);
     r.subtitle = r.wifi ? (r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client") :
       r.channel ? "802.15.4" : "Bluetooth LE";
-    const channel = wifiTiming(r) ? r.timed_channel : r.channel;
+    const channel = displayChannel(r);
     if (channel) r.subtitle += " · Ch " + channel;
     if (wifiTiming(r)) r.subtitle += " · Est.";
     if (label?.tag === "Possible match") r.subtitle += " · Possible match";
@@ -147,11 +148,13 @@ function createAirtime() {
     const frames = sum(wifi.map((r) => r.count)), timed = sum(wifi.map((r) => r.timed || 0));
     const timingEnabled = data.coverage.some((c) => c.band === "wifi" && c.timed_ms?.some(Boolean));
     const note = $("airWifi");
-    note.hidden = (band.value && band.value !== "wifi") || (!frames && !data.wifi_dropped);
+    note.hidden = (band.value && band.value !== "wifi") ||
+      (!frames && !data.wifi_dropped && !data.wifi_timing_errors);
     note.textContent = "Wi-Fi · " + number(timed) + " of " + number(frames) + " frames timed." +
       (frames && !timingEnabled ? " Estimates need receiver firmware v6 and wifi_airtime enabled." :
-        timed < frames ? " Older or unsupported frames contribute counts only." : "") +
-      (data.wifi_dropped ? " Receiver limits dropped " + number(data.wifi_dropped) + " more." : "");
+        timed < frames ? " Untimed frames contribute counts only." : "") +
+      (data.wifi_dropped ? " Receiver limits dropped " + number(data.wifi_dropped) + " more." : "") +
+      (data.wifi_timing_errors ? " Invalid timing records ignored · " + number(data.wifi_timing_errors) + "." : "");
     senderCount = candidates.length + sum(others.map((r) => r.senders));
     ranked = candidates.slice(0, data.limit);
     ranked.forEach((r, i) => {
@@ -208,7 +211,8 @@ function createAirtime() {
       return arc;
     }).join("");
     const ratio = second && first[metric] / second[metric];
-    const single = metric === "us" ? "Only timed sender" : "Only sender heard";
+    const single = metric === "us" && (!band.value || band.value === "wifi")
+      ? "Only timed sender" : "Only sender heard";
     const comparison = !second ? single : ratio === 1 ? "Tied for first" :
       ratio < 1.05 ? "Just ahead of #2" : +ratio.toFixed(1) + "× the runner-up";
     $("airLeader").innerHTML = `
@@ -368,7 +372,7 @@ function createAirtime() {
     const key = e.target.closest("button")?.dataset.sender;
     if (key && !streamer) {
       const sender = ranked.find((r) => r.key === key);
-      if (sender) openSender(sender, data);
+      if (sender) openSender({ ...sender, channel: displayChannel(sender) }, data);
     }
   };
   return { refresh, draw };

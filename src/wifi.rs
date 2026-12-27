@@ -69,6 +69,8 @@ pub struct Window {
     dropped: u16,
     #[serde(skip)]
     timing: bool,
+    #[serde(skip)]
+    timing_errors: u16,
     rows: Vec<Entry>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -93,8 +95,15 @@ struct Entry {
 
 impl Window {
     pub fn record_history(&self, db: &rusqlite::Connection) -> Result<()> {
-        let sample =
-            airtime::Sample::wifi(db, self.at, self.ch, self.ms, self.timing, self.dropped)?;
+        let sample = airtime::Sample::wifi(
+            db,
+            self.at,
+            self.ch,
+            self.ms,
+            self.timing,
+            self.dropped,
+            self.timing_errors,
+        )?;
         for row in &self.rows {
             sample.add(
                 if row.ap { "ap" } else { "client" },
@@ -184,6 +193,7 @@ fn decode_report(
         ms,
         dropped: word(&buf, 14),
         timing,
+        timing_errors: 0,
         rows: Vec::new(),
     };
     for _ in 0..count {
@@ -216,6 +226,7 @@ fn decode_report(
             {
                 (timed, us)
             } else {
+                w.timing_errors += 1;
                 (0, 0)
             }
         } else {
@@ -359,7 +370,12 @@ pub fn collect_channels(
         })();
         state.lock().unwrap().finish_window(result.is_ok());
         let w = result.map_err(|e| {
-            let hint = if r.wifi_airtime {
+            // An older receiver can close on the timing bit. Preserve
+            // ordinary network errors without suggesting a firmware change.
+            let protocol_error = e
+                .downcast_ref::<std::io::Error>()
+                .is_none_or(|err| err.kind() == std::io::ErrorKind::UnexpectedEof);
+            let hint = if r.wifi_airtime && protocol_error {
                 " · wifi_airtime requires Wi-Fi counter firmware v6"
             } else {
                 ""
@@ -498,6 +514,7 @@ mod tests {
             mixed.extend_from_slice(&valid[28..]);
             mixed[55] = 2;
             let w = timed(&mixed).unwrap();
+            assert_eq!(w.timing_errors, 1);
             assert_eq!((w.rows[0].timed, w.rows[0].us), (0, 0));
             assert_eq!((w.rows[0].data, w.rows[0].beacons), (2, 1));
             assert_eq!((w.rows[1].timed, w.rows[1].us), (2, 2000));
@@ -549,6 +566,7 @@ mod tests {
             ms: 400,
             dropped: 2,
             timing: false,
+            timing_errors: 0,
             rows: vec![],
         };
         let quiet = w.clone();

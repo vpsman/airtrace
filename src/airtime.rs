@@ -34,7 +34,8 @@ impl<'a> Sample<'a> {
     // Keep the original hourly schema readable by counts-only installations.
     // Wi-Fi has no identity metadata. Its meta counter holds timing-capable
     // milliseconds on coverage rows and timed frame counts on sender rows.
-    // Older rows have NULL there. Coverage frames count receiver overflow.
+    // Older rows have NULL there. On empty-ID coverage rows the frames and
+    // us counters track dropped frames and rejected timing records respectively.
     pub fn wifi(
         db: &'a Connection,
         at: u64,
@@ -42,18 +43,20 @@ impl<'a> Sample<'a> {
         ms: u16,
         timing: bool,
         dropped: u16,
+        timing_errors: u16,
     ) -> Result<Self> {
         let hour = at / HOUR * HOUR;
         db.prepare_cached(
-            "INSERT INTO airtime VALUES(?,'wifi',?,'','',?,?,0,?,?)
+            "INSERT INTO airtime VALUES(?,'wifi',?,'','',?,?,?,?,?)
              ON CONFLICT DO UPDATE SET ms=ms+excluded.ms,frames=frames+excluded.frames,
-             last=max(last,excluded.last),meta=coalesce(meta,0)+excluded.meta",
+             us=us+excluded.us,last=max(last,excluded.last),meta=coalesce(meta,0)+excluded.meta",
         )?
         .execute(params![
             hour,
             ch,
             ms,
             dropped,
+            timing_errors,
             at,
             if timing { ms } else { 0 }
         ])?;
@@ -215,6 +218,30 @@ impl Group {
     }
 }
 
+// Validate sender observations against the original hourly samples. One
+// chart interval can span many hours, only some of which were monitored.
+struct Coverage {
+    hourly: Vec<bool>,
+    intervals: Vec<u64>,
+    total: u64,
+}
+
+impl Coverage {
+    fn new(hours: u64, size: usize) -> Self {
+        Self {
+            hourly: vec![false; hours as usize],
+            intervals: vec![0; size],
+            total: 0,
+        }
+    }
+
+    fn add(&mut self, hour: usize, slot: usize, ms: u64) {
+        self.hourly[hour] = ms > 0;
+        self.intervals[slot] += ms;
+        self.total += ms;
+    }
+}
+
 fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> {
     // Align bins to UTC boundaries, keeping both partial edges of the rolling window.
     let hours = days * 24;
@@ -226,9 +253,10 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
             .unwrap_or_else(|| days.div_ceil(48) * 24);
     let origin = start / step * step;
     let size = ((now - origin) / step + 1) as usize;
-    let mut coverage = BTreeMap::<(String, u16), Vec<u64>>::new();
-    let mut wifi_ms = BTreeMap::<u16, Vec<u64>>::new();
+    let mut coverage = BTreeMap::<(String, u16), Coverage>::new();
+    let mut wifi_ms = BTreeMap::<u16, Coverage>::new();
     let mut wifi_dropped = 0;
+    let mut wifi_timing_errors = 0;
     let mut groups = BTreeMap::<(String, u16), Group>::new();
     // Bring each sender's hours together before trimming finished senders.
     // Empty role/ID sorts coverage first. ID before channel combines Wi-Fi tunings.
@@ -256,7 +284,9 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         if !enabled {
             continue;
         }
-        let slot = ((r.get::<_, u64>(0)? - origin) / step) as usize;
+        let at: u64 = r.get(0)?;
+        let hour = ((at - start) / HOUR) as usize;
+        let slot = ((at - origin) / step) as usize;
         let id: String = r.get(4)?;
         let wifi = band == "wifi";
         let meta: Option<String> = r.get(9)?;
@@ -267,11 +297,17 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         };
         if id.is_empty() {
             if wifi {
-                wifi_ms.entry(ch).or_insert_with(|| vec![0; size])[slot] += timed;
+                wifi_ms
+                    .entry(ch)
+                    .or_insert_with(|| Coverage::new(hours, size))
+                    .add(hour, slot, timed);
                 wifi_dropped += r.get::<_, u64>(6)?;
+                wifi_timing_errors += r.get::<_, u64>(7)?;
             }
-            coverage.entry((band, ch)).or_insert_with(|| vec![0; size])[slot] +=
-                r.get::<_, u64>(5)?;
+            coverage
+                .entry((band, ch))
+                .or_insert_with(|| Coverage::new(hours, size))
+                .add(hour, slot, r.get(5)?);
             continue;
         }
         // A Wi-Fi transmitter can be heard on several overlapping channels.
@@ -281,7 +317,10 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         // Coverage and observations are written atomically. If a database
         // is incomplete, isolate orphaned samples instead of failing every
         // radio or producing rates with a zero denominator.
-        let Some(ms) = coverage.get(&(band.clone(), ch)).filter(|ms| ms[slot] > 0) else {
+        let Some(ms) = coverage
+            .get(&(band.clone(), ch))
+            .filter(|ms| ms.hourly[hour])
+        else {
             continue;
         };
         let group = groups.entry((band, key_ch)).or_default();
@@ -304,16 +343,16 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         let mut us: u64 = r.get(7)?;
         let frames = sender.channels.entry(ch).or_default();
         if *frames == 0 {
-            sender.ms += ms.iter().sum::<u64>();
+            sender.ms += ms.total;
         }
         *frames += n;
         sender.count += n;
         sender.last = sender.last.max(r.get(8)?);
         if wifi {
-            if let Some(samples) = wifi_ms.get(&ch).filter(|v| timed > 0 && v[slot] > 0) {
+            if let Some(samples) = wifi_ms.get(&ch).filter(|v| timed > 0 && v.hourly[hour]) {
                 let timed_frames = sender.timed_channels.entry(ch).or_default();
                 if *timed_frames == 0 {
-                    sender.timed_ms += samples.iter().sum::<u64>();
+                    sender.timed_ms += samples.total;
                 }
                 *timed_frames += timed;
                 sender.timed += timed;
@@ -369,9 +408,9 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
     let samples: Vec<_> = coverage
         .into_iter()
         .map(|((band, channel), ms)| {
-            let mut row = json!({ "band":band, "channel":channel,"ms":ms });
+            let mut row = json!({ "band":band, "channel":channel,"ms":ms.intervals });
             if band == "wifi" {
-                row["timed_ms"] = json!(wifi_ms.remove(&channel));
+                row["timed_ms"] = json!(wifi_ms[&channel].intervals);
             }
             row
         })
@@ -379,7 +418,8 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
     Ok(
         json!({"now":now, "start":start, "origin":origin, "step":step, "size":size, "coverage":samples,
         "networks":cfg.talkers.as_ref().map(|c| &c.networks),
-        "limit":LIMIT, "wifi_dropped":wifi_dropped, "others":others, "senders":items}),
+        "limit":LIMIT, "wifi_dropped":wifi_dropped, "wifi_timing_errors":wifi_timing_errors,
+        "others":others, "senders":items}),
     )
 }
 
@@ -606,18 +646,19 @@ mod tests {
                 .unwrap();
         }
         for _ in 0..2 {
-            Sample::wifi(&db.0, now, 1, 400, true, 3)
+            Sample::wifi(&db.0, now, 1, 400, true, 3, 1)
                 .unwrap()
                 .add("ap", "A", 5, 320, now, Some(&"4".into()))
                 .unwrap();
         }
-        Sample::wifi(&db.0, now, 1, 400, true, 0).unwrap();
-        Sample::wifi(&db.0, now, 1, 400, false, 0)
+        Sample::wifi(&db.0, now, 1, 400, true, 0, 0).unwrap();
+        Sample::wifi(&db.0, now, 1, 400, false, 0, 0)
             .unwrap()
             .add("ap", "A", 2, 0, now, Some(&"0".into()))
             .unwrap();
         let report = history(&db.0, &cfg, now, 1).unwrap();
         assert_eq!(report["wifi_dropped"], 6);
+        assert_eq!(report["wifi_timing_errors"], 2);
         assert_eq!(report["coverage"][0]["timed_ms"][22], 0);
         assert_eq!(report["coverage"][0]["timed_ms"][23], 1200);
         let row = &report["senders"][0];
@@ -638,24 +679,30 @@ mod tests {
         let mut cfg = example();
         cfg.wifi = Some(toml::from_str("channels=[1,6,11]").unwrap());
         let db = Store::open(":memory:").unwrap();
-        let now = now();
-        for ch in [1, 6, 11] {
-            Sample::wifi(&db.0, now, ch, 400, true, 0)
+        // All three hours share one four-hour chart interval. Only the
+        // first hour has timing, and the last has no coverage at all.
+        let now = 24_003 * HOUR;
+        for at in [now - 2 * HOUR, now - HOUR, now] {
+            Sample::wifi(&db.0, at, 1, 400, true, 0, 0)
                 .unwrap()
-                .add("ap", "A", 3, 800, now, Some(&"2".into()))
+                .add("ap", "A", 3, 800, at, Some(&"2".into()))
                 .unwrap();
         }
-        db.0.execute("DELETE FROM airtime WHERE id='' AND ch=1", [])
+        db.0.execute("DELETE FROM airtime WHERE id='' AND t=?", [now])
             .unwrap();
-        db.0.execute("UPDATE airtime SET meta=NULL WHERE id='' AND ch=6", [])
-            .unwrap();
-        let report = history(&db.0, &cfg, now, 1).unwrap();
+        db.0.execute(
+            "UPDATE airtime SET meta=NULL WHERE id='' AND t=?",
+            [now - HOUR],
+        )
+        .unwrap();
+        let report = history(&db.0, &cfg, now, 7).unwrap();
         let row = &report["senders"][0];
         assert_eq!(row["count"], 6);
         assert_eq!(row["ms"], 800);
         assert_eq!(row["timed"], 2);
         assert_eq!(row["timed_ms"], 400);
         assert_eq!(row["us"], 800);
+        assert_eq!(row["series"]["41"], json!([6, 800]));
     }
 
     #[test]
@@ -664,7 +711,7 @@ mod tests {
         cfg.wifi = Some(toml::from_str("channels=[1]").unwrap());
         let db = Store::open(":memory:").unwrap();
         let now = now();
-        let sample = Sample::wifi(&db.0, now, 1, 400, true, 0).unwrap();
+        let sample = Sample::wifi(&db.0, now, 1, 400, true, 0, 0).unwrap();
         for i in 0..=LIMIT {
             sample.add("ap", &i.to_string(), 5, 0, now, None).unwrap();
             sample

@@ -172,6 +172,7 @@ try {
   await p.selectOption("#airBand", "zigbee");
   assert(await p.isHidden("#airSampling"));
   assert.equal(await p.innerText(".airRing strong"), "100%");
+  assert.match(await p.innerText(".airWinner"), /Only sender heard/);
   assert.deepEqual(detailed, []);
   await p.click("[data-page=devices]");
   await p.click('#ranking [data-label="15-1234/5678"]');
@@ -233,7 +234,7 @@ try {
   // A mixed time range can still have a Wi-Fi leader. Untimed frames
   // never dilute the per-frame estimate or extend its sample denominator.
   await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
-    start: now - 7200000, now, size: 2, step: 3600000, networks: {}, wifi_dropped: 3,
+    start: now - 7200000, now, size: 2, step: 3600000, networks: {}, wifi_dropped: 3, wifi_timing_errors: 2,
     coverage: [{ band: "wifi", channel: 1, ms: [3000, 2000], timed_ms: [0, 2000] }],
     senders: [light, { band: "wifi", wifi: "ap", id: "02:00:00:00:00:01", channel: 6,
       timed_channel: 1, count: 1200, timed: 600, us: 900000, ms: 5000, timed_ms: 2000,
@@ -243,10 +244,14 @@ try {
   await p.waitForSelector('.airWinner:has-text("Wi-Fi AP")');
   assert.equal(await p.innerText(".airRing strong"), "75%");
   assert.match(await p.innerText("#airWifi"), /600 of 1,200 frames timed.*dropped 3/);
+  assert.match(await p.innerText("#airWifi"), /Invalid timing records ignored · 2/);
   assert.match(await rows.first().innerText(), /Ch 1/);
   assert.equal(await rows.first().locator(".airSpeed").innerText(), "450.00");
   await rows.first().click();
   assert.match(await p.innerText("#airRows"), /1.5 ms per timed frame/);
+  await p.click("#airRows button[data-sender]");
+  assert.match(await p.innerText("#senderId"), /Wi-Fi AP · Ch 1 ·/);
+  await p.click("#cancelLabel");
   await p.selectOption("#airBand", "wifi");
   assert.match(await p.innerText(".airWinner"), /Only timed sender/);
   const gap = p.locator(".airBars .gap");
@@ -257,6 +262,10 @@ try {
   await p.click('[data-metric="count"]');
   assert.equal(await p.locator(".airBars .gap").count(), 0);
   assert.equal(await p.innerText(".airWinner b"), "1,200 frames");
+  assert.match(await rows.first().innerText(), /Ch 6/);
+  await p.click("#airRows button[data-sender]");
+  assert.match(await p.innerText("#senderId"), /Wi-Fi AP · Ch 6 ·/);
+  await p.click("#cancelLabel");
   assert.deepEqual(errors, []);
   console.log("PASS airtime ranking, trends, periods, search, labels, navigation and privacy");
 } finally {
