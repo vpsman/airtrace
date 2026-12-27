@@ -41,6 +41,7 @@ const Profiles = (() => {
       "version",
       "networks",
       "overrides",
+      "receiverDescriptions",
       "wifiGroups",
       "myAps",
       "apGroups",
@@ -48,6 +49,16 @@ const Profiles = (() => {
       "preferences",
     ]);
     check(p.format === "airtrace" && p.version === 1);
+    if (p.receiverDescriptions !== undefined) {
+      const descriptions = p.receiverDescriptions;
+      check(record(descriptions) && Object.keys(descriptions).length <= 8);
+      for (const [receiver, value] of Object.entries(descriptions))
+        check(
+          receiver.trim() && typeof value === "string" &&
+          value.length > 0 && value.length <= 64 && value === value.trim() &&
+          !/[\u0000-\u001f\u007f]/.test(value),
+        );
+    }
     if (p.wifiGroups !== undefined) {
       check(record(p.wifiGroups));
       for (const [id, group] of Object.entries(p.wifiGroups))

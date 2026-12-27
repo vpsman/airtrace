@@ -113,6 +113,7 @@ def run():
         receivers = [listen(), listen(), listen()]
         plans = [set() for _ in receivers]
         txt = (ROOT / "airtrace.example.toml").read_text().replace('8787', str(port))
+        txt = txt.replace('# description = "Living room"', 'description = "Living room"')
         txt = 'allowed_hosts = ["airtrace.example.invalid"]\n' + txt
         txt += '\n[[receiver]]\nname="Receiver C"\naddress="127.0.0.1:1236"\n'
         for i, s in enumerate(receivers):
@@ -227,6 +228,10 @@ def run():
             assert fetch(f'frames?before={frames[0]["t"]}') == frames[:1]
             assert fetch(f'frames?after={frames[0]["t"]}')[0] == frames[1]
             demo = fetch('status?demo=true')
+            live = fetch('status')['receivers']
+            assert live[0]['name'] == 'Receiver A' and live[0]['description'] == 'Living room'
+            assert 'description' not in live[1]
+            assert all('description' not in r for r in demo['receivers'])
             assert [r['name'] for r in demo['receivers']] == ['Demo A', 'Demo B']
             assert len(demo['health']) == 2 and all(not h['error'] for h in demo['health'])
             assert not demo['roaming'] and demo['mqtt'] == 'Disabled' and demo['days'] == 1

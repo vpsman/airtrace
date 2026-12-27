@@ -195,9 +195,25 @@ if (streamer) {
   window.addEventListener("pagehide", conceal);
 }
 
-const receiverName = (i) =>
-  streamer ? "Receiver " + letter(i) : rx(i)?.name || "Removed receiver";
-const listenerName = (receiver) => (streamer ? "Receiver" : receiver);
+function receiverDescription(r) {
+  const local = profile.receiverDescriptions;
+  return local && Object.hasOwn(local, r.name)
+    ? local[r.name]
+    : r.description?.trim() || "";
+}
+function receiverName(i) {
+  if (streamer) return "Receiver " + letter(i);
+  const r = rx(i);
+  if (!r) return "Removed receiver";
+  const description = receiverDescription(r);
+  return description ? r.name + " - " + description : r.name;
+}
+function listenerName(receiver) {
+  if (streamer) return "Receiver";
+  if (!info) return receiver;
+  const i = info.receivers.findIndex((r) => r.name === receiver);
+  return i < 0 ? receiver : receiverName(i);
+}
 function profileSummary(p) {
   const n = Object.values(p.networks).reduce(
     (total, net) => total + (net?.devices?.length || 0),
@@ -270,6 +286,8 @@ window.addEventListener("storage", (e) => {
   const changed =
     next.preferences.liveInterval !== profile.preferences.liveInterval;
   const groupsChanged = JSON.stringify(next.apGroups) !== JSON.stringify(profile.apGroups);
+  const descriptionsChanged =
+    JSON.stringify(next.receiverDescriptions) !== JSON.stringify(profile.receiverDescriptions);
   profile = next;
   saved = profile.networks;
   labels = profile.overrides;
@@ -292,6 +310,15 @@ window.addEventListener("storage", (e) => {
   }
   if (info) {
     initMap();
+    if (descriptionsChanged && !streamer) {
+      refreshReceiverLabels();
+      if ($("dialog").open) {
+        for (const [i, input] of $("receiverFields").querySelectorAll("input").entries()) {
+          if (input.value === input.defaultValue)
+            input.value = input.defaultValue = receiverDescription(rx(i));
+        }
+      }
+    }
     if (page === "map") mapData();
     if (page === "devices") {
       showDevices();
@@ -460,6 +487,7 @@ async function api(path, o = {}) {
     data.receivers.forEach((r, i) => {
       r.name = "Receiver " + letter(i);
       r.address = "Address hidden";
+      delete r.description;
     });
     data.health.forEach((h) => {
       if (h.error) h.error = "Receiver unavailable";
@@ -505,7 +533,64 @@ $("range").onchange = () => {
 $("layer").onchange = draw;
 $("protocol").onchange = channels;
 $("close").onclick = () => $("dialog").close();
+function showReceiverFields() {
+  $("receiverMessage").textContent = "";
+  $("receiverForm").hidden = !info || streamer || profileError;
+  if ($("receiverForm").hidden) return;
+  $("receiverFields").innerHTML = info.receivers.map((r, i) =>
+    `<label><span><b class="dot" style="color:${colors[i]}"></b>${esc(r.name)}</span>
+      <input maxlength="64" autocomplete="off" aria-describedby="receiverHelp"
+        value="${esc(receiverDescription(r))}" placeholder="${esc(r.description || "Location or description")}"></label>`,
+  ).join("");
+}
+function refreshReceiverLabels() {
+  info.receivers.forEach((r, i) => {
+    $("layer").options[i + 1].text = receiverName(i);
+    $("pins").children[i].title = receiverName(i);
+  });
+  render();
+  if (page === "monitor" && progress) paintNow();
+  if (page === "events" && evt.length)
+    $("eventList").innerHTML = evt.map(eventHTML).join("");
+  if (page === "devices") {
+    drawTalkers();
+    showSignals();
+  }
+  if ($("dialog").open) showSystem();
+}
+$("receiverForm").oninput = () => ($("receiverMessage").textContent = "");
+$("receiverForm").onsubmit = (e) => {
+  e.preventDefault();
+  if (streamer || !info || profileError) return;
+  const fields = $("receiverFields").querySelectorAll("input");
+  const descriptions = new Map();
+  info.receivers.forEach((r, i) => {
+    const input = fields[i];
+    const value = input.value === input.defaultValue
+      ? receiverDescription(r)
+      : input.value.trim();
+    if (value && value !== r.description?.trim()) descriptions.set(r.name, value);
+  });
+  try {
+    updateProfile({ receiverDescriptions: Object.fromEntries(descriptions) });
+  } catch {
+    $("receiverMessage").textContent = "Could not save. Check the descriptions and browser storage.";
+    return;
+  }
+  refreshReceiverLabels();
+  showReceiverFields();
+  $("receiverMessage").textContent = demo ? "Saved for this demo." : "Saved in this browser.";
+};
+$("editReceivers").onclick = () => {
+  $("settings").click();
+  $("receiverFields").querySelector("input")?.focus();
+};
 $("settings").onclick = () => {
+  showReceiverFields();
+  showSystem();
+  $("dialog").showModal();
+};
+function showSystem() {
   $("backupSummary").textContent = streamer ? "" : profileSummary(profile);
   $("system").innerHTML = !info
     ? "Waiting for server status."
@@ -513,8 +598,7 @@ $("settings").onclick = () => {
  <b>Receiver connections</b>${info.receivers.map((r, i) => `<p>${name(i)} · ${esc(r.address)}<br>${esc(info.health[i].error || (info.health[i].connected ? "Receiving" : "Waiting"))}</p>`).join("")}
  <b>Measurements</b><p>50 kHz bins · busy at +${info.busy} dB · alert at +${info.threshold} dB above the median of each sweep. Relative power only. Live receivers use automatic gain.</p><b>Home Assistant</b><p>MQTT · ${esc(info.mqtt)}. Change receiver addresses and MQTT settings in the server TOML configuration.</p>
  <b>History</b><p>${info.days} days retained on the server. Times use your browser’s local timezone.</p>`;
-  $("dialog").showModal();
-};
+}
 function stop() {
   playing = false;
   $("play").textContent = "Play";
@@ -735,11 +819,24 @@ async function tick() {
   busy = true;
   try {
     const first = !info;
+    const previous = info?.receivers;
     info = await api("status");
     refreshIdentities();
-    if (first) {
-      info.receivers.forEach((r, i) => $("layer").add(new Option(r.name, i)));
+    if (first || JSON.stringify(previous) !== JSON.stringify(info.receivers)) {
+      const layer = $("layer");
+      const selected = previous?.[layer.value]?.name;
+      layer.length = 1;
+      info.receivers.forEach((r, i) => {
+        layer.add(new Option(receiverName(i), i));
+        if (r.name === selected) layer.value = i;
+      });
+      $("editReceivers").hidden = streamer || profileError;
       initMap();
+      if ($("dialog").open) {
+        showReceiverFields();
+        showSystem();
+      }
+      if (!first) refreshReceiverLabels();
     }
     $("notice").hidden = true;
     if (!paused && info.last && info.last !== cur()?.t) {
@@ -2180,7 +2277,7 @@ function channelLabel(mhz) {
   );
 }
 function listenerStatus(r, i) {
-  const label = streamer ? "Receiver " + letter(i) : r.receiver;
+  const label = streamer ? "Receiver " + letter(i) : listenerName(r.receiver);
   const state = r.tuning
     ? `${channelLabel(r.tuning)} · ${r.tuning} MHz`
     : r.error
@@ -2750,7 +2847,7 @@ function initMap() {
     const b = document.createElement("button");
     b.className = "pin";
     b.textContent = letter(i);
-    b.title = rx(i).name;
+    b.title = receiverName(i);
     b.style.setProperty("--c", colors[i]);
     const place = () => {
       b.style.left = p[0] + "%";

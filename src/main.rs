@@ -57,6 +57,8 @@ struct Config {
 #[serde(deny_unknown_fields)]
 struct Receiver {
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
     address: SocketAddr,
 }
 impl Config {
@@ -87,6 +89,14 @@ impl Config {
                         .any(|v| v.address == r.address || v.name == r.name),
                 "Unique receiver names and addresses required"
             );
+            if let Some(description) = &r.description {
+                ensure!(
+                    !description.trim().is_empty()
+                        && description.encode_utf16().count() <= 64
+                        && !description.chars().any(char::is_control),
+                    "Receiver descriptions must be a single line of up to 64 characters"
+                );
+            }
         }
         ensure!(
             (1..=365).contains(&self.retention_days),
@@ -128,6 +138,7 @@ fn demo_config() -> &'static Config {
             .enumerate()
             .map(|(i, name)| Receiver {
                 name: name.into(),
+                description: None,
                 address: ([127, 0, 0, 1], 1234 + i as u16).into(),
             })
             .collect(),

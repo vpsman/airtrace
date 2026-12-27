@@ -57,6 +57,7 @@ An example receiver block using a documentation address follows. Replace the add
 ```toml
 [[receiver]]
 name = "Receiver A"
+description = "Living room" # optional dashboard label
 address = "192.0.2.10:1234"
 ```
 
