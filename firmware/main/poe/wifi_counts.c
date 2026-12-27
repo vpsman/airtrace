@@ -15,9 +15,20 @@ static void statistics(void *buf, wifi_promiscuous_pkt_type_t type) {
     const wifi_promiscuous_pkt_t *pkt = buf;
     if (pkt->rx_ctrl.rx_state != 0) return;
     portENTER_CRITICAL(&lock);
-    if (listening && pkt->rx_ctrl.channel == listening)
-        count_wifi(&counts, pkt->payload, pkt->rx_ctrl.sig_len,
-                   (esp_timer_get_time() - started) / 1000);
+    const wifi_pkt_rx_ctrl_t *rx = &pkt->rx_ctrl;
+    if (listening && rx->channel == listening) {
+        wifi_stat_t *s = count_wifi(&counts, pkt->payload, rx->sig_len,
+                                    (esp_timer_get_time() - started) / 1000);
+        if (s && counts.inventory.airtime) {
+            unsigned us = wifi_airtime_us(rx->sig_len, rx->sig_mode, rx->rate, rx->mcs,
+                                          rx->cwb, rx->sgi, rx->aggregation, rx->stbc,
+                                          rx->fec_coding);
+            if (us) {
+                s->timed++;
+                s->us += us;
+            }
+        }
+    }
     portEXIT_CRITICAL(&lock);
 }
 
@@ -29,7 +40,8 @@ static void put16(uint8_t *p, unsigned v) {
 // Called with the receiver lock held after CPU1 has returned the sample banks.
 size_t poe_wifi_report(unsigned ch, bool names, wifi_inventory_t inv, uint8_t *out, size_t cap) {
     if (inv.automatic) names = true;
-    if (!ch || ch > 13 || cap < 16 + (names ? 48 : 16) * WIFI_ROWS || !poe_wifi_tune(ch)) return 0;
+    size_t row_size = (names ? 48 : 16) + (inv.airtime ? 6 : 0);
+    if (!ch || ch > 13 || cap < 16 + row_size * WIFI_ROWS || !poe_wifi_tune(ch)) return 0;
     if (esp_wifi_set_promiscuous_rx_cb(statistics) != ESP_OK) return 0;
     vTaskDelay(pdMS_TO_TICKS(8));
     portENTER_CRITICAL(&lock);
@@ -47,7 +59,7 @@ size_t poe_wifi_report(unsigned ch, bool names, wifi_inventory_t inv, uint8_t *o
     const char *version = inv.automatic ? "AT-WIFI5" : inv.discover ? "AT-WIFI4" :
                           inv.clients ? "AT-WIFI3" : names ? "AT-WIFI2" : "AT-WIFI1";
     memcpy(out, version, 8);
-    put16(out + 8, ch);
+    put16(out + 8, ch | (inv.airtime ? 0x80 : 0));
     put16(out + 10, WIFI_DWELL_MS);
     put16(out + 12, counts.n);
     put16(out + 14, counts.dropped);
@@ -64,6 +76,12 @@ size_t poe_wifi_report(unsigned ch, bool names, wifi_inventory_t inv, uint8_t *o
         put16(p + 14, s->last_ms);
         if (inv.clients && s->role == 2) p[7] = s->ap_slot;
         used += 16;
+        if (inv.airtime) {
+            put16(p + 16, s->timed);
+            put16(p + 18, s->us >> 16);
+            put16(p + 20, s->us);
+            used += 6;
+        }
         if (inv.automatic && s->role == 2 && wifi_unicast(s->bssid)) {
             p[7] = 6;
             memcpy(out + used, s->bssid, 6);

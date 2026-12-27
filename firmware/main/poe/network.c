@@ -87,6 +87,10 @@ typedef struct {
 } receiver_t;
 
 static bool wifi_command(receiver_t *rx, uint32_t value) {
+    // Bit 7 of the channel octet requests timing without changing the
+    // inventory mode or any legacy request/report layout.
+    rx->inv.airtime = (value & 0x80) != 0;
+    value &= ~0x80u;
     if ((rx->cmd[0] == 0xe2 || rx->cmd[0] == 0xe3) && value >= 1 && value <= 13) {
         rx->names = rx->cmd[0] == 0xe3;
         rx->wifi = value;

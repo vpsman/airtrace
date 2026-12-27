@@ -67,6 +67,8 @@ pub struct Window {
     pub ch: u8,
     ms: u16,
     dropped: u16,
+    #[serde(skip)]
+    timing: bool,
     rows: Vec<Entry>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -77,6 +79,11 @@ struct Entry {
     beacons: u16,
     retries: u16,
     offset: u16,
+    // Persist timing only in the hourly totals.
+    #[serde(skip)]
+    timed: u16,
+    #[serde(skip)]
+    us: u32,
     // None means there was no usable beacon. Empty means explicitly hidden.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ssid: Option<String>,
@@ -86,15 +93,16 @@ struct Entry {
 
 impl Window {
     pub fn record_history(&self, db: &rusqlite::Connection) -> Result<()> {
-        let sample = airtime::Sample::new(db, self.at, "wifi", self.ch.into(), self.ms.into())?;
+        let sample =
+            airtime::Sample::wifi(db, self.at, self.ch, self.ms, self.timing, self.dropped)?;
         for row in &self.rows {
             sample.add(
                 if row.ap { "ap" } else { "client" },
                 &row.id,
                 u64::from(row.data) + u64::from(row.beacons),
-                0,
+                row.us.into(),
                 self.at + u64::from(row.offset),
-                None,
+                Some(&row.timed.to_string()),
             )?;
         }
         Ok(())
@@ -108,12 +116,21 @@ fn mac(bytes: &[u8]) -> String {
         .collect::<Vec<_>>()
         .join(":")
 }
+// v6 echoes the timing bit in the channel field. Keep each inventory
+// mode's marker and validation, including for batched replies.
+fn wire_channel(ch: u8, timing: bool) -> u8 {
+    if timing {
+        ch | 0x80
+    } else {
+        ch
+    }
+}
 fn word(b: &[u8], i: usize) -> u16 {
     u16::from_be_bytes([b[i], b[i + 1]])
 }
 #[cfg(test)]
 fn decode(s: &mut impl Read, rx: usize, ch: u8) -> Result<Window> {
-    decode_report(s, rx, ch, None, false)
+    decode_report(s, rx, ch, None, false, false)
 }
 fn decode_report(
     s: &mut impl Read,
@@ -121,6 +138,7 @@ fn decode_report(
     ch: u8,
     scope: Option<&roaming::Scope>,
     discover: bool,
+    timing: bool,
 ) -> Result<Window> {
     let mut buf = [0; 1440];
     s.read_exact(&mut buf[..12])?;
@@ -156,7 +174,7 @@ fn decode_report(
     let ms = word(&buf, 10);
     let count = word(&buf, 12);
     ensure!(
-        word(&buf, 8) == ch as u16 && ms == 400 && count <= 80,
+        word(&buf, 8) == u16::from(wire_channel(ch, timing)) && ms == 400 && count <= 80,
         "Invalid Wi-Fi report"
     );
     let mut w = Window {
@@ -165,6 +183,7 @@ fn decode_report(
         ch,
         ms,
         dropped: word(&buf, 14),
+        timing,
         rows: Vec::new(),
     };
     for _ in 0..count {
@@ -185,6 +204,21 @@ fn decode_report(
                 && (buf[6] == 1 || beacons == 0),
             "Invalid Wi-Fi counters"
         );
+        let (timed, us) = if timing {
+            s.read_exact(&mut buf[16..22])?;
+            let timed = word(&buf, 16);
+            let us = u32::from_be_bytes(buf[18..22].try_into().unwrap());
+            ensure!(
+                u32::from(timed) <= frames
+                    && us >= u32::from(timed)
+                    && us <= u32::from(timed) * 33_000
+                    && us <= 500_000,
+                "Invalid Wi-Fi timing"
+            );
+            (timed, us)
+        } else {
+            (0, 0)
+        };
         let id = mac(&buf[..6]);
         let mut bssid = None;
         let ssid = match buf[7] {
@@ -237,6 +271,8 @@ fn decode_report(
             beacons,
             retries,
             offset,
+            timed,
+            us,
         });
     }
     Ok(w)
@@ -280,13 +316,20 @@ pub fn collect_channels(
             if prefix {
                 request.extend([0xe8, 0, 0, 0, channels.len() as u8]);
             }
+            let channel = wire_channel(ch, r.wifi_airtime);
             if let Some(scope) = &scope {
-                scope.send(&mut request, ch, discover)?;
+                scope.send(&mut request, channel, discover)?;
             } else {
-                request.extend([if cfg.broadcast_names { 0xe3 } else { 0xe2 }, 0, 0, 0, ch]);
+                request.extend([
+                    if cfg.broadcast_names { 0xe3 } else { 0xe2 },
+                    0,
+                    0,
+                    0,
+                    channel,
+                ]);
             }
             s.write_all(&request)?;
-            let mut w = decode_report(s, i, ch, scope.as_deref(), discover)?;
+            let mut w = decode_report(s, i, ch, scope.as_deref(), discover, r.wifi_airtime)?;
             if let Some(scope) = scope {
                 roaming::record(a, &scope, &w);
                 for row in &mut w.rows {
@@ -422,6 +465,34 @@ mod tests {
         assert_eq!(w.rows[0].data, 2);
     }
     #[test]
+    fn timing_requires_a_matching_flag_and_complete_valid_counters() {
+        let mut input = b"RTL0........AT-WIFI2".to_vec();
+        input.extend([0, 0x86, 1, 144, 0, 1, 0, 0]);
+        input.extend([2, 0, 0, 0, 0, 1, 1, 4, 0, 2, 0, 1, 0, 0, 0, 33]);
+        let report = |n: u16, us: u32| {
+            let mut bytes = input.clone();
+            bytes.extend(n.to_be_bytes());
+            bytes.extend(us.to_be_bytes());
+            bytes.extend(b"Test");
+            bytes
+        };
+        let timed = |b: &[u8]| decode_report(&mut &b[..], 0, 6, None, false, true);
+        let mut valid = report(2, 2000);
+        let w = timed(&valid).unwrap();
+        assert!(w.timing);
+        assert_eq!((w.rows[0].timed, w.rows[0].us), (2, 2000));
+        assert_eq!(w.rows[0].ssid.as_deref(), Some("Test"));
+        assert!(timed(&report(0, 0)).is_ok());
+        for (n, us) in [(4, 100), (1, 0), (0, 99), (1, 40000)] {
+            assert!(timed(&report(n, us)).is_err());
+        }
+        assert!(timed(&valid[..49]).is_err());
+        assert!(decode(&mut valid.as_slice(), 0, 6).is_err());
+        valid[21] = 6;
+        assert!(timed(&valid).is_err());
+    }
+
+    #[test]
     fn broadcast_hidden_missing_and_invalid_names() {
         let report = |role, beacons, len, tail: &[u8]| {
             let mut b = b"RTL0........AT-WIFI2".to_vec();
@@ -461,6 +532,7 @@ mod tests {
             ch: 1,
             ms: 400,
             dropped: 2,
+            timing: false,
             rows: vec![],
         };
         let quiet = w.clone();
@@ -472,6 +544,8 @@ mod tests {
                 beacons: if ap { 4 } else { 0 },
                 retries: 1,
                 offset: 300,
+                us: 0,
+                timed: 0,
                 ssid: None,
                 bssid: None,
             });

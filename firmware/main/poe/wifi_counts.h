@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdbool.h>
+#include "wifi_airtime.h"
 
 // Fixed-size telemetry only. Discard the frame before leaving the driver callback.
 // Only the advertised SSID of a normal beacon is eligible for display.
@@ -16,6 +17,7 @@ typedef struct {
     unsigned clients, aps;
     bool discover; // v4 inventory slots
     bool automatic; // v5 observed BSSID
+    bool airtime;   // v6 timed frames and estimated microseconds
 } wifi_inventory_t;
 
 static inline bool wifi_unicast(const uint8_t *id) {
@@ -55,7 +57,8 @@ typedef struct {
         uint8_t ssid[WIFI_SSID_MAX]; // AP beacon
         uint8_t bssid[6];           // client uplink in automatic mode
     };
-    uint16_t data, beacons, retries, last_ms;
+    uint16_t data, beacons, retries, last_ms, timed;
+    uint32_t us;
 } wifi_stat_t;
 typedef struct {
     wifi_inventory_t inventory;
@@ -80,17 +83,17 @@ static inline void wifi_beacon_name(wifi_stat_t *r, const uint8_t *h, size_t n) 
     r->ssid_len = len;
 }
 
-static inline void count_wifi(wifi_counts_t *c, const uint8_t *h, size_t n, unsigned ms) {
-    if (n < 28 || ms >= WIFI_DWELL_MS || (h[0] & 3) || (h[10] & 1)) return;
+static inline wifi_stat_t *count_wifi(wifi_counts_t *c, const uint8_t *h, size_t n, unsigned ms) {
+    if (n < 28 || ms >= WIFI_DWELL_MS || (h[0] & 3) || (h[10] & 1)) return NULL;
     const unsigned ds = h[1] & 3;
     bool beacon = h[0] == 0x80 && ds == 0;
-    if (!beacon && ((h[0] & 12) != 8 || (ds != 1 && ds != 2))) return;
+    if (!beacon && ((h[0] & 12) != 8 || (ds != 1 && ds != 2))) return NULL;
     const uint8_t role = ds == 1 ? 2 : 1; // Infrastructure uplink or AP.
     unsigned i = 0;
     while (i < c->n && (role != c->row[i].role || memcmp(h + 10, c->row[i].mac, 6))) i++;
     if (i == WIFI_ROWS) {
         if (c->dropped < UINT16_MAX) c->dropped++;
-        return;
+        return NULL;
     }
     wifi_stat_t *r = &c->row[i];
     if (i == c->n) {
@@ -118,4 +121,5 @@ static inline void count_wifi(wifi_counts_t *c, const uint8_t *h, size_t n, unsi
     }
     if (h[1] & 8) r->retries++;
     r->last_ms = ms;
+    return r;
 }

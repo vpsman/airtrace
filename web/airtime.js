@@ -19,7 +19,9 @@ function createAirtime() {
   const share = (v) => v < 0.0005 ? "&lt;0.1%" :
     v > 0.9995 && v < 1 ? "&gt;99.9%" : +(v * 100).toFixed(1) + "%";
   const shortDate = (t) => dateTime(t).slice(0, -3);
-  const eligible = (r) => metric === "count" || ["zigbee", "ble"].includes(r.band);
+  const eligible = (r) => metric === "count" || r.band !== "audio";
+  const wifiTiming = (r) => metric === "us" && r.band === "wifi";
+  const sampled = (r) => wifiTiming(r) ? r.timed_ms : r.ms;
   const matches = (r) => eligible(r) && (!band.value || band.value === r.band ||
     (r.band === "zigbee" && band.value === String(r.channel)));
 
@@ -31,14 +33,14 @@ function createAirtime() {
       document.title = "Airtrace · " + titles.airtime;
     }
     $("airScope").textContent = air
-      ? "Decoded 802.15.4 and Bluetooth LE airtime. Wi-Fi and audio report frames only."
+      ? "802.15.4, Bluetooth LE and estimated Wi-Fi airtime. Each receiver counts independently."
       : "Sampled frame counts across all radios. Each receiver counts independently.";
     for (const b of $("airMetric").children)
       b.setAttribute("aria-pressed", b.dataset.metric === metric);
     const selected = band.value;
     band.replaceChildren(new Option("All radios", ""), new Option("802.15.4", "zigbee"),
-      new Option("Bluetooth LE", "ble"));
-    if (!air) band.append(new Option("Wi-Fi", "wifi"), new Option("Wireless audio", "audio"));
+      new Option("Bluetooth LE", "ble"), new Option("Wi-Fi", "wifi"));
+    if (!air) band.append(new Option("Wireless audio", "audio"));
     for (const ch of info?.zigbee_channels || [])
       band.add(new Option("802.15.4 · Ch " + ch, ch));
     band.value = selected;
@@ -90,6 +92,7 @@ function createAirtime() {
     data = null;
     $("airReport").hidden = true;
     $("airDates").textContent = "";
+    $("airWifi").hidden = true;
     message.textContent = "Loading sender history…";
     message.hidden = false;
     next = 0;
@@ -126,7 +129,9 @@ function createAirtime() {
     r.key = rowKey(r);
     r.subtitle = r.wifi ? (r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client") :
       r.channel ? "802.15.4" : "Bluetooth LE";
-    if (r.channel) r.subtitle += " · Ch " + r.channel;
+    const channel = wifiTiming(r) ? r.timed_channel : r.channel;
+    if (channel) r.subtitle += " · Ch " + channel;
+    if (wifiTiming(r)) r.subtitle += " · Est.";
     if (label?.tag === "Possible match") r.subtitle += " · Possible match";
     r.icon = r.wifi ? (r.wifi === "ap" ? "wifi" : "client") : r.channel ? "mesh" : "bluetooth";
   }
@@ -137,7 +142,16 @@ function createAirtime() {
     const pans = observedPans(data);
     const candidates = data.senders.filter((r) => matches(r) && r[metric] > 0)
       .sort((a, b) => b[metric] - a[metric] || b.last - a.last);
-    const others = (data.others || []).filter(matches);
+    const others = (data.others || []).filter((r) => matches(r) && r[metric] > 0);
+    const wifi = data.senders.concat(data.others || []).filter((r) => r.band === "wifi");
+    const frames = sum(wifi.map((r) => r.count)), timed = sum(wifi.map((r) => r.timed || 0));
+    const timingEnabled = data.coverage.some((c) => c.band === "wifi" && c.timed_ms?.some(Boolean));
+    const note = $("airWifi");
+    note.hidden = (band.value && band.value !== "wifi") || (!frames && !data.wifi_dropped);
+    note.textContent = "Wi-Fi · " + number(timed) + " of " + number(frames) + " frames timed." +
+      (frames && !timingEnabled ? " Estimates need receiver firmware v6 and wifi_airtime enabled." :
+        timed < frames ? " Older or unsupported frames contribute counts only." : "") +
+      (data.wifi_dropped ? " Receiver limits dropped " + number(data.wifi_dropped) + " more." : "");
     senderCount = candidates.length + sum(others.map((r) => r.senders));
     ranked = candidates.slice(0, data.limit);
     ranked.forEach((r, i) => {
@@ -148,12 +162,13 @@ function createAirtime() {
     $("airReport").hidden = !ranked.length;
     message.hidden = !!ranked.length;
     if (!ranked.length) {
-      message.textContent = !info.zigbee_channels && metric === "us"
-        ? "Enable [talkers] to collect decoded airtime. Choose Frames to see other radios."
+      message.textContent = metric === "us" && frames && !timed && !note.hidden
+        ? "Choose Frames for Wi-Fi counts. No Wi-Fi frames have timing data in this period."
         : "No senders recorded for this selection yet. History starts with new listening windows after upgrading.";
       return;
     }
-    const times = candidates.map((r) => r.ms).concat(others.flatMap((r) => [r.min_ms, r.max_ms]));
+    const times = candidates.map(sampled).concat(others.flatMap((r) =>
+      wifiTiming(r) ? [r.min_timed_ms, r.max_timed_ms] : [r.min_ms, r.max_ms]));
     $("airSampling").hidden = Math.max(...times) <= 2 * Math.min(...times);
     $("airSampling").textContent = "Listening time varies. Totals favour longer scans. " +
       "Compare " + (metric === "us" ? "airtime" : "frames") + " per sampled second in the sender list.";
@@ -228,7 +243,7 @@ function createAirtime() {
     const inspecting = !tip.hidden;
     const columns = amounts.map((amount, i) => {
       const from = Math.max(start, origin + i * step), to = Math.min(now, origin + (i + 1) * step);
-      const gap = !coverage.some((c) => c.ms[i] > 0);
+      const gap = !coverage.some((c) => sampled(c)?.[i] > 0);
       const label = shortDate(from) + " – " + shortDate(to);
       const details = groups.map((g, index) =>
         `<span style="--tone:${tone(index)}"><i></i>${esc(g.name)} <b>${value(g.values[i])}</b></span>`).join("");
@@ -236,24 +251,25 @@ function createAirtime() {
         details + `<span class="airTipTotal">Total <b>${value(amount)}</b></span>`);
       const segments = groups.map((g, index) => g.values[i] ?
         `<i style="height:${g.values[i] / max * 100}%;background:${tone(index)}"></i>` : "").join("");
-      return { html, bar: `<button data-slot="${i}" tabindex="${i ? -1 : 0}" class="${gap ? "gap" : ""}"
+      return { html, bar: `<button data-bucket="${origin + i * step}" tabindex="${i ? -1 : 0}" class="${gap ? "gap" : ""}"
         aria-label="${label} · ${gap ? "No samples" : value(amount) + " " + unit}">${segments}</button>` };
     });
     const labels = Array.from({ length: 5 }, (_, i) => {
       const slot = Math.round(i * (size - 1) / 4);
       const t = Math.max(start, origin + slot * step);
-      return `<span>${days === 1 ? clock(t).slice(0, 5) : dateTime(t).split(" ").slice(0, 2).join(" ")}</span>`;
+      return `<span style="grid-column:${slot + 1}">${days === 1 ? clock(t).slice(0, 5) : dateTime(t).split(" ").slice(0, 2).join(" ")}</span>`;
     });
     const scale = [max, max / 2, 0].map((n) =>
       `<span>${n ? metric === "us" ? duration(n) : compact.format(n) : "0"}</span>`);
     $("airLegend").innerHTML = groups.map((g, i) =>
       `<span style="--tone:${tone(i)}"><i></i>${esc(g.name)}</span>`).join("");
     inspect = (b) => {
-      if (!b || !columns[b.dataset.slot]) {
+      const column = b && columns[(Number(b.dataset.bucket) - origin) / step];
+      if (!column) {
         tip.hidden = true;
         return;
       }
-      tip.innerHTML = columns[+b.dataset.slot].html;
+      tip.innerHTML = column.html;
       tip.hidden = false;
       const panel = $("airTrend").getBoundingClientRect();
       const bar = b.getBoundingClientRect();
@@ -264,12 +280,19 @@ function createAirtime() {
       tip.style.top = x >= 6 ? "" : above ? -tip.offsetHeight + "px" : "100%";
       tip.style.left = (x < 6 ? room / 2 : x) + "px";
     };
-    plot.onpointerover = (e) => inspect(e.target.closest("button"));
+    plot.onpointerover = (e) => inspect(e.target.closest("button") || plot.querySelector("button:focus-visible"));
     plot.onpointerleave = () => inspect(plot.querySelector("button:focus-visible"));
+    const focused = plot.querySelector("button:focus");
     refreshButtons(plot, `<div class="airAxis">${scale.join("")}</div>
       <div class="airBars">${columns.map((c) => c.bar).join("")}</div>
-      <div class="airTicks">${labels.join("")}</div>`);
-    if (inspecting) inspect(plot.querySelector("button:focus") || plot.querySelector("button:hover"));
+      <div class="airTicks" style="grid-template-columns:repeat(${size},minmax(0,1fr))">${labels.join("")}</div>`);
+    // refreshButtons follows absolute UTC buckets. If the selected interval
+    // expired, keep keyboard focus at the nearest edge of the window.
+    if (focused && !focused.isConnected && document.activeElement === document.body) {
+      const edge = Number(focused.dataset.bucket) < origin ? "first" : "last";
+      plot.querySelector(".airBars button:" + edge + "-child").focus({ preventScroll: true });
+    }
+    if (inspecting) inspect(plot.querySelector("button:hover") || plot.querySelector("button:focus"));
     else tip.hidden = true;
     plot.onkeydown = (e) => {
       if (e.key === "Escape") tip.hidden = true;
@@ -284,7 +307,7 @@ function createAirtime() {
 
   function row(r) {
     const amount = r[metric], color = tone(r.rank - 1), air = metric === "us";
-    const perSecond = (air ? amount : amount * 1000) / r.ms;
+    const perSecond = (air ? amount : amount * 1000) / sampled(r);
     const series = Array.from({ length: data.size }, (_, i) => r.series[i]?.[air ? 1 : 0] || 0);
     const peak = Math.max(...series);
     const pattern = series.map((v) => `<i style="height:${100 * v / peak}%"></i>`).join("");
@@ -293,8 +316,9 @@ function createAirtime() {
       !streamer && !r.audio && displayId(r),
       "Last heard " + shortDate(r.last),
       "Peak interval " + shortDate(peakTime) + " · " + value(peak) + (air ? "" : " frames"),
-      duration(r.ms * 1000) + " sampled",
-      air && duration(r.us / r.count) + " per frame",
+      duration(sampled(r) * 1000) + " sampled",
+      r.wifi && number(r.timed || 0) + " of " + number(r.count) + " Wi-Fi frames timed",
+      air && duration(r.us / (r.wifi ? r.timed : r.count)) + (r.wifi ? " per timed frame" : " per frame"),
     ].filter(Boolean);
     return `<details style="--tone:${color}">
       <summary class="airGrid" data-section="${esc(r.key)}">

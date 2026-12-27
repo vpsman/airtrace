@@ -131,8 +131,8 @@ def phase_probe(host, mhz=2426, seconds=3):
 def wifi_probe(host, channel, version=1):
     target = Target(host) if isinstance(host, str) else host
     with socket.create_connection((target.host, target.rtl_port), timeout=4) as sock:
-        if version == 5:
-            sock.sendall(struct.pack(">BI", 0xe6, channel))
+        if version in (5, 6):
+            sock.sendall(struct.pack(">BI", 0xe6, channel | (0x80 if version == 6 else 0)))
         elif version in (3, 4):
             # Fictional inventory. The check must not expose any real links.
             sock.sendall(struct.pack(">BHBB", 0xe5 if version == 4 else 0xe4, 1, 1, channel) +
@@ -144,7 +144,7 @@ def wifi_probe(host, channel, version=1):
                 raise ValueError("Missing Wi-Fi greeting")
             for _ in range(33):
                 marker = stream.read(8)
-                if marker == f"AT-WIFI{version}".encode():
+                if marker == f"AT-WIFI{min(version, 5)}".encode():
                     break
                 if len(stream.read(1432)) != 1432:
                     raise ValueError("Missing Wi-Fi counters")
@@ -154,9 +154,9 @@ def wifi_probe(host, channel, version=1):
             if len(header) != 8:
                 raise ValueError("Short Wi-Fi report")
             ch, ms, n, dropped = struct.unpack(">HHHH", header)
-            if ch != channel or ms != 400 or n > 80:
+            if ch != (channel | (0x80 if version == 6 else 0)) or ms != 400 or n > 80:
                 raise ValueError("Invalid Wi-Fi report")
-            total = named = 0
+            total = named = timed = 0
             for _ in range(n):
                 row = stream.read(16)
                 if len(row) != 16 or row[6] not in (1, 2):
@@ -164,7 +164,15 @@ def wifi_probe(host, channel, version=1):
                 data, beacons, retries, last = struct.unpack(">HHHH", row[8:])
                 if not data + beacons or retries > data + beacons or last >= ms:
                     raise ValueError("Invalid Wi-Fi counts")
-                if version == 5 and row[6] == 2 and row[7]:
+                if version == 6:
+                    timing = stream.read(6)
+                    if len(timing) != 6:
+                        raise ValueError("Short Wi-Fi timing")
+                    frames, us = struct.unpack(">HI", timing)
+                    if frames > data + beacons or not frames <= us <= min(500000, frames * 33000):
+                        raise ValueError("Invalid Wi-Fi timing")
+                    timed += frames
+                if version >= 5 and row[6] == 2 and row[7]:
                     if row[7] != 6 or len(stream.read(6)) != 6:
                         raise ValueError("Invalid Wi-Fi link metadata")
                 elif row[7]:
@@ -175,8 +183,9 @@ def wifi_probe(host, channel, version=1):
                             raise ValueError("Invalid advertised name")
                         named += 1
                 total += data + beacons
-            print(f"Wi-Fi channel {ch}: {total} frames in {ms} ms, {dropped} dropped, {named} named", flush=True)
-            return total
+            suffix = f", {timed} timed" if version == 6 else ""
+            print(f"Wi-Fi channel {channel}: {total} frames in {ms} ms, {dropped} dropped, {named} named{suffix}", flush=True)
+            return timed if version == 6 else total
 
 
 def check_trial(host, old, elf, confirm=True):
@@ -197,8 +206,10 @@ def check_trial(host, old, elf, confirm=True):
             raise ValueError("Unstable phase trial")
     version = state.get("wifi_counts")
     if version is not None:
-        if version not in (1, 2, 3, 4, 5):
+        if version not in (1, 2, 3, 4, 5, 6):
             raise ValueError("Unsupported Wi-Fi counter version")
+        if version >= 6:
+            wifi_probe(host, 1, 5)
         if version >= 5:
             wifi_probe(host, 1, 4)
         if version >= 4:
@@ -208,7 +219,7 @@ def check_trial(host, old, elf, confirm=True):
         if version >= 2:
             wifi_probe(host, 1)  # Verify compatibility with older Airtrace.
         if not sum(wifi_probe(host, ch, version) for ch in range(1, 14)):
-            raise ValueError("No Wi-Fi frames during trial")
+            raise ValueError("No timed Wi-Fi frames during trial" if version == 6 else "No Wi-Fi frames during trial")
         _, live = probe(host, seconds=2)
         if live["errors"] or live["overflows"] or live["nonce"] != state["nonce"]:
             raise ValueError("Unstable return from Wi-Fi")

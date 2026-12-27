@@ -31,6 +31,40 @@ impl<'a> Sample<'a> {
         Ok(Self { db, hour, band, ch })
     }
 
+    // Keep the original hourly schema readable by counts-only installations.
+    // Wi-Fi has no identity metadata. Its meta counter holds timing-capable
+    // milliseconds on coverage rows and timed frame counts on sender rows.
+    // Older rows have NULL there. Coverage frames count receiver overflow.
+    pub fn wifi(
+        db: &'a Connection,
+        at: u64,
+        ch: u8,
+        ms: u16,
+        timing: bool,
+        dropped: u16,
+    ) -> Result<Self> {
+        let hour = at / HOUR * HOUR;
+        db.prepare_cached(
+            "INSERT INTO airtime VALUES(?,'wifi',?,'','',?,?,0,?,?)
+             ON CONFLICT DO UPDATE SET ms=ms+excluded.ms,frames=frames+excluded.frames,
+             last=max(last,excluded.last),meta=coalesce(meta,0)+excluded.meta",
+        )?
+        .execute(params![
+            hour,
+            ch,
+            ms,
+            dropped,
+            at,
+            if timing { ms } else { 0 }
+        ])?;
+        Ok(Self {
+            db,
+            hour,
+            band: "wifi",
+            ch: ch.into(),
+        })
+    }
+
     pub fn add(
         &self,
         role: &str,
@@ -50,7 +84,8 @@ impl<'a> Sample<'a> {
                 "INSERT INTO airtime VALUES(?,?,?,?,?,0,?,?,?,?)
              ON CONFLICT DO UPDATE SET frames=frames+excluded.frames,
              us=us+excluded.us,last=max(last,excluded.last),
-             meta=CASE WHEN meta IS NULL THEN excluded.meta
+             meta=CASE WHEN band='wifi' THEN coalesce(meta,0)+coalesce(excluded.meta,0)
+                       WHEN meta IS NULL THEN excluded.meta
                        WHEN band='zigbee' AND excluded.meta<>meta THEN ''
                        WHEN band='ble' AND length(CAST(excluded.meta AS BLOB))>length(CAST(meta AS BLOB)) THEN excluded.meta
                        ELSE meta END",
@@ -101,6 +136,12 @@ struct Sender {
     #[serde(skip)]
     keep: bool,
     count: u64,
+    #[serde(skip)]
+    timed: u64,
+    #[serde(skip)]
+    timed_ms: u64,
+    #[serde(skip)]
+    timed_channels: BTreeMap<u16, u64>,
     us: u64,
     last: u64,
     ms: u64,
@@ -119,9 +160,18 @@ const LIMIT: usize = 300;
 #[derive(Default)]
 struct Group {
     rows: Vec<Sender>,
-    omitted: usize,
+    // Keep counts-only senders separate so that they never inflate the
+    // number of airtime leaders or their range of listening times.
+    omitted: BTreeMap<bool, Omitted>,
+}
+
+#[derive(Default)]
+struct Omitted {
+    n: usize,
     min_ms: u64,
     max_ms: u64,
+    min_timed_ms: u64,
+    max_timed_ms: u64,
     other: Sender,
 }
 
@@ -141,15 +191,21 @@ impl Group {
         }
         self.rows.retain(|r| {
             if !r.keep {
-                if self.omitted == 0 || r.ms < self.min_ms {
-                    self.min_ms = r.ms;
+                let rest = self.omitted.entry(r.us > 0).or_default();
+                if rest.n == 0 || r.ms < rest.min_ms {
+                    rest.min_ms = r.ms;
                 }
-                self.max_ms = self.max_ms.max(r.ms);
-                self.omitted += 1;
-                self.other.count += r.count;
-                self.other.us += r.us;
+                if rest.n == 0 || r.timed_ms < rest.min_timed_ms {
+                    rest.min_timed_ms = r.timed_ms;
+                }
+                rest.max_ms = rest.max_ms.max(r.ms);
+                rest.max_timed_ms = rest.max_timed_ms.max(r.timed_ms);
+                rest.n += 1;
+                rest.other.count += r.count;
+                rest.other.us += r.us;
+                rest.other.timed += r.timed;
                 for (&slot, &[count, us]) in &r.series {
-                    let pair = self.other.series.entry(slot).or_default();
+                    let pair = rest.other.series.entry(slot).or_default();
                     pair[0] += count;
                     pair[1] += us;
                 }
@@ -171,6 +227,8 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
     let origin = start / step * step;
     let size = ((now - origin) / step + 1) as usize;
     let mut coverage = BTreeMap::<(String, u16), Vec<u64>>::new();
+    let mut wifi_ms = BTreeMap::<u16, Vec<u64>>::new();
+    let mut wifi_dropped = 0;
     let mut groups = BTreeMap::<(String, u16), Group>::new();
     // Bring each sender's hours together before trimming finished senders.
     // Empty role/ID sorts coverage first. ID before channel combines Wi-Fi tunings.
@@ -200,7 +258,18 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         }
         let slot = ((r.get::<_, u64>(0)? - origin) / step) as usize;
         let id: String = r.get(4)?;
+        let wifi = band == "wifi";
+        let meta: Option<String> = r.get(9)?;
+        let timed = if wifi {
+            meta.as_deref().unwrap_or("0").parse::<u64>()?
+        } else {
+            0
+        };
         if id.is_empty() {
+            if wifi {
+                wifi_ms.entry(ch).or_insert_with(|| vec![0; size])[slot] += timed;
+                wifi_dropped += r.get::<_, u64>(6)?;
+            }
             coverage.entry((band, ch)).or_insert_with(|| vec![0; size])[slot] +=
                 r.get::<_, u64>(5)?;
             continue;
@@ -239,11 +308,22 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         sender.count += n;
         sender.us += us;
         sender.last = sender.last.max(r.get(8)?);
-        talkers::merge(
-            &mut sender.meta,
-            r.get::<_, Option<String>>(9)?.as_deref(),
-            ble,
-        );
+        if wifi {
+            if timed > 0 {
+                let timed_frames = sender.timed_channels.entry(ch).or_default();
+                if *timed_frames == 0 {
+                    sender.timed_ms += wifi_ms
+                        .get(&ch)
+                        .context("Missing Wi-Fi coverage")?
+                        .iter()
+                        .sum::<u64>();
+                }
+                *timed_frames += timed;
+                sender.timed += timed;
+            }
+        } else {
+            talkers::merge(&mut sender.meta, meta.as_deref(), ble);
+        }
         let v = sender.series.entry(slot).or_default();
         v[0] += n;
         v[1] += us;
@@ -252,13 +332,17 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
     let mut others = vec![];
     for ((band, channel), mut group) in groups {
         group.compact();
-        if group.omitted > 0 {
-            others.push(
-                json!({"band":band,"channel":channel,"senders":group.omitted,
-                "min_ms":group.min_ms,"max_ms":group.max_ms,
-                "count":group.other.count,"us":matches!(band.as_str(), "ble" | "zigbee").then_some(group.other.us),
-                "series":group.other.series}),
-            );
+        for (has_time, rest) in group.omitted {
+            let mut row = json!({"band":band,"channel":channel,"senders":rest.n,
+                "min_ms":rest.min_ms,"max_ms":rest.max_ms,
+                "count":rest.other.count,"us":has_time.then_some(rest.other.us),
+                "series":rest.other.series});
+            if band == "wifi" {
+                row["timed"] = json!(rest.other.timed);
+                row["min_timed_ms"] = json!(rest.min_timed_ms);
+                row["max_timed_ms"] = json!(rest.max_timed_ms);
+            }
+            others.push(row);
         }
         for mut sender in group.rows {
             sender.channel = *sender.channels.iter().max_by_key(|(_, n)| *n).unwrap().0;
@@ -266,19 +350,36 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
             row["band"] = json!(band);
             if !sender.role.is_empty() {
                 row[&band] = json!(sender.role);
-                row["us"] = Value::Null;
+                if sender.us == 0 {
+                    row["us"] = Value::Null;
+                }
+                if band == "wifi" {
+                    row["timed"] = json!(sender.timed);
+                    row["timed_ms"] = json!(sender.timed_ms);
+                    row["timed_channel"] = json!(sender
+                        .timed_channels
+                        .iter()
+                        .max_by_key(|(_, n)| *n)
+                        .map(|(ch, _)| ch));
+                }
             }
             items.push(row);
         }
     }
     let samples: Vec<_> = coverage
         .into_iter()
-        .map(|((band, channel), ms)| json!({ "band":band, "channel":channel,"ms":ms }))
+        .map(|((band, channel), ms)| {
+            let mut row = json!({ "band":band, "channel":channel,"ms":ms });
+            if band == "wifi" {
+                row["timed_ms"] = json!(wifi_ms.remove(&channel));
+            }
+            row
+        })
         .collect();
     Ok(
         json!({"now":now, "start":start, "origin":origin, "step":step, "size":size, "coverage":samples,
         "networks":cfg.talkers.as_ref().map(|c| &c.networks),
-        "limit":LIMIT, "others":others, "senders":items}),
+        "limit":LIMIT, "wifi_dropped":wifi_dropped, "others":others, "senders":items}),
     )
 }
 
@@ -488,6 +589,71 @@ mod tests {
         );
         db.prune(hour - 47 * HOUR).unwrap();
         assert_eq!(history(&db.0, &cfg, now, 7).unwrap()["senders"], json!([]));
+    }
+
+    #[test]
+    fn wifi_upgrade_preserves_counts_and_separates_timed_coverage() {
+        let mut cfg = example();
+        cfg.wifi = Some(toml::from_str("channels=[1,6]").unwrap());
+        let db = Store::open(":memory:").unwrap();
+        let now = 24_001 * HOUR + 5000;
+        // Earlier collectors used NULL Wi-Fi metadata. Include an overlap
+        // in the upgrade hour and a legacy channel with a higher count.
+        for (ch, at) in [(1, now - HOUR), (1, now), (6, now)] {
+            Sample::new(&db.0, at, "wifi", ch, 400)
+                .unwrap()
+                .add("ap", "A", if ch == 6 { 100 } else { 10 }, 0, at, None)
+                .unwrap();
+        }
+        for _ in 0..2 {
+            Sample::wifi(&db.0, now, 1, 400, true, 3)
+                .unwrap()
+                .add("ap", "A", 5, 320, now, Some(&"4".into()))
+                .unwrap();
+        }
+        Sample::wifi(&db.0, now, 1, 400, true, 0).unwrap();
+        Sample::wifi(&db.0, now, 1, 400, false, 0)
+            .unwrap()
+            .add("ap", "A", 2, 0, now, Some(&"0".into()))
+            .unwrap();
+        let report = history(&db.0, &cfg, now, 1).unwrap();
+        assert_eq!(report["wifi_dropped"], 6);
+        assert_eq!(report["coverage"][0]["timed_ms"][22], 0);
+        assert_eq!(report["coverage"][0]["timed_ms"][23], 1200);
+        let row = &report["senders"][0];
+        assert_eq!(row["ms"], 2800);
+        assert_eq!(row["timed_ms"], 1200);
+        assert_eq!(row["timed_channel"], 1);
+        assert_eq!(row["channel"], 6);
+        assert_eq!(row["count"], 132);
+        assert_eq!(row["timed"], 8);
+        assert_eq!(row["us"], 640);
+        assert_eq!(row["series"]["22"], json!([10, 0]));
+        assert_eq!(row["series"]["23"], json!([122, 640]));
+        assert!(row["meta"].is_null());
+    }
+
+    #[test]
+    fn omitted_wifi_totals_keep_untimed_senders_out_of_airtime() {
+        let mut cfg = example();
+        cfg.wifi = Some(toml::from_str("channels=[1]").unwrap());
+        let db = Store::open(":memory:").unwrap();
+        let now = now();
+        let sample = Sample::wifi(&db.0, now, 1, 400, true, 0).unwrap();
+        for i in 0..=LIMIT {
+            sample.add("ap", &i.to_string(), 5, 0, now, None).unwrap();
+            sample
+                .add("client", &i.to_string(), 2, 80, now, Some(&"1".into()))
+                .unwrap();
+        }
+        let report = history(&db.0, &cfg, now, 1).unwrap();
+        let rest = &report["others"];
+        assert_eq!(rest[0]["senders"], 1);
+        assert!(rest[0]["us"].is_null());
+        assert_eq!(rest[1]["senders"], 1);
+        assert_eq!(rest[1]["timed"], 1);
+        assert_eq!(rest[1]["min_timed_ms"], 400);
+        assert_eq!(rest[1]["series"]["23"], json!([2, 80]));
     }
 
     #[test]

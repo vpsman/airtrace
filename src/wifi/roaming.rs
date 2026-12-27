@@ -475,7 +475,14 @@ mod tests {
             bytes.extend([
                 0, 6, 1, 144, 0, 1, 0, 0, 2, 0, 0, 0, 0, client, 2, ap, 0, 1, 0, 0, 0, 0, 0, 24,
             ]);
-            decode_report(&mut bytes.as_slice(), 0, 6, Some(&watch.scope), false)
+            decode_report(
+                &mut bytes.as_slice(),
+                0,
+                6,
+                Some(&watch.scope),
+                false,
+                false,
+            )
         };
         assert!(read(4, 1).is_err());
         assert!(read(1, 3).is_err());
@@ -645,7 +652,7 @@ mod tests {
                 0, 6, 1, 144, 0, 1, 0, 0, 2, 0, 0, 0, 0, 4, 2, 6, 0, 1, 0, 0, 0, 0, 0, 24, 2, 0, 0,
                 0, 0, ap,
             ]);
-            decode_report(&mut data.as_slice(), 0, 6, Some(scope), discover)
+            decode_report(&mut data.as_slice(), 0, 6, Some(scope), discover, false)
         };
         assert!(read(&w.scope, 1, false).is_err());
         assert!(read(&make(false).scope, 1, true).is_err());

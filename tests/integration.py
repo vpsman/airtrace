@@ -64,16 +64,19 @@ def radio(server, index, plans):
                             assert cmd[1:4] == bytes([0,1,1])
                             addresses = exact(s, 12)
                             assert addresses == bytes.fromhex('020000000002020000000001')
-                        ch = cmd[-1]
+                        timing = bool(os.getenv("TEST_WIFI_AIRTIME"))
+                        assert bool(cmd[-1] & 128) == timing
+                        ch = cmd[-1] & 127
+                        extra = struct.pack(">HI", 6, 2400) if timing else b""
                         assert index == 0 and ch in (1,6,11)
                         rows = []
                         if ch == 11:
                             for role in [1,2]:
                                 metadata = b"Test" if role == 1 else bytes.fromhex("020000000001") if discover else b""
-                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,role]),role,len(metadata) or int(managed),8,4 if role==1 else 0,2,390) + metadata)
+                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,role]),role,len(metadata) or int(managed),8,4 if role==1 else 0,2,390) + extra + metadata)
                             if discover:
-                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,3]),2,6,8,0,2,320) + bytes.fromhex("020000000099"))
-                        s.sendall(bytes(1440) + (b"AT-WIFI5" if discover else b"AT-WIFI3" if managed else b"AT-WIFI2") + struct.pack(">HHHH",ch,400,len(rows),0) + b"".join(rows))
+                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,3]),2,6,8,0,2,320) + extra + bytes.fromhex("020000000099"))
+                        s.sendall(bytes(1440) + (b"AT-WIFI5" if discover else b"AT-WIFI3" if managed else b"AT-WIFI2") + struct.pack(">HHHH",cmd[-1],400,len(rows),0) + b"".join(rows))
                         continue
                     if cmd[0] == 0xe1:
                         mhz = int.from_bytes(cmd[1:], 'big')
@@ -419,6 +422,8 @@ def run():
         receivers = [listen(), listen(), listen()]
         plans = [set() for _ in receivers]
         txt = (ROOT / "airtrace.example.toml").read_text().replace('8787', str(port))
+        if os.getenv("TEST_WIFI_AIRTIME"):
+            txt = txt.replace('name = "Receiver A"', 'name = "Receiver A"\nwifi_airtime = true')
         txt = txt.replace('# description = "Living room"', 'description = "Living room"')
         txt = 'allowed_hosts = ["airtrace.example.invalid"]\n' + txt
         txt += '\n[[receiver]]\nname="Receiver C"\naddress="127.0.0.1:1236"\n'
@@ -570,6 +575,7 @@ def run():
             assert radio_counts['senders'][0]['id'] == '06:05:04:03:02:01'
             assert radio_counts['senders'][0]['count'] >= 1
             assert len(fetch('talkers?minutes=60&demo=true')['senders']) == 5
+            assert 'zigbee2mqtt_channel' in fetch('status')
             history = fetch('airtime?days=7')
             again = fetch('airtime?days=7')
             if history['now'] // 60000 == again['now'] // 60000:
@@ -578,7 +584,16 @@ def run():
             adv = next(r for r in history['senders'] if r['band'] == 'ble')
             assert adv['us'] == adv['count'] * 128 > 0
             assert sum(pair[1] for pair in adv['series'].values()) == adv['us']
-            assert {r['wifi'] for r in history['senders'] if r['band'] == 'wifi' and not r['us']} == {'client', 'ap'}
+            stations = [r for r in history['senders'] if r['band'] == 'wifi']
+            assert {r['wifi'] for r in stations} == {'client', 'ap'}
+            if os.getenv("TEST_WIFI_AIRTIME"):
+                for row in stations:
+                    assert row['us'] == row['timed'] * 400 > 0
+                    assert row['timed'] < row['count']
+                    assert row['timed_ms'] == row['ms']
+                    assert row['timed_channel'] == 11
+            else:
+                assert all(r['us'] is None and not r['timed'] for r in stations)
             assert '02:00:00:00:00:99' not in json.dumps(history)
             for days in [0, 15]:
                 try:

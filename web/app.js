@@ -3197,22 +3197,23 @@ function observedPans(history) {
     }
     // Omitted or conflicting IEEE observations can hide a second PAN.
     // Direct IEEE matches and explicitly saved PANs remain usable.
-    if (history && (history.others?.some((r) => r.band === "zigbee" && r.channel === channel) ||
-        history.senders.some((r) => r.band === "zigbee" && r.channel === channel && r.meta === ""))) {
+    if (history?.others?.some((r) => r.band === "zigbee" && r.channel === channel)) {
       result.set(src, null);
       continue;
     }
     if (!net.devices) continue;
     const known = new Set(net.devices.map((d) => d.ieee).filter(Boolean));
-    if (!known.size) continue;
+    if (!known.size && !history) continue;
     const prefix = channel + "-";
-    const pans = new Set();
+    const pans = new Set(), conflicts = new Set();
     for (const [key, ieee] of history?.identities ?? identities) {
       const pan = key.slice(prefix.length, prefix.length + 4);
-      if (key.startsWith(prefix) && pan !== "FFFF" && known.has(ieee))
-        pans.add(pan);
+      if (!key.startsWith(prefix) || pan === "FFFF") continue;
+      if (known.has(ieee)) pans.add(pan);
+      if (history && ieee === "") conflicts.add(pan);
     }
-    if (pans.size) result.set(src, pans.size === 1 ? [...pans][0] : null);
+    if ([...conflicts].some((pan) => !pans.has(pan))) result.set(src, null);
+    else if (pans.size) result.set(src, pans.size === 1 ? [...pans][0] : null);
   }
   return result;
 }

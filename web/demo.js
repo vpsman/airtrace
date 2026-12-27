@@ -232,7 +232,7 @@ function createDemo() {
       { id: "tx", channel: 0, audio: "tx", activity: 800 },
       { id: "rx", channel: 0, audio: "rx", activity: 690 },
     ];
-    devices.forEach(({ activity, id, channel, wifi, audio, meta, frameUs = 0 }, i) => {
+    devices.forEach(({ activity, id, channel, wifi, audio, meta, frameUs = wifi === "ap" ? 1280 : wifi ? 416 : 0 }, i) => {
       const band = audio ? "audio" : wifi ? "wifi" : channel ? "zigbee" : "ble";
       const r = { id, band, channel, wifi, audio, meta, series: {}, count: 0, us: 0, ms: 0 };
       const sample = { band, channel, ms: Array(size).fill(0) };
@@ -252,6 +252,12 @@ function createDemo() {
         sample.ms[slot] += ms;
         r.ms += ms;
         if (frames) r.last = Math.min(now, at + hour) - (i + 1) * 1300;
+      }
+      if (wifi) {
+        r.timed = r.count;
+        r.timed_ms = r.ms;
+        r.timed_channel = channel;
+        sample.timed_ms = sample.ms;
       }
       if (!frameUs) r.us = null;
       senders.push(r);

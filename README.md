@@ -29,7 +29,7 @@ If Airtrace is already running, [open its demo](http://127.0.0.1:8787/?demo) and
 | View | What to look for |
 | --- | --- |
 | Monitor | Compare receivers on the same frequency scale. A moving edge separates fresh samples from the previous sweep. |
-| [Airtime](docs/guide.md#airtime-leaders) | Find the largest share of decoded airtime, compare senders over days or weeks and spot bursts. |
+| [Airtime](docs/guide.md#airtime-leaders) | Find the largest share of observed airtime, compare senders over days or weeks and spot bursts. |
 | [Topology](https://vpsman.github.io/airtrace/#topology) | Explore recent Wi-Fi client links and Zigbee radio hops, inspect Bluetooth advertisers and check the wireless audio link. |
 | Channels | Compare energy in overlapping Wi-Fi, Zigbee, Thread and Bluetooth LE channels. |
 | Events | Inspect new peaks in context and export the displayed events as CSV. |
@@ -51,6 +51,7 @@ For a Waveshare **ESP32-S3-POE-ETH** with 16 MiB flash and 8 MiB octal PSRAM, fo
 | Spectrum, history, channel occupancy and events | An `rtl_tcp` endpoint with an `RTL0` greeting, 250 kS/s unsigned 8-bit I/Q and tuning across 2400–2483.5 MHz |
 | 802.15.4 and BLE advertising counts and airtime | Airtrace phase capture extension with `phase_msps = 4` |
 | Wi-Fi activity | Airtrace Wi-Fi counters. Version 2 adds broadcast names, version 3 adds managed client links and version 5 adds automatic discovery with no AP or client list. |
+| Estimated Wi-Fi airtime | Wi-Fi counter firmware v6 and `wifi_airtime = true` on each upgraded receiver. [How to enable it](docs/guide.md#airtime-leaders). |
 
 The optional extensions are specific to the companion firmware. Leave them disabled on a standard `rtl_tcp` source. Receiver support depends on tuning range and supported sample rates.
 

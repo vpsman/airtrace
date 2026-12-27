@@ -42,7 +42,7 @@ static esp_err_t status(httpd_req_t *req) {
     hex32(nonce, challenge);
     hex32(elf, esp_app_get_description()->app_elf_sha256);
     snprintf(json, sizeof(json),
-             "{\"board\":\"sdr_poe\",\"phase_msps\":4,\"wifi_counts\":5,\"slot\":\"%s\",\"pending\":%s,\"elf\":\"%s\","
+             "{\"board\":\"sdr_poe\",\"phase_msps\":4,\"wifi_counts\":6,\"slot\":\"%s\",\"pending\":%s,\"elf\":\"%s\","
              "\"nonce\":\"%s\",\"batches\":%u,\"wifi_reused\":%u,\"errors\":%u,\"internal_free\":%u,"
              "\"streaming\":%s,\"overflows\":%u,\"bank_error\":%u,\"peak_cycles\":%u,"
 #ifdef AIRTRACE_WIDEBAND

@@ -68,6 +68,8 @@ struct Receiver {
     whole_sweeps: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     wifi_batch: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wifi_airtime: bool,
 }
 fn one_round() -> usize {
     1
@@ -161,6 +163,7 @@ fn demo_config() -> &'static Config {
                 wideband_sweeps: None,
                 whole_sweeps: false,
                 wifi_batch: false,
+                wifi_airtime: false,
                 address: ([127, 0, 0, 1], 1234 + i as u16).into(),
             })
             .collect(),

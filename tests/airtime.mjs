@@ -14,7 +14,10 @@ try {
   await rows.first().waitFor();
   assert.equal(await p.evaluate(() => scrollY), 0);
   assert.equal(await p.innerText("#airPeriod [aria-pressed=true]"), "7d");
-  assert.equal(await rows.count(), 8);
+  assert.equal(await rows.count(), 15);
+  assert.match(await p.innerText("#airWifi"), /frames timed/);
+  assert.match(await p.innerText("#airRows"), /Wi-Fi AP/);
+  assert.match(await p.innerText("#airRows"), /Wi-Fi client/);
   assert.equal(await p.innerText(".airWinner h2"), "Desk lamp");
   assert.equal(await rows.first().locator(".airIdentity b").textContent(), "Desk lamp");
   assert.equal(await rows.first().locator(".airMeter b").textContent(),
@@ -33,9 +36,37 @@ try {
   });
   assert(await p.isVisible("#airTip"));
   assert.deepEqual(await p.locator('.airBars [tabindex="0"]').evaluateAll((bars) =>
-    bars.map((b) => [b.dataset.slot, b === document.activeElement])), [["1", true]]);
+    bars.map((b) => [[...b.parentElement.children].indexOf(b), b === document.activeElement])), [[1, true]]);
   await p.keyboard.press("Escape");
   assert(await p.isHidden("#airTip"));
+  const bars = p.locator(".airBars button");
+  await bars.nth(3).click();
+  await bars.nth(21).hover();
+  const hovered = await p.innerText("#airTip");
+  await p.evaluate(() => airtime.draw());
+  assert.equal(await p.innerText("#airTip"), hovered);
+  await p.mouse.move(1, 1);
+  // At 03:00 UTC the seven-day window drops its earliest four-hour bucket.
+  assert.deepEqual(await p.evaluate(async () => {
+    const real = Date.now, midnight = Math.ceil(real() / 86400000) * 86400000;
+    const bars = () => [...document.querySelectorAll(".airBars button")];
+    const advance = async (minutes) => {
+      Date.now = () => midnight + minutes * 60000;
+      await airtime.refresh();
+    };
+    try {
+      await advance(178);
+      bars().at(-1).focus();
+      const bucket = document.activeElement.dataset.bucket;
+      await advance(180);
+      const result = [bars().indexOf(document.activeElement), document.activeElement.dataset.bucket === bucket];
+      bars()[0].focus();
+      await advance(420);
+      return [...result, bars().indexOf(document.activeElement), document.getElementById("airTip").hidden];
+    } finally {
+      Date.now = real;
+    }
+  }), [41, true, 0, false]);
   await p.click("[data-days='1']");
   assert.equal(await p.locator(".airBars button").count(), 24);
   await p.selectOption("#airBand", "ble");
@@ -59,7 +90,11 @@ try {
   assert.equal(await p.innerText(".airWinner h2"), "Lab <radio>");
   assert.equal(await p.locator("#airRows details[open]").count(), 1);
   await p.click('[data-metric="us"]');
-  assert.equal(await p.inputValue("#airBand"), "");
+  assert.equal(await p.inputValue("#airBand"), "wifi");
+  assert.equal(await rows.count(), 7);
+  assert.match(await p.innerText(".airWinner"), /Est\./);
+  assert.match(await p.innerText("#airTrendTitle"), /Captured airtime/);
+  await p.selectOption("#airBand", "");
   for (const width of [1440, 1160, 986, 768, 390, 320]) {
     await p.mouse.move(1, 1);
     await p.setViewportSize({ width, height: 860 });
@@ -121,12 +156,15 @@ try {
   await p.waitForSelector('.airWinner h2:text("Reading light")');
   assert.equal(await p.innerText(".airRing strong"), "50%");
   assert.equal(await p.innerText("#airCount"), "300 of 601");
+  assert.match(await p.innerText("#airWifi"), /0 of 601 frames timed/);
   assert(await p.isVisible("#airSampling"));
   await p.click('[data-metric="count"]');
   await p.selectOption("#airBand", "wifi");
   assert.equal(await p.innerText("#airCount"), "300 of 301");
   assert(await p.isVisible("#airSampling"));
   await p.click('[data-metric="us"]');
+  assert(await p.isHidden("#airReport"));
+  assert.match(await p.innerText("#airMessage"), /Choose Frames/);
   await p.selectOption("#airBand", "zigbee");
   assert(await p.isHidden("#airSampling"));
   assert.equal(await p.innerText(".airRing strong"), "100%");
@@ -180,6 +218,36 @@ try {
   await p.goto((process.argv[2] || "http://127.0.0.1:18787/") + "?test=conflict#airtime");
   await p.waitForSelector('.airWinner h2:text("Reading light")');
   assert.doesNotMatch(await p.innerText("#airRows"), /Short match/);
+  assert.deepEqual(await p.evaluate((light) => ["1234", "FFFF", "ABCD"].map((pan) => {
+    const short = { ...light, id: "1234/1234", meta: null };
+    const history = { identities: new Map(), networks: {}, senders: [
+      light, short, { ...light, id: pan + "/9999", meta: "" },
+    ] };
+    remember(history.senders, history.identities);
+    return lookup(short, observedPans(history), history)?.name ?? null;
+  }), light), ["Short match", "Short match", null]);
+  // A mixed time range can still have a Wi-Fi leader. Untimed frames
+  // never dilute the per-frame estimate or extend its sample denominator.
+  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
+    start: now - 7200000, now, size: 2, step: 3600000, networks: {}, wifi_dropped: 3,
+    coverage: [{ band: "wifi", channel: 1, ms: [3000, 2000], timed_ms: [0, 2000] }],
+    senders: [light, { band: "wifi", wifi: "ap", id: "02:00:00:00:00:01", channel: 6,
+      timed_channel: 1, count: 1200, timed: 600, us: 900000, ms: 5000, timed_ms: 2000,
+      last: now, series: [[500, 0], [700, 900000]] }],
+  } }));
+  await p.click('[data-days="1"]');
+  await p.waitForSelector('.airWinner:has-text("Wi-Fi AP")');
+  assert.equal(await p.innerText(".airRing strong"), "75%");
+  assert.match(await p.innerText("#airWifi"), /600 of 1,200 frames timed.*dropped 3/);
+  assert.match(await rows.first().innerText(), /Ch 1/);
+  assert.equal(await rows.first().locator(".airSpeed").innerText(), "450.00");
+  await rows.first().click();
+  assert.match(await p.innerText("#airRows"), /1.5 ms per timed frame/);
+  await p.selectOption("#airBand", "wifi");
+  assert.equal(await p.locator(".airBars .gap").count(), 1);
+  await p.click('[data-metric="count"]');
+  assert.equal(await p.locator(".airBars .gap").count(), 0);
+  assert.equal(await p.innerText(".airWinner b"), "1,200 frames");
   assert.deepEqual(errors, []);
   console.log("PASS airtime ranking, trends, periods, search, labels, navigation and privacy");
 } finally {

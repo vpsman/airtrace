@@ -27,6 +27,8 @@ name = "Receiver B"
 # whole_sweeps = true
 # For receivers advertising wifi_reused in /status
 # wifi_batch = true
+# After upgrading this receiver to wifi_counts = 6, estimate Wi-Fi airtime.
+# wifi_airtime = true
 address = "127.0.0.1:1235"
 
 # Uncomment for Home Assistant MQTT discovery. Use a trusted local broker.

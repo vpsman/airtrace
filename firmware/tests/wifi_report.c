@@ -1,0 +1,60 @@
+// Exercise the actual callback and report encoder with simulated SDK metadata.
+#include <assert.h>
+#include "wifi_counts.h"
+
+typedef struct {
+    unsigned channel, rx_state, sig_len, sig_mode, rate, mcs, cwb, sgi, aggregation, stbc, fec_coding;
+} wifi_pkt_rx_ctrl_t;
+typedef struct {
+    wifi_pkt_rx_ctrl_t rx_ctrl;
+    uint8_t payload[100];
+} wifi_promiscuous_pkt_t;
+typedef enum { WIFI_PKT_MGMT, WIFI_PKT_DATA } wifi_promiscuous_pkt_type_t;
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(m) ((void)(m))
+#define portEXIT_CRITICAL(m) ((void)(m))
+#define ESP_OK 0
+#define pdMS_TO_TICKS(t) (t)
+static int64_t esp_timer_get_time(void) { return 1000; }
+static bool poe_wifi_tune(unsigned ch) { return ch == 6; }
+static int esp_wifi_set_promiscuous_rx_cb(void (*cb)(void *, wifi_promiscuous_pkt_type_t)) {
+    return ESP_OK;
+}
+static void vTaskDelay(unsigned ticks);
+#include "report.h"
+
+static void vTaskDelay(unsigned ticks) {
+    if (ticks < WIFI_DWELL_MS) return;
+    wifi_promiscuous_pkt_t pkt = {
+        .rx_ctrl = {.channel = 6, .sig_len = 100},
+        .payload = {0x80, [10]=2, [16]=2, [37]=3, [38]='L', [39]='a', [40]='b'}
+    };
+    statistics(&pkt, WIFI_PKT_MGMT); // 992 us
+    pkt.rx_ctrl.rate = 4; // No valid legacy rate. Count it once, with no duration.
+    statistics(&pkt, WIFI_PKT_MGMT);
+    pkt.rx_ctrl.rate = 12;
+    pkt.payload[0] = 8;
+    pkt.payload[1] = 9;
+    pkt.payload[4] = 2;
+    pkt.payload[15] = 1;
+    statistics(&pkt, WIFI_PKT_DATA); // 36 us
+}
+
+int main(void) {
+    uint8_t out[5000];
+    wifi_inventory_t inv = {.automatic=true, .airtime=true};
+    assert(!poe_wifi_report(6, true, inv, out, 16 + 54 * WIFI_ROWS - 1));
+    assert(poe_wifi_report(6, true, inv, out, sizeof(out)) == 16 + 44 + 3 + 6);
+    assert(!memcmp(out, "AT-WIFI5", 8) && out[9] == 0x86 && out[13] == 2);
+    const uint8_t ap[] = {2,0,0,0,0,0,1,3,0,0,0,2,0,0,0,0,0,1,0,0,3,224,'L','a','b'};
+    const uint8_t client[] = {2,0,0,0,0,1,2,6,0,1,0,0,0,1,0,0,0,1,0,0,0,36,2,0,0,0,0,0};
+    assert(!memcmp(out+16, ap, sizeof(ap)));
+    assert(!memcmp(out+16+sizeof(ap), client, sizeof(client)));
+    inv = (wifi_inventory_t){.airtime=true};
+    assert(poe_wifi_report(6, false, inv, out, sizeof(out)) == 16 + 44);
+    assert(!memcmp(out, "AT-WIFI1", 8) && !out[23] && !out[45]);
+    inv.airtime = false;
+    assert(poe_wifi_report(6, false, inv, out, sizeof(out)) == 16 + 32);
+    assert(out[9] == 6 && !out[23] && !out[39]);
+}

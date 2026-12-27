@@ -25,7 +25,7 @@ static uint8_t output[12 + 2 * IQ_BLOCK_BYTES];
 #endif
 static uint8_t request[] = {0, 0, 1, 1, 6, 2,0,0,0,0,1, 2,0,0,0,0,2};
 static size_t consumed;
-static uint8_t batch[] = {0xe8,0,0,0,2, 0xe6,0,0,0,6, 0xe2,0,0,0,11};
+static uint8_t batch[] = {0xe8,0,0,0,2, 0xe6,0,0,0,0x86, 0xe2,0,0,0,11};
 static bool batching, stall_first;
 static int64_t esp_timer_get_time(void) { return polls * (stall_first ? 10000 : 100); }
 static void vTaskDelay(unsigned ticks) { assert(ticks == 1); }
@@ -33,6 +33,7 @@ static void vTaskDelay(unsigned ticks) { assert(ticks == 1); }
 static size_t poe_wifi_report(unsigned ch, bool names, wifi_inventory_t inv, uint8_t *out, size_t cap) {
     if (batching) {
         assert(!poe_streaming && !inv.addresses && !inv.aps && !inv.clients);
+        assert(inv.airtime == (ch == 6));
         assert((ch == 6 && names && inv.automatic) ||
                (ch == 11 && !names && !inv.automatic));
         out[0] = ch;
@@ -135,6 +136,18 @@ int main(void) {
     assert(!starts && received == 13 && consumed == 15 && poe_wifi_reused == 1);
     consumed = received = polls = writes = 0;
     batching = false;
+    // Known PHY durations, including FCS. A 100-byte 1 Mb/s beacon,
+    // 11 Mb/s short preamble, 6 and 54 Mb/s legacy OFDM.
+    #define legacy_us(rate) wifi_airtime_us(100, 0, rate, 0, false, false, false, 0, false)
+    assert(legacy_us(0) == 992 && legacy_us(7) == 169);
+    assert(legacy_us(11) == 160 && legacy_us(12) == 36);
+    assert(!legacy_us(4) && !legacy_us(16));
+    #define ht_us(mcs, wide, sgi, agg, stbc, ldpc) wifi_airtime_us(100, 1, 0, mcs, wide, sgi, agg, stbc, ldpc)
+    assert(ht_us(0,0,0,0,0,0) == 164);
+    assert(ht_us(7,1,1,0,0,0) == 43);
+    assert(ht_us(7,1,1,1,0,0) == 6);
+    assert(ht_us(1,1,0,0,1,0) == 72);
+    assert(!ht_us(8,0,0,0,0,0) && !ht_us(1,0,0,0,0,1));
     wifi_counts_t named = {0};
     uint8_t b[74] = {0x80};
     b[10] = b[16] = 2;
