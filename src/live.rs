@@ -55,12 +55,14 @@ struct Recent {
     mhz: u16,
     meta: Option<String>,
     history: BTreeMap<u64, u32>,
+    peers: BTreeMap<u16, u64>,
 }
 struct Seen {
     at: u64,
     mhz: u16,
     id: String,
     meta: Option<String>,
+    peer: Option<u16>,
 }
 impl Live {
     pub fn audio_interval(&mut self, interval: &audio::Interval) {
@@ -103,7 +105,7 @@ impl Live {
             "fresh": t-at < 10_000,"history":history})
     }
 
-    pub fn seen(&mut self, at: u64, mhz: u16, id: &str, meta: Option<String>) {
+    pub fn seen(&mut self, at: u64, mhz: u16, id: &str, meta: Option<String>, peer: Option<u16>) {
         if self.heard.len() >= 8192 {
             self.heard.pop_front();
         }
@@ -112,6 +114,7 @@ impl Live {
             mhz,
             id: id.into(),
             meta,
+            peer,
         });
     }
     fn senders(&self, t: u64) -> Vec<Value> {
@@ -135,13 +138,42 @@ impl Live {
                 v.last = h.at;
                 v.mhz = h.mhz
             }
+            if let Some(dst) = h.peer {
+                let last = v.peers.entry(dst).or_default();
+                *last = (*last).max(h.at);
+            }
             talkers::merge(&mut v.meta, h.meta.as_deref(), channel == 0);
         }
-        let mut rows: Vec<_> = senders.into_iter().collect();
+        let mut rows: Vec<_> = senders.iter().collect();
         rows.sort_by_key(|(_, v)| std::cmp::Reverse(v.last));
         // Names, filters and ranking are browser-local. Include quiet senders.
-        rows.into_iter().map(|((channel,id),Recent{count,last,mhz,meta,history})|
-       json!({"id":id,"channel":channel,"count":count,"last":last,"mhz":mhz,"meta":meta,"history":history.into_iter().collect::<Vec<_>>()})).collect()
+        rows.into_iter()
+            .map(|(&(channel, id), v)| {
+                let mut row = json!({
+                    "id":id, "channel":channel, "count":v.count, "last":v.last,
+                    "mhz":v.mhz, "meta":v.meta, "history":v.history.iter().collect::<Vec<_>>()
+                });
+                // Only expose destinations independently heard on this PAN and
+                // channel. A sender can outlive any one of its recorded hops.
+                if !v.peers.is_empty() {
+                    let pan = id.split('/').next().unwrap();
+                    let peers: Vec<_> = v
+                        .peers
+                        .iter()
+                        .filter_map(|(dst, at)| {
+                            let address = format!("{pan}/{dst:04X}");
+                            senders
+                                .contains_key(&(channel, address.as_str()))
+                                .then(|| (format!("{dst:04X}"), at))
+                        })
+                        .collect();
+                    if !peers.is_empty() {
+                        row["peers"] = json!(peers);
+                    }
+                }
+                row
+            })
+            .collect()
     }
 }
 
@@ -235,10 +267,33 @@ mod tests {
     }
 
     #[test]
+    fn live_hops_expire_independently_of_the_sender() {
+        let mut live = Live::default();
+        live.seen(100, 2425, "1234/0001", None, Some(2));
+        live.seen(200, 2425, "1234/0001", None, Some(2));
+        live.seen(300, 2425, "1234/0001", None, Some(3));
+        live.seen(305, 2430, "1234/0002", None, None);
+        live.seen(310, 2425, "2222/0003", None, None);
+        live.seen(320, 2425, "1234/0001", None, None);
+        assert!(live.senders(320)[0].get("peers").is_none());
+        live.seen(350, 2425, "1234/0002", None, None);
+        live.seen(360, 2425, "1234/0003", None, None);
+        live.seen(400, 2425, "1234/0001", None, None);
+        assert_eq!(
+            live.senders(400)[0]["peers"],
+            json!([["0002", 200], ["0003", 300]])
+        );
+        assert_eq!(
+            live.senders(SENDER_MS + 200)[0]["peers"],
+            json!([["0003", 300]])
+        );
+        assert!(live.senders(SENDER_MS + 300)[0].get("peers").is_none());
+    }
+    #[test]
     fn quiet_senders_keep_their_identity_but_only_count_the_last_minute() {
         let mut live = Live::default();
-        live.seen(1000, 2425, "1234/0001", None);
-        live.seen(1000, 2402, "02:00:00:00:00:01", Some("Desk".into()));
+        live.seen(1000, 2425, "1234/0001", None, None);
+        live.seen(1000, 2402, "02:00:00:00:00:01", Some("Desk".into()), None);
         let quiet = live.senders(61_000);
         assert_eq!(quiet.len(), 2);
         for row in quiet {
@@ -246,7 +301,7 @@ mod tests {
             assert_eq!(row["count"], 0);
             assert_eq!(row["history"], json!([]));
         }
-        live.seen(299_000, 2426, "02:00:00:00:00:01", None);
+        live.seen(299_000, 2426, "02:00:00:00:00:01", None, None);
         assert_eq!(live.senders(300_999).len(), 2);
         let rows = live.senders(301_000);
         assert_eq!(rows.len(), 1);
@@ -259,10 +314,10 @@ mod tests {
     fn busy_sender_survives_more_than_a_hundred_newer_addresses() {
         let mut live = Live::default();
         for ms in 0..=12 {
-            live.seen(ms, 2425, "1234/0001", None);
+            live.seen(ms, 2425, "1234/0001", None, None);
         }
         for i in 2..=102 {
-            live.seen(100 + i, 2425, &format!("1234/{i:04X}"), None);
+            live.seen(100 + i, 2425, &format!("1234/{i:04X}"), None, None);
         }
         let rows = live.senders(60_000);
         assert_eq!(rows.len(), 102);

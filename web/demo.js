@@ -19,23 +19,23 @@ function createDemo() {
     UniFi: {
       devices: [
         { name: "Studio AP", role: "ap", mac: ap },
+        { name: "Phone", role: "client", mac: "02:00:00:00:00:06" },
+        { name: "Guest laptop", role: "client", mac: "02:00:00:00:00:07" },
+        { name: "Tablet", role: "client", mac: "02:00:00:00:00:04" },
         { name: "Work laptop", role: "client", mac: laptop },
       ],
       links: {
-        [laptop]: {
-          ap: "Studio AP",
-          bssid: ap,
-          ssid: "Garden Wi-Fi",
-          at: Date.now() - 45000,
-          timed: true,
-          disconnected: false,
-        },
+        [laptop]: connection("Studio AP", ap, "Garden Wi-Fi", 45),
+        "02:00:00:00:00:04": connection("Workshop", "02:00:00:00:00:03", "Workshop", 22),
+        "02:00:00:00:00:06": connection("Studio AP", ap, "Garden Wi-Fi", 12),
+        "02:00:00:00:00:07": connection("Guest", "02:00:00:00:00:05", "Guest", 35),
       },
     },
     Zigbee2MQTT: {
       channel: 15,
       pan: "A132",
       devices: [
+        { name: "Home hub", nwk: "0000", model: "Coordinator" },
         { name: "Desk lamp", nwk: "8273", model: "Dimmable light" },
         { name: "Hall motion", nwk: "313C", model: "Motion sensor" },
         { name: "Kitchen sensor", nwk: "12AB", model: "Temperature" },
@@ -49,6 +49,10 @@ function createDemo() {
     },
   };
 
+  function connection(ap, bssid, ssid, secondsAgo) {
+    return { ap, bssid, ssid, at: Date.now() - secondsAgo * 1000, timed: true, disconnected: false };
+  }
+
   const stations = [
     { activity: 50, id: ap, wifi: "ap", ssid: "Garden Wi-Fi", channel: 6, mhz: 2437 },
     { activity: 34, id: laptop, wifi: "client", channel: 6, mhz: 2437 },
@@ -58,11 +62,13 @@ function createDemo() {
     { activity: 28, id: "A132/8273", channel: 15, mhz: 2425 },
     { activity: 5, id: "A132/313C", channel: 15, mhz: 2425 },
     { activity: 9, id: "A132/12AB", channel: 15, mhz: 2425 },
-    { activity: 11, id: "CAFE/180B", channel: 25, mhz: 2475 },
+    { activity: 11, id: "A132/0000", channel: 15, mhz: 2425 },
     { activity: 39, id: "DE:00:00:00:00:01", channel: 0, mhz: 2402 },
     { activity: 18, id: "DE:00:00:00:00:02", channel: 0, mhz: 2426 },
     { activity: 15, id: "DE:00:00:00:00:03", channel: 0, mhz: 2480, meta: "Kitchen speaker" },
     { activity: 8, id: "DE:00:00:00:00:04", channel: 0, mhz: 2402 },
+    { activity: 14, id: "02:00:00:00:00:06", wifi: "client", channel: 6, mhz: 2437 },
+    { activity: 4, id: "02:00:00:00:00:07", wifi: "client", channel: 11, mhz: 2462 },
   ];
   // Seed each second independently so activity bars scroll with the clock.
   function traffic(now, minutes = 1) {
@@ -87,6 +93,9 @@ function createDemo() {
       const beacons = station.wifi === "ap" ? Math.round(count * 0.55) : 0;
       return {
         ...station,
+        ...(["A132/8273", "A132/313C", "A132/12AB"].includes(station.id)
+          ? { peers: [[station.id === "A132/12AB" ? "8273" : "0000", last]] }
+          : {}),
         history,
         last,
         count,

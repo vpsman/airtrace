@@ -1,6 +1,8 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const icons = {
+  topology: "M9 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M2 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M16 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M10 8l-4 7m8-7 4 7M8 18h8",
+  search: "M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5",
   expand: "M8 4H4v4m12-4h4v4M4 16v4h4m8 0h4v-4",
   collapse: "M4 8h4V4m8 0v4h4M4 16h4v4m8 0v-4h4",
   back: "m14.5 6-6 6 6 6",
@@ -357,6 +359,7 @@ const iso = (t) =>
     .slice(0, 19);
 const titles = {
   monitor: "Spectrum monitor",
+  topology: "Network topology",
   devices: "Devices & signals",
   channels: "Channel health",
   events: "Event log",
@@ -513,9 +516,11 @@ function problem(e) {
 }
 function changePage(p) {
   if (revealed) setReveal(null);
+  if (page === "topology" && p !== page) topology.leave();
   page = p;
+  $("topControls").hidden = p !== "topology";
   syncStream();
-  const hash = p === "devices" ? "#devices" : "";
+  const hash = ["devices", "topology"].includes(p) ? "#" + p : "";
   if (location.hash !== hash)
     history.replaceState(null, "", location.href.split("#")[0] + hash);
   document
@@ -524,6 +529,7 @@ function changePage(p) {
   for (const k in titles) $(k).hidden = k !== page;
   $("range").hidden = page !== "monitor";
   $("title").textContent = titles[p];
+  document.title = "Airtrace · " + titles[p];
   if (info) {
     render();
     if (p === "events") loadEvents(0);
@@ -736,7 +742,9 @@ function render() {
     : svg("pause") + "Pause";
   $("mode").textContent =
     "2.4 GHz  /  " +
-    (paused
+    (page === "topology"
+      ? (demo ? "SIMULATED NETWORKS" : "RADIO NETWORKS")
+      : paused
       ? "PLAYBACK"
       : demo
         ? "SIMULATED SWEEPS"
@@ -1057,7 +1065,12 @@ function syncStream() {
   $("senderSnapshot").hidden = !paused || !progress;
   if (paused && progress)
     $("senderSnapshot").textContent = "Paused at " + dateTime(progress.now);
-  if (!live || document.hidden) {
+  const mapping = page === "topology" && !topology.frozen;
+  if (mapping) {
+    stopReveal();
+    if (!paused) progress = null;
+  }
+  if ((!live && !mapping) || document.hidden) {
     stream?.close();
     stream = null;
     // Keep the last sender data available for paging and filtering during playback.
@@ -1073,6 +1086,13 @@ function syncStream() {
   stream = source;
   function receive(next) {
     if (source !== stream) return;
+    if (page === "topology") {
+      receivedAt = Date.now();
+      streamError = false;
+      remember(next.senders);
+      topology.update(next);
+      return;
+    }
     // Also accept the shared sweep clock from a 0.7 server.
     next.radios ??= next.bins.map((_, i) => ({
       start: next.start,
@@ -1121,6 +1141,7 @@ function syncStream() {
     if (source !== stream) return;
     stopReveal();
     streamError = true;
+    if (page === "topology") return topology.offline();
     progress = null;
     paintNow();
     draw(true);
@@ -1136,7 +1157,8 @@ setInterval(() => {
   ) {
     stream.close();
     stream = null;
-    progress = null;
+    if (page === "topology") topology.offline();
+    else progress = null;
     stopReveal();
     streamError = true;
     syncStream();
@@ -3082,7 +3104,7 @@ async function refreshIdentities() {
     demo ||
     document.hidden ||
     Date.now() < nextIdentityRefresh ||
-    !["monitor", "devices"].includes(page)
+    !["monitor", "devices", "topology"].includes(page)
   )
     return;
   nextIdentityRefresh = Date.now() + 300000;
@@ -4405,8 +4427,11 @@ function refreshDevices() {
 const plotObserver = new ResizeObserver(() => draw());
 plotObserver.observe($("spectrum"));
 plotObserver.observe($("waterfall"));
-window.addEventListener("hashchange", () =>
-  changePage(location.hash === "#devices" ? "devices" : "monitor"),
-);
-changePage(location.hash === "#devices" ? "devices" : "monitor");
+const topology = createTopology();
+function openPage() {
+  const target = location.hash.slice(1);
+  changePage(["devices", "topology"].includes(target) ? target : "monitor");
+}
+window.addEventListener("hashchange", openPage);
+openPage();
 tick();

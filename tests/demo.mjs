@@ -23,7 +23,7 @@ try {
   // Emulate a static project site under a subdirectory, with no backend.
   await p.route("https://example.test/**", (route) => {
     const path = new URL(route.request().url()).pathname;
-    const file = path.match(/^\/airtrace\/(app\.css|app\.js|profile\.js|demo\.js)?$/);
+    const file = path.match(/^\/airtrace\/(app\.css|app\.js|profile\.js|demo\.js|topology\.js)?$/);
     if (!file) return route.abort();
     return route.fulfill({ path: "web/" + (file[1] || "index.html") });
   });
@@ -89,6 +89,9 @@ try {
     assert(await p.isVisible("#spectrum"));
     assert.equal(await p.evaluate(() => localStorage.getItem("airtrace.profile.v1")), "untouched");
     assert(await p.isHidden("#notice"));
+    await p.click("[data-page=topology]");
+    await p.waitForSelector("#topGraph .topEdge");
+    assert.equal(await p.locator("#topGraph [data-node]").count(), 11);
   }
   assert.deepEqual(errors, []);
   console.log("PASS embedded and standalone demo, sweep replay, senders, navigation and isolation");

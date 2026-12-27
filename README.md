@@ -29,6 +29,7 @@ If Airtrace is already running, [open its demo](http://127.0.0.1:8787/?demo) and
 | View | What to look for |
 | --- | --- |
 | Monitor | Compare receivers on the same frequency scale. A moving edge separates fresh samples from the previous sweep. |
+| [Topology](https://vpsman.github.io/airtrace/#topology) | Explore recent Wi-Fi client links and Zigbee radio hops, inspect Bluetooth advertisers and check the wireless audio link. |
 | Channels | Compare energy in overlapping Wi-Fi, Zigbee, Thread and Bluetooth LE channels. |
 | Events | Inspect new peaks in context and export the displayed events as CSV. |
 | Location | Place receivers on a floor plan and compare relative signal levels at a selected frequency. |
