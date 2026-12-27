@@ -55,23 +55,25 @@ def radio(server, index, plans):
                         continue
                     s.sendall(b'RTL0' + bytes(8))
                     cmd = exact(s, 5)
-                    if cmd[0] in (0xe3, 0xe4, 0xe5):
-                        managed = cmd[0] != 0xe3
-                        discover = cmd[0] == 0xe5
+                    if cmd[0] in (0xe3, 0xe4, 0xe6):
+                        managed = cmd[0] == 0xe4
+                        discover = cmd[0] == 0xe6
+                        if discover:
+                            assert cmd[1:4] == bytes(3)
                         if managed:
                             assert cmd[1:4] == bytes([0,1,1])
                             addresses = exact(s, 12)
-                            assert addresses == bytes.fromhex('020000000002020000000001') or (
-                                discover and addresses == bytes.fromhex('020000000004020000000001'))
+                            assert addresses == bytes.fromhex('020000000002020000000001')
                         ch = cmd[-1]
                         assert index == 0 and ch in (1,6,11)
                         rows = []
                         if ch == 11:
                             for role in [1,2]:
-                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,role]),role,4 if role==1 else int(managed),8,4 if role==1 else 0,2,390) + (b"Test" if role==1 else b""))
+                                metadata = b"Test" if role == 1 else bytes.fromhex("020000000001") if discover else b""
+                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,role]),role,len(metadata) or int(managed),8,4 if role==1 else 0,2,390) + metadata)
                             if discover:
-                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,3]),2,1,8,0,2,320))
-                        s.sendall(bytes(1440) + (b"AT-WIFI4" if discover else b"AT-WIFI3" if managed else b"AT-WIFI2") + struct.pack(">HHHH",ch,400,len(rows),0) + b"".join(rows))
+                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,3]),2,6,8,0,2,320) + bytes.fromhex("020000000099"))
+                        s.sendall(bytes(1440) + (b"AT-WIFI5" if discover else b"AT-WIFI3" if managed else b"AT-WIFI2") + struct.pack(">HHHH",ch,400,len(rows),0) + b"".join(rows))
                         continue
                     if cmd[0] == 0xe1:
                         mhz = int.from_bytes(cmd[1:], 'big')
@@ -134,7 +136,7 @@ def run():
         def track(session="1", action="status", version="2", discover=None, client="02:00:00:00:00:02"):
             body = dict(session=session * 32, action=action)
             if action in ("start", "set"):
-                body.update(clients=[client], aps=["02:00:00:00:00:01"])
+                body.update(clients=[client] if client else [], aps=["02:00:00:00:00:01"] if client else [])
             if discover is not None:
                 body["discover"]=discover
             if version=="1":
@@ -262,7 +264,8 @@ def run():
             assert matched["last"]["0"][1] == 0
             assert matched["discover"] == discovery
             if discovery:
-                assert matched["guests"]["02:00:00:00:00:03"]["ap"]==0
+                assert matched["guests"]["02:00:00:00:00:03"]["ap"] == "02:00:00:00:00:99"
+                assert "02:00:00:00:00:99" not in json.dumps([snapshots, radio_counts, matched["aps"]])
                 assert "guests" not in radio_counts
             else:
                 assert not matched["guests"]
@@ -315,6 +318,18 @@ def run():
                 except HTTPError as e:
                     assert e.code == 409
                 assert not track()["active"]
+            if discovery:
+                assert fetch("status")["can_discover"]
+                assert track(action="start", client=None)["aps"] == []
+                assert track(action="discovery", discover=True)["discover"]
+                for _ in range(120):
+                    empty = track()
+                    if empty["guests"]:
+                        break
+                    time.sleep(.1)
+                assert not empty["clients"] and not empty["aps"] and not empty["last"]
+                assert empty["guests"]["02:00:00:00:00:02"]["ap"] == "02:00:00:00:00:01"
+                assert not track(action="stop")["active"]
             fresh=track("2","start")
             assert fresh["last"] == {} and not fresh["discover"]
             try:

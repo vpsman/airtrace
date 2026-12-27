@@ -131,7 +131,9 @@ def phase_probe(host, mhz=2426, seconds=3):
 def wifi_probe(host, channel, version=1):
     target = Target(host) if isinstance(host, str) else host
     with socket.create_connection((target.host, target.rtl_port), timeout=4) as sock:
-        if version in (3, 4):
+        if version == 5:
+            sock.sendall(struct.pack(">BI", 0xe6, channel))
+        elif version in (3, 4):
             # Fictional inventory. The check must not expose any real links.
             sock.sendall(struct.pack(">BHBB", 0xe5 if version == 4 else 0xe4, 1, 1, channel) +
                          bytes.fromhex("020000000001020000000002"))
@@ -162,7 +164,10 @@ def wifi_probe(host, channel, version=1):
                 data, beacons, retries, last = struct.unpack(">HHHH", row[8:])
                 if not data + beacons or retries > data + beacons or last >= ms:
                     raise ValueError("Invalid Wi-Fi counts")
-                if row[7]:
+                if version == 5 and row[6] == 2 and row[7]:
+                    if row[7] != 6 or len(stream.read(6)) != 6:
+                        raise ValueError("Invalid Wi-Fi link metadata")
+                elif row[7]:
                     if version < 2 or row[6] != 1 or not beacons:
                         raise ValueError("Unexpected network metadata")
                     if row[7] != 255:
@@ -192,8 +197,10 @@ def check_trial(host, old, elf, confirm=True):
             raise ValueError("Unstable phase trial")
     version = state.get("wifi_counts")
     if version is not None:
-        if version not in (1, 2, 3, 4):
+        if version not in (1, 2, 3, 4, 5):
             raise ValueError("Unsupported Wi-Fi counter version")
+        if version >= 5:
+            wifi_probe(host, 1, 4)
         if version >= 4:
             wifi_probe(host, 1, 3)
         if version >= 3:

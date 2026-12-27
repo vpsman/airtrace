@@ -36,9 +36,9 @@ python3 poe/test_ota.py
 
 The build produces a merged USB image and a signed application for OTA updates. The tests check buffer rotation, transport, the image layout and simulated updates. An intentional signature failure for a corrupted image is expected in the test output. Check the final test result.
 
-**Validation status.** We cross-compiled this revision for the ESP32-S3 with the pinned dependencies and a disposable signing key. Signature verification, both image checksums, three host tests and eight OTA client tests passed. The transport test covers Wi-Fi inventory requests during partial I/Q writes. We deleted the test images and key. We have not flashed this revision to a board, installed it over the air or tested power loss. Hardware rollback and RF performance remain unverified.
+**Validation status.** We cross-compiled this revision for the ESP32-S3 with the pinned dependencies. Signature verification, both image checksums, three host tests and nine OTA client tests passed. Two receivers installed the signed update over the air. Both confirmed the new slot after checks of I/Q streaming, phase capture and Wi-Fi reports on channels 1–13. Hardware rollback, power loss and RF performance remain unverified.
 
-Keep `keys/`, `build-poe/` and all images private. The source contains no deployment keys or provisioned AP addresses. A default build supports spectrum measurements, phase decisions, Wi-Fi counters and managed pairs. Optional discovery of additional clients requires [provisioning your own APs](#provision-managed-access-points). See [Wi-Fi activity](../docs/guide.md#wi-fi-activity).
+Keep `keys/`, `build-poe/` and all images private. See [Wi-Fi activity](../docs/guide.md#wi-fi-activity) to enable optional discovery of additional clients.
 
 ## First installation
 
@@ -89,7 +89,7 @@ The JSON at `/status` includes the following diagnostics.
 
 Keep the private RSA-3072 key in `keys/update.pem` backed up securely outside the checkout. It is ignored by Git and never belongs on the board or in a release. Loss of the key requires USB reprovisioning. Keep a known-good merged image for recovery.
 
-Restrict TCP ports 80 and 1234 to trusted management and collector hosts. HTTP and rtl_tcp are unencrypted. Port 80 exposes receiver status without a login. Anyone who can reach port 1234 can tune the receiver, supply an inventory, collect I/Q and phase samples and request Wi-Fi reports containing sender MAC addresses and broadcast network names. The signed list limits discovery to specified radios. The receiver does not authenticate the collector.
+Restrict TCP ports 80 and 1234 to trusted management and collector hosts. HTTP and rtl_tcp are unencrypted. Port 80 exposes receiver status without a login. Anyone who can reach port 1234 can tune the receiver, supply an inventory, collect I/Q and phase samples and request Wi-Fi reports containing sender MAC addresses and broadcast network names. The receiver does not authenticate the collector. Anyone with access to port 1234 can request observed client–AP links, including those on nearby networks.
 
 The update tool signs requests with a per-boot challenge and a SHA-256 digest. This authenticates the update to the board. The tool does not authenticate the HTTP server. The build enables ESP-IDF signed app verification on update and leaves hardware Secure Boot, flash encryption and irreversible anti-rollback eFuses untouched.
 
@@ -135,28 +135,15 @@ The OTA helper additionally tests three seconds of phase streaming and a return 
 
 ## Airtrace Wi-Fi counters
 
-This build reports `wifi_counts: 4` and supports all four report versions. Each Wi-Fi interval is receive-only and lasts 400 ms. Airtrace requests it after the SDR worker releases its sample banks. The driver callback counts infrastructure data frames and AP beacons by transmitter role and MAC, including how many have the retry bit set. It retains only bounded counters for up to 80 entries. The original v1 command returns the same counter-only report. Airtrace can request v2 with `broadcast_names = true`. It adds only the advertised name from ordinary AP beacons. Hidden SSIDs are marked separately from absent observations. Versions 1 and 2 omit client relationships. All versions omit user data payloads. The next connection returns to normal I/Q. The signed OTA helper checks all 13 listening windows on channels 1–13 and requires a successful return to I/Q before confirming this build. It expects some Wi-Fi activity across those channels. A quiet test environment can trigger a rollback.
+This build reports `wifi_counts: 5` and supports all five report versions. Each Wi-Fi interval is receive-only and lasts 400 ms. Airtrace requests it after the SDR worker releases its sample banks. The driver callback counts infrastructure data frames and AP beacons by transmitter role and MAC, including how many have the retry bit set. It retains only bounded counters for up to 80 entries. The original v1 command returns the same counter-only report. Airtrace can request v2 with `broadcast_names = true`. It adds only the advertised name from ordinary AP beacons. Hidden SSIDs are marked separately from absent observations. Versions 1 and 2 omit client relationships. All versions omit user data payloads. The next connection returns to normal I/Q. The signed OTA helper checks all 13 listening windows on channels 1–13 and requires a successful return to I/Q before confirming this build. It expects some Wi-Fi activity across those channels. A quiet test environment can trigger a rollback.
 
-Version 3 retains the v1 and v2 reports. An optional Airtrace roaming request supplies a temporary list of up to 512 managed clients and 64 approved radio addresses via Ethernet. For matching uplinks only, v3 reports the most recent approved AP index in the existing counter record. The inventory is scoped to that window. The board sends no Wi-Fi frames and uses the same 400 ms window. The OTA helper exercises the managed mode with a synthetic inventory and checks the return to SDR capture.
+Version 3 retains the v1 and v2 reports. An optional Airtrace roaming request supplies a temporary list of up to 512 managed clients and 64 saved radio addresses via Ethernet. For matching uplinks only, v3 reports the matching AP index in the existing counter record. The inventory is scoped to that window. The board sends no Wi-Fi frames and uses the same 400 ms window. The OTA helper exercises the managed mode with a synthetic inventory and checks the return to SDR capture.
 
-Version 4 adds optional client discovery on the deployment's managed APs. The receiver requires an exact match in both the signed deployment list and the current inventory. Without a provisioned list the build reports only enrolled pairs. Older requests retain their existing behaviour. Changing managed BSSIDs requires rebuilding and signing the deployment image. Keep builds private since they contain the provisioned radio addresses. No additional Wi-Fi transmissions or listening windows are used.
+Version 4 remains available for older collectors. It returns inventory slots for clients transmitting to a BSSID in the request.
 
-### Provision managed access points
+Version 5 learns client links from infrastructure uplinks without an inventory. The five-byte command is `0xe6 00 00 00 channel`. The `AT-WIFI5` report uses the same counters and beacon names as v2. For client rows, byte 7 is zero for no link or six for a six-byte BSSID immediately after the fixed row. The receiver uses the last uplink per client in the window. It never infers a peer from an SSID, channel or downlink.
 
-This optional step enables discovery of additional clients on access points you administer. Normal counters and links for enrolled pairs work without it. Version 4 in `/status` indicates protocol support only. A default build contains no authorised radios.
-
-1. From `firmware/`, create `build-poe/` with `mkdir -p build-poe`. Keep a private copy of the following header outside the checkout. Cleaning the build directory can erase it.
-2. Replace the two synthetic examples with your own 2.4 GHz BSSIDs. List 1–64 unique unicast addresses, six bytes each, sorted in ascending byte order. The lookup uses binary search. Save the result as `build-poe/pinned_aps.h`.
-
-```c
-static const uint8_t deployment_radios[] = {
-    0x02, 0x00, 0x00, 0x00, 0x00, 0x01,
-    0x02, 0x00, 0x00, 0x00, 0x00, 0x02
-};
-```
-
-3. After adding, changing or removing the header, run `touch main/poe/wifi_counts.c` followed by `bash poe/build.sh`. This forces a rebuild even when a previously absent header appears. Run the tests and install the signed image using the instructions above. Keep both the header and images private.
-4. Follow [Wi-Fi activity](../docs/guide.md#wi-fi-activity) to configure the same radios in the active inventory, enable `discover_receivers` for that receiver and opt in from the dashboard. Missing or unmatched entries continue to use enrolled pairs only.
+**Upgrading discovery receivers.** [Build](#build-and-test) and [install the updated firmware](#safe-updates-and-rollback-drill) using the existing signing key before upgrading the server. Check for `wifi_counts: 5` in `/status`. Airtrace requests automatic links only from receivers listed in `discover_receivers` while discovery is enabled. An existing discovery setting resumes on upgrade and now covers all observed BSSIDs. See [Wi-Fi activity](../docs/guide.md#wi-fi-activity).
 
 ## Licence and upstream
 

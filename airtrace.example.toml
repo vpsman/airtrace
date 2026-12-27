@@ -44,6 +44,6 @@ address = "127.0.0.1:1235"
 # [wifi]
 # broadcast_names = true # enable after all participating radios report wifi_counts >= 2
 # roaming = true # requires broadcast_names and wifi_counts >= 3 on all participating receivers
-# discover_receivers = ["Receiver A"] # opt in only on v4 receivers provisioned with managed APs
+# discover_receivers = ["Receiver A"] # automatic client links require wifi_counts >= 5 on these receivers
 # channels = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
 # receivers = ["Receiver A"] # omit to use all configured receivers

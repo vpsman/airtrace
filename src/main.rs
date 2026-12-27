@@ -371,6 +371,7 @@ async fn status(State(a): State<Shared>, Query(p): Query<Params>) -> Web {
         "receivers": a.cfg.receiver, "health": a.health(),
         "zigbee_channels": a.cfg.talkers.as_ref().map(|t| &t.channels),
         "roaming": a.roaming.lock().unwrap().is_some(),
+        "can_discover": a.cfg.wifi.as_ref().is_some_and(|w| !w.discover_receivers.is_empty()),
         "busy": a.cfg.busy_db, "threshold": a.cfg.event_db, "days": a.cfg.retention_days,
         "mqtt": if a.cfg.mqtt.is_none() { "Disabled" }
                 else if a.broker.load(Ordering::Relaxed) { "Connected" }

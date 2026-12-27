@@ -263,7 +263,7 @@
                     <span id="roamStatus" role="status"></span>
                   </div>
                   <p>Tracking continues with the browser closed. The server saves client MAC addresses,
-                    approved BSSIDs, broadcast network names, last-seen times and the last two APs
+                    broadcast network names, last-seen times and the last two APs
                     observed per client. Your labels stay in this browser. Select <strong>Apply changes</strong> after
                     updating your UniFi inventory. Select <strong>Stop tracking</strong> to delete the server’s tracking record.
                     The ESP32s use their existing receive-only windows.</p>
@@ -272,7 +272,8 @@
                       <button id="discoverToggle">Discover new clients</button>
                       <span id="discoveryStatus"></span>
                     </div>
-                    <p>Only radios approved in both the receiver build and the current list are eligible.
+                    <p>Discovery automatically links clients to the APs they transmit to, including nearby networks.
+                      No UniFi import is needed.
                       Clients disappear from this list 24 hours after their last observation. The server removes expired records at startup and hourly.
                       Turning discovery off clears this list.</p>
                     <details id="discoveryList" hidden>

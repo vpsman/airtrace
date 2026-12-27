@@ -5,11 +5,6 @@
 #include "esp_wifi.h"
 #include "freertos/task.h"
 
-#if __has_include("../../build-poe/pinned_aps.h")
-#include "../../build-poe/pinned_aps.h"
-_Static_assert(sizeof(deployment_radios) % 6 == 0 && sizeof(deployment_radios) <= 6 * WIFI_MANAGED_APS,
-               "Invalid deployment radio list");
-#endif
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static wifi_counts_t counts;
 static int64_t started;
@@ -33,15 +28,12 @@ static void put16(uint8_t *p, unsigned v) {
 
 // Called with the receiver lock held after CPU1 has returned the sample banks.
 size_t poe_wifi_report(unsigned ch, bool names, wifi_inventory_t inv, uint8_t *out, size_t cap) {
+    if (inv.automatic) names = true;
     if (!ch || ch > 13 || cap < 16 + (names ? 48 : 16) * WIFI_ROWS || !poe_wifi_tune(ch)) return 0;
     if (esp_wifi_set_promiscuous_rx_cb(statistics) != ESP_OK) return 0;
     vTaskDelay(pdMS_TO_TICKS(8));
     portENTER_CRITICAL(&lock);
     counts.n = counts.dropped = 0;
-#if __has_include("../../build-poe/pinned_aps.h")
-    inv.pinned = deployment_radios;
-    inv.pinned_count = sizeof(deployment_radios) / 6;
-#endif
     counts.inventory = inv;
     started = esp_timer_get_time();
     listening = ch;
@@ -52,7 +44,9 @@ size_t poe_wifi_report(unsigned ch, bool names, wifi_inventory_t inv, uint8_t *o
     counts.inventory = (wifi_inventory_t){0};
     portEXIT_CRITICAL(&lock);
     esp_wifi_set_promiscuous_rx_cb(NULL);
-    memcpy(out, inv.discover ? "AT-WIFI4" : inv.clients ? "AT-WIFI3" : names ? "AT-WIFI2" : "AT-WIFI1", 8);
+    const char *version = inv.automatic ? "AT-WIFI5" : inv.discover ? "AT-WIFI4" :
+                          inv.clients ? "AT-WIFI3" : names ? "AT-WIFI2" : "AT-WIFI1";
+    memcpy(out, version, 8);
     put16(out + 8, ch);
     put16(out + 10, WIFI_DWELL_MS);
     put16(out + 12, counts.n);
@@ -68,9 +62,13 @@ size_t poe_wifi_report(unsigned ch, bool names, wifi_inventory_t inv, uint8_t *o
         put16(p + 10, s->beacons);
         put16(p + 12, s->retries);
         put16(p + 14, s->last_ms);
-        if (inv.clients && s->role == 2) p[7] = s->approved_ap;
+        if (inv.clients && s->role == 2) p[7] = s->ap_slot;
         used += 16;
-        if (s->role == 1 && p[7] && p[7] <= WIFI_SSID_MAX) {
+        if (inv.automatic && s->role == 2 && wifi_unicast(s->bssid)) {
+            p[7] = 6;
+            memcpy(out + used, s->bssid, 6);
+            used += 6;
+        } else if (s->role == 1 && p[7] && p[7] <= WIFI_SSID_MAX) {
             memcpy(out + used, s->ssid, p[7]);
             used += p[7];
         }

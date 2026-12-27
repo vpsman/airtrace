@@ -55,6 +55,10 @@ try {
       },
     }),
   );
+  await p.route("**/api/status?*", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ json: { ...await response.json(), can_discover: true } });
+  });
   await p.goto(url + "#devices", { waitUntil: "domcontentloaded" });
   await p.waitForSelector(".sender");
   await p.selectOption("#senderGroup", "wifi");
@@ -73,6 +77,40 @@ try {
   const ap = (i, list = "#ranking") =>
     p.locator(list + ' [data-label="ap-' + addr(i) + '"]');
   assert.match(await ap(1).innerText(), /No client links recorded/);
+  // Automatic links work with an empty profile and follow the exact radio
+  // across a roam, even when the two APs have the same SSID.
+  let discovery = false;
+  await p.route("**/api/wifi/roaming", (route) => {
+    const request = route.request().postDataJSON();
+    if (request.action === "stop") return route.fulfill({ json: { active: false } });
+    if (request.action === "start") {
+      assert.deepEqual(request.clients, []);
+      assert.deepEqual(request.aps, []);
+    }
+    if (request.action === "discovery") discovery = request.discover;
+    return route.fulfill({
+      json: {
+        active: true, can_discover: true, discover: discovery,
+        clients: [], aps: [], windows: 1, names: {}, last: {},
+        guests: discovery
+          ? { [addr(3)]: { at: Date.now(), ap: addr(2), previous: addr(1) } }
+          : {},
+      },
+    });
+  });
+  await p.click("#wifiNetworks > summary");
+  await p.click("#roamToggle");
+  await p.click("#discoverToggle");
+  await p.waitForFunction(() => remoteRoaming?.discover && !syncing);
+  assert.deepEqual(await categories("rankStatus"), ["2", "1", "3"]);
+  assert.match(await ap(2).innerText(), /1 linked client/);
+  assert.match(await ap(1).innerText(), /Past clients only/);
+  assert.match(await p.textContent("#discoveredRows"), /Previously 02:00:00:00:00:01/);
+  assert.equal(await p.evaluate(() => profile.networks.UniFi), undefined);
+  await p.click("#roamToggle");
+  await p.waitForFunction(() => !remoteRoaming && !syncing);
+  await p.click("#wifiNetworks > summary");
+  assert.deepEqual(await categories("rankStatus"), ["2", "0", "4"]);
   await p.click("#matchDevices");
   const file = p.waitForEvent("filechooser");
   await p.click("#linkUnverified");

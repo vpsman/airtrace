@@ -100,6 +100,12 @@ static bool commands(int fd, receiver_t *rx) {
             rx->wifi = value;
             return true;
         }
+        if (rx->cmd[0] == 0xe6) {
+            rx->inv.automatic = true;
+            rx->names = true;
+            rx->wifi = value;
+            return value >= 1 && value <= 13;
+        }
         if (rx->cmd[0] == 0xe4 || rx->cmd[0] == 0xe5) {
             rx->inv.discover = rx->cmd[0] == 0xe5;
             rx->wifi = value & 255;

@@ -1,6 +1,8 @@
 """Host checks against the built artifacts and the OTA client's fail-closed paths."""
 import hashlib
+import io
 import socket
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -31,6 +33,20 @@ class UpdateTests(unittest.TestCase):
                 b"RTL0" + bytes(8) + bytes(range(256)) * 32)
             ota.probe(target)
             connect.assert_called_once_with(("127.0.0.1", 11234), timeout=4)
+
+    def test_automatic_wifi_report(self):
+        header = b"RTL0" + bytes(8) + b"AT-WIFI5" + struct.pack(">HHHH", 6, 400, 2, 0)
+        client = struct.pack(">6sBBHHHH", bytes.fromhex("020000000001"), 2, 6, 3, 0, 0, 100)
+        ap = bytes.fromhex("020000000002")
+        beacon = struct.pack(">6sBBHHHH", ap, 1, 4, 0, 1, 0, 200) + b"Test"
+        with patch.object(socket, "create_connection") as conn:
+            sock = conn.return_value.__enter__.return_value
+            sock.makefile.return_value = io.BytesIO(header + client + ap + beacon)
+            self.assertEqual(ota.wifi_probe("unit", 6, 5), 4)
+            sock.sendall.assert_called_once_with(bytes([0xe6, 0, 0, 0, 6]))
+            sock.makefile.return_value = io.BytesIO(header + client + ap[:5])
+            with self.assertRaises(ValueError):
+                ota.wifi_probe("unit", 6, 5)
 
     def test_merged_layout(self):
         image, elf = ota.read_image(APP)
