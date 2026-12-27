@@ -64,13 +64,16 @@ try {
   assert.match(await p.innerText("#ranking"), /Private <network>/);
   await p.click("#wifiNetworks > summary");
   await p.click("#networkRows summary");
-  assert(!(await p.isChecked("#networkRows input[data-radio]")));
-  await p.selectOption("#senderGroup", "wifiOther");
+  assert.match(await p.textContent("#networkRows"), /Ungrouped/);
+  await p.selectOption("#senderGroup", "wifiUngrouped");
   assert.equal(await p.locator("#ranking .sender").count(), 1);
   await p.selectOption("#senderGroup", "wifi");
-  await p.check("#networkRows input[data-radio]");
+  await p.click("#networkRows button[data-radio]");
+  await p.fill("#groupName", "IoT");
+  await p.click("#groupSave");
+  await p.click("#groupDone");
   assert.deepEqual(await p.evaluate(() => enrolled().aps), []);
-  await p.selectOption("#senderGroup", "wifiHome");
+  await p.selectOption("#senderGroup", { label: "IoT" });
   assert.equal(await p.locator("#ranking .sender").count(), 1);
   await p.selectOption("#senderGroup", "wifi");
   await p.click("#matchDevices");
@@ -208,7 +211,7 @@ try {
   );
   assert.match(
     await p.innerText("#ranking"),
-    /SSID Private <network> · AP unknown/,
+    /SSID Private <network> · No AP link/,
   );
   assert.match(await p.textContent("#networkRows"), /SSID match only/);
   assert.equal(

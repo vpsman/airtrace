@@ -2110,10 +2110,36 @@ em[data-status] {
 #networkRows details details {padding-left:16px}
 .apLine,.linkedClient {display:flex; gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:7px 12px}
 .apLine small {display:block; margin-top:3px}
-.myAp {display:flex; align-items:center; gap:7px; font-size:12px; min-height:30px; cursor:pointer}
-.myAp input {min-height:0; width:16px; height:16px; margin:0; accent-color:var(--mint); cursor:pointer}
-#apGroup {margin: 0 16px 8px}
-#apGroup small {color: var(--muted)}
+#senderGroup {min-width:0; max-width:min(240px,100%)}
+#manageApGroups {margin-bottom:10px}
+#groupEditor {width:min(460px,94%); max-height:90dvh}
+#groupEditor .inner {padding:14px 18px 16px}
+#groupEditor p {color:var(--muted); font-size:13px; overflow-wrap:anywhere; margin:0 0 14px}
+#groupEditor p:last-child {margin:12px 0 0; font-size:12px}
+#groupForm,.groupRow,.groupRow label,.apGroupHead,#apGroupChips {
+  display:flex; gap:8px; align-items:center;
+}
+#groupForm {flex-wrap:wrap}
+#groupName {flex:1 1 140px; min-width:0}
+#groupError:not(:empty) {display:block; margin-top:8px; color:var(--amber)}
+#groupList {margin-top:12px; max-height:44dvh; overflow:auto}
+.groupRow {padding:10px 0; border-top:1px solid var(--line)}
+.groupRow > :first-child {flex:1; min-width:0; overflow-wrap:anywhere}
+.groupRow label {cursor:pointer}
+.groupRow input {accent-color:var(--mint); min-height:0; flex:none; width:17px; height:17px; margin:0 4px 0 0}
+.groupRow:has(:checked) label {color:var(--mint)}
+.groupRow small {display:block; color:var(--muted); font-size:11px}
+.groupRow button,#apGroup button,.apLine button {padding:5px 9px; font-size:12px; min-height:30px}
+.groupRow [data-action="delete"] {color:#ffad9e; background:none}
+#apGroup {margin:0 16px 12px; padding:12px; border:1px solid var(--line); border-radius:9px}
+.apGroupHead {justify-content:space-between}
+.apGroupHead h3 {margin:0; font-size:14px}
+#apGroupChips {flex-wrap:wrap; max-height:24dvh; overflow:auto}
+#apGroupChips:not(:empty) {margin-top:8px}
+#apGroupChips button {border-radius:16px; overflow-wrap:anywhere}
+#apGroupChips button[aria-pressed="true"] {background:#173933; border-color:#2b8b78; color:var(--mint)}
+#apGroupChips button[aria-pressed="true"]::before {content:"✓ "; font-weight:bold}
+#apGroupHint {display:block; margin-top:7px; color:var(--muted)}
 .linkedClient {border-left:2px solid var(--mint); margin:6px 10px}
 #roamPanel {
   margin: 10px 0;

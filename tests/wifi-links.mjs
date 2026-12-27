@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 const url = process.argv[2] || "http://127.0.0.1:18787/";
 const browser = await chromium.launch();
 try {
-  const p = await browser.newPage();
+  const context = await browser.newContext();
+  const p = await context.newPage();
   p.setDefaultTimeout(5500);
   const errors = [];
   p.on("pageerror", (e) => errors.push(e.message));
@@ -59,6 +60,11 @@ try {
   await p.selectOption("#senderGroup", "wifi");
   const categories = (id) =>
     p.locator("#" + id + " button span").allTextContents();
+  await p.selectOption("#senderGroup", "all");
+  assert.deepEqual(await categories("rankStatus"), ["2", "4"]);
+  await p.click('#rankStatus [data-status="unverified"]');
+  assert.equal(await p.locator('#ranking [data-label^="ap-"]').count(), 0);
+  await p.selectOption("#senderGroup", "wifi");
   assert.deepEqual(await categories("rankStatus"), ["2", "0", "4"]);
   assert.doesNotMatch(
     await p.innerText("#rankStatus"),
@@ -117,15 +123,29 @@ try {
   await p.selectOption("#senderGroup", "wifi");
   await p.locator("#wifiNetworks > summary").click();
   await p.locator("#networkRows > details > summary").first().click();
-  await p.check(`[data-radio="${addr(1)}"]`);
+  await p.click(`#networkRows button[data-radio="${addr(1)}"]`);
+  const createGroup = async (name) => {
+    await p.fill("#groupName", name);
+    await p.click("#groupSave");
+  };
+  await createGroup("IoT");
+  await createGroup("Phones");
+  await createGroup(" iOt ");
+  assert.match(await p.textContent("#groupError"), /unique/);
+  await createGroup("Ungrouped");
+  assert.match(await p.textContent("#groupError"), /reserved/);
+  assert.equal(await p.locator("#groupList input:checked").count(), 2);
+  await p.click("#groupDone");
+  assert.match(await ap(1).innerText(), /IoT · Phones/);
+  assert.doesNotMatch(await ap(2).innerText(), /Unknown/);
   assert.deepEqual(await p.evaluate(() => enrolled()), {
     clients: [],
     aps: [],
   });
-  await p.selectOption("#senderGroup", "wifiHome");
+  await p.selectOption("#senderGroup", { label: "IoT" });
   assert.equal(await p.locator("#ranking .sender").count(), 3);
   assert.equal(await pairs.count(), 2);
-  await p.selectOption("#senderGroup", "wifiOther");
+  await p.selectOption("#senderGroup", "wifiUngrouped");
   assert.equal(await p.locator("#ranking .sender").count(), 1);
   assert.equal(await pairs.count(), 0);
   await p.selectOption("#senderGroup", "wifiLinked");
@@ -150,13 +170,15 @@ try {
   );
   assert((await link.innerText()).startsWith("→ " + addr(1)));
   await ap(1, "#liveRows").click();
-  assert(await p.isChecked("#myApToggle"));
-  await p.uncheck("#myApToggle");
+  const chip = p.locator("#apGroupChips button").filter({ hasText: "IoT" });
+  assert.equal(await chip.getAttribute("aria-pressed"), "true");
+  await chip.click();
+  assert.equal(await chip.getAttribute("aria-pressed"), "false");
   assert.deepEqual(await p.evaluate(() => enrolled()), {
     clients: [],
     aps: [],
   });
-  await p.check("#myApToggle");
+  await chip.click();
   await p.evaluate(() => {
     const net = saved.UniFi,
       links = { ...net.links },
@@ -177,10 +199,12 @@ try {
       ?.textContent.startsWith("→ 02:00:00:00:00:02"),
   );
   await p.click("#cancelLabel");
-  await p.selectOption("#liveGroup", "wifiOther");
+  await p.selectOption("#liveGroup", { label: "Phones" });
+  assert.equal(await p.locator("#liveRows .heard").count(), 2);
+  await p.selectOption("#liveGroup", "wifiUngrouped");
   assert.equal(await p.locator("#liveRows .heard").count(), 2);
   assert.match(await p.innerText("#liveRows"), /02:00:00:00:00:04/);
-  await p.selectOption("#liveGroup", "wifiHome");
+  await p.selectOption("#liveGroup", { label: "IoT" });
   assert.equal(await p.locator("#liveRows .heard").count(), 2);
   assert.doesNotMatch(await p.innerText("#liveRows"), /02:00:00:00:00:04/);
   await p.selectOption("#liveGroup", "wifiLinked");
@@ -192,6 +216,36 @@ try {
       .locator("#labelSender")
       .evaluate((el) => el.scrollWidth <= el.clientWidth),
   );
+  await p.click("#editApGroups");
+  await p.locator("#groupList input").last().check();
+  await p.click('[aria-label="Rename Phones"]');
+  await p.fill("#groupName", "Phones <test>");
+  await p.click("#groupSave");
+  assert(await p.locator("#groupEditor").evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await p.click("#groupDone");
+  await p.click("#cancelLabel");
+  await p.selectOption("#liveGroup", { label: "Phones <test>" });
+  assert.equal(await p.locator("#liveRows .heard").count(), 4);
+  assert.equal(await p.locator("#liveRows test").count(), 0);
+  const other = await context.newPage();
+  await other.goto(url, { waitUntil: "domcontentloaded" });
+  await other.evaluate(() => saveGroups(apGroups().map((g) =>
+    g.name === "Phones <test>" ? { ...g, name: "Phones" } : g)));
+  await other.close();
+  await p.waitForFunction(() =>
+    document.querySelector("#liveGroup").selectedOptions[0]?.textContent === "Phones");
+  assert.equal(await p.locator("#liveRows .heard").count(), 4);
+  await p.reload({ waitUntil: "domcontentloaded" });
+  await p.waitForSelector(".heard");
+  await p.selectOption("#liveGroup", { label: "Phones" });
+  await ap(1, "#liveRows").click();
+  await p.click("#editApGroups");
+  p.once("dialog", (dialog) => dialog.accept());
+  await p.click('[aria-label="Delete Phones"]');
+  assert.equal(await p.inputValue("#liveGroup"), "wifi");
+  assert.equal(await p.locator("#groupList .groupRow").count(), 1);
+  await p.click("#groupDone");
+  await p.click("#cancelLabel");
   await p.evaluate(() => localStorage.setItem("airtrace.streamer", "on"));
   await p.reload({ waitUntil: "domcontentloaded" });
   await p.waitForSelector(".heard");
