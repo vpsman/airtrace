@@ -70,6 +70,17 @@
           <select aria-label="Frequency range" id="range">
             <option value="0">Full band · 83.5 MHz</option>
           </select>
+          <label id="cadence" class="liveControl" hidden
+            >Refresh
+            <select id="liveInterval" aria-label="Live refresh interval">
+              <option value="250">250 ms</option>
+              <option value="500">500 ms</option>
+              <option value="1000" selected>1 s</option>
+              <option value="2000">2 s</option>
+              <option value="5000">5 s</option>
+              <option value="10000">10 s</option>
+            </select>
+          </label>
           <button id="history"><i data-icon="time"></i>History</button>
           <button class="primary" id="pause">Pause</button>
         </div>
@@ -110,17 +121,6 @@
                 <div class="cap">
                   <h2><i data-icon="pulse"></i>Spectrum</h2>
                   <div class="legend" id="legend"></div>
-                  <label id="cadence" class="liveControl" hidden
-                    >Refresh
-                    <select id="liveInterval" aria-label="Live refresh interval">
-                      <option value="250">250 ms</option>
-                      <option value="500">500 ms</option>
-                      <option value="1000" selected>1 s</option>
-                      <option value="2000">2 s</option>
-                      <option value="5000">5 s</option>
-                      <option value="10000">10 s</option>
-                    </select>
-                  </label>
                 </div>
                 <div id="sweepNow" hidden></div>
                 <div class="plot">

@@ -271,11 +271,14 @@ pub fn collect(a: &App, i: usize, tx: &Recorder) {
                 }
                 let mut live = a.live.lock().unwrap();
                 while live.wifi.len() >= 512
-                    || live.wifi.front().is_some_and(|x| x.at + 60000 < w.at)
+                    || live
+                        .wifi
+                        .front()
+                        .is_some_and(|x| x.at + live::SENDER_MS < w.at)
                 {
                     live.wifi.pop_front();
                 }
-                live.wifi.push_back(w.clone());
+                live.wifi.push_back(Arc::new(w.clone()));
                 drop(live);
                 submit(tx, Recording::Wifi(w));
             }
@@ -299,6 +302,7 @@ struct Totals {
     retries: u64,
     windows: u64,
     last: u64,
+    last_channel: u8,
     name: Option<(u64, String)>,
     channels: BTreeMap<u8, u64>,
     history: BTreeMap<u64, u64>,
@@ -313,21 +317,33 @@ pub fn summarize<'a>(
     let mut dropped = 0u64;
     let mut totals = BTreeMap::<(bool, &str), Totals>::new();
     for w in windows {
-        *coverage.entry(w.ch).or_default() += w.ms as u64;
-        dropped += w.dropped as u64;
+        let active = !live || t.saturating_sub(w.at) < live::ACTIVITY_MS;
+        if active {
+            *coverage.entry(w.ch).or_default() += w.ms as u64;
+            dropped += w.dropped as u64;
+        }
         for r in &w.rows {
             let last = w.at + r.offset as u64;
-            let count = r.data as u64 + r.beacons as u64;
+            if live && t.saturating_sub(last) >= live::SENDER_MS {
+                continue;
+            }
             let v = totals.entry((r.ap, &r.id)).or_default();
-            v.data += r.data as u64;
-            v.beacons += r.beacons as u64;
-            v.retries += r.retries as u64;
-            v.last = v.last.max(last);
+            if last >= v.last {
+                v.last = last;
+                v.last_channel = w.ch;
+            }
             if let Some(name) = &r.ssid {
                 if v.name.as_ref().is_none_or(|(seen, _)| last >= *seen) {
                     v.name = Some((last, name.clone()));
                 }
             }
+            if !active {
+                continue;
+            }
+            let count = r.data as u64 + r.beacons as u64;
+            v.data += r.data as u64;
+            v.beacons += r.beacons as u64;
+            v.retries += r.retries as u64;
             v.windows += 1;
             *v.channels.entry(w.ch).or_default() += count;
             if live {
@@ -336,7 +352,11 @@ pub fn summarize<'a>(
         }
     }
     for ((ap, id), v) in totals {
-        let ch = *v.channels.iter().max_by_key(|(_, n)| *n).unwrap().0;
+        let ch = v
+            .channels
+            .iter()
+            .max_by_key(|(_, n)| *n)
+            .map_or(v.last_channel, |(&ch, _)| ch);
         // One identity across tunings. Include quiet windows on every channel
         // where this transmitter was actually heard.
         let ms: u64 = v.channels.keys().map(|k| coverage[k]).sum();
@@ -433,5 +453,22 @@ mod tests {
         assert_eq!(out[1]["ms"], 1200);
         assert_eq!(out[1]["history"], json!([[0, 14]]));
         assert_eq!(summary["dropped"], 6);
+
+        out.clear();
+        let summary = summarize([&w].into_iter(), 301_299, true, &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(summary, json!({"coverage":{}, "dropped":0}));
+        for row in &out {
+            assert_eq!(row["last"], 1300);
+            assert_eq!(row["channel"], 1);
+            assert_eq!(row["count"], 0);
+            assert_eq!(row["ms"], 0);
+            assert_eq!(row["history"], json!([]));
+        }
+        out.clear();
+        summarize([&w].into_iter(), 301_300, true, &mut out);
+        assert!(out.is_empty());
+        summarize([&w].into_iter(), 301_300, false, &mut out);
+        assert_eq!(out[1]["count"], 7);
     }
 }

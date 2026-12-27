@@ -703,6 +703,13 @@ dialog p {
   .tools {
     gap: 6px;
   }
+  .tools:has(#cadence:not([hidden])):has(#range:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .tools button {
+    justify-content: center;
+  }
   .chan {
     gap: 8px;
     grid-template-columns: 66px auto 56px;
@@ -1080,9 +1087,6 @@ dialog p {
 .liveControl select {
   color: var(--fg);
 }
-#cadence {
-  margin-left: 8px;
-}
 #sweepNow {
   gap: 18px;
   flex-wrap: wrap;
@@ -1239,9 +1243,6 @@ body:has(#monitor:not([hidden])) .heading {
   padding-inline: 0;
   gap: 6px;
 }
-#monitor #cadence {
-  margin-left: 4px;
-}
 #monitor.senderFocus:has(#airNow:not([hidden])) #instruments,
 body:has(#monitor.senderFocus:not([hidden])) #range {
   display: none;
@@ -1322,7 +1323,6 @@ body:has(#monitor.senderFocus:not([hidden])) #range {
   #liveStatus button { font-size: 11px; padding-inline: 5px }
   #monitor #legend {gap: 6px}
   #monitor .legend button { font-size: 11px }
-  #monitor #cadence {font-size: 0;gap: 0}
 }
 @media (min-width: 660px) {
   .senderFocus #liveStatus {max-width: 690px}
@@ -1449,7 +1449,9 @@ body:has(#monitor.senderFocus:not([hidden])) #range {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
-.heard.zigbee { --tone: #c4a5ff; }
+.heard.zigbee { --tone: #ff6865; }
+.heard.wifi { --tone: var(--mint); }
+.heard.audioSender { --tone: #c4a5ff; }
 .heard:focus-visible { outline-offset: -2px; }
 .heard:hover { background: #1b2532; }
 .who {
@@ -1597,9 +1599,6 @@ body:has(#monitor.senderFocus:not([hidden])) #range {
   }
   #sweepNow {
     gap: 10px;
-  }
-  #cadence {
-    margin-left: auto;
   }
   #airNow .cap,
   #monitor .chart .cap,
@@ -2057,11 +2056,6 @@ em[data-status] {
 #audioPanel:focus {
   outline: 1px solid var(--mint);
 }
-
-.heard.wifi { --tone: var(--amber); }
-
-
-.heard.audioSender { --tone: var(--mint); }
 
 #wifiNetworks {
   margin: 12px 20px;
