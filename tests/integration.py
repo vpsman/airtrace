@@ -603,6 +603,7 @@ def run():
             assert sum(pair[1] for pair in adv['series'].values()) == adv['us']
             stations = [r for r in history['senders'] if r['band'] == 'wifi']
             assert {r['wifi'] for r in stations} == {'client', 'ap'}
+            assert {r['wifi']:r.get('ssid') for r in stations} == {'ap':'Test', 'client':None}
             if os.getenv("TEST_WIFI_AIRTIME"):
                 for row in stations:
                     assert row['us'] == row['timed'] * 400 > 0

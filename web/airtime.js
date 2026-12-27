@@ -126,7 +126,9 @@ function createAirtime() {
       return;
     }
     const label = lookup(r, pans, data);
-    r.name = streamer ? streamerTitle(r, label) : label?.name || displayId(r);
+    const ssid = r.wifi === "ap" && r.ssid;
+    r.name = streamer ? streamerTitle(r, ssid && label?.name === ssid ? null : label)
+      : label?.name || ssid || displayId(r);
     r.key = rowKey(r);
     r.subtitle = r.wifi ? (r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client") :
       r.channel ? "802.15.4" : "Bluetooth LE";
@@ -135,6 +137,14 @@ function createAirtime() {
     if (wifiTiming(r)) r.subtitle += " · Est.";
     if (label?.tag === "Possible match") r.subtitle += " · Possible match";
     r.icon = r.wifi ? (r.wifi === "ap" ? "wifi" : "client") : r.channel ? "mesh" : "bluetooth";
+  }
+
+  function network(r) {
+    if (r.wifi !== "ap" || !r.ssid) return "";
+    // Blur a constant placeholder. The broadcast name never enters the masked DOM.
+    if (streamer) return '<bdi class="airMasked" aria-label="SSID concealed"></bdi>';
+    const text = r.name === r.ssid ? displayId(r) : r.ssid;
+    return `<bdi class="airNetwork">${esc(text)}</bdi>`;
   }
 
   let ranked = [], total, senderCount;
@@ -228,6 +238,7 @@ function createAirtime() {
       <div class="airWinner">
         <div class="kicker">#1 SENDER</div>
         <h2>${esc(first.name)}</h2>
+        ${network(first)}
         <span>${svg(first.icon)}${esc(first.subtitle)}</span>
         <b>${value(first[metric])}${metric === "count" ? " frames" : ""}</b>
         <small>${comparison}</small>
@@ -326,6 +337,7 @@ function createAirtime() {
     const peakTime = Math.max(data.start, (data.origin ?? data.start) + series.indexOf(peak) * data.step);
     const detail = [
       !streamer && !r.audio && displayId(r),
+      !streamer && r.wifi === "ap" && r.ssid && "SSID " + r.ssid,
       "Last heard " + shortDate(r.last),
       "Peak interval " + shortDate(peakTime) + " · " + value(peak) + (air ? "" : " frames"),
       duration(sampled(r) * 1000) + " sampled",
@@ -335,7 +347,7 @@ function createAirtime() {
     return `<details style="--tone:${color}">
       <summary class="airGrid" data-section="${esc(r.key)}">
         <span class="airRank">${String(r.rank).padStart(2, "0")}</span>
-        <span class="airIdentity">${svg(r.icon)}<span><b>${esc(r.name)}</b><small>${esc(r.subtitle)}</small></span></span>
+        <span class="airIdentity">${svg(r.icon)}<span><b>${esc(r.name)}</b>${network(r)}<small>${esc(r.subtitle)}</small></span></span>
         <span class="airMeter"><span><i style="width:${100 * amount / ranked[0][metric]}%"></i></span>
           <b>${share(amount / total)}</b></span>
         <b class="airAmount">${value(amount)}</b>
@@ -353,7 +365,8 @@ function createAirtime() {
   function rows() {
     const query = search.value.trim().toLowerCase();
     const found = !query ? ranked : ranked.filter((r) =>
-      [r.name, r.subtitle, streamer ? "" : r.id].join(" ").toLowerCase().includes(query));
+      [r.name, r.subtitle, streamer ? "" : r.id, !streamer && r.wifi === "ap" ? r.ssid : ""]
+        .join(" ").toLowerCase().includes(query));
     $("airCount").textContent = query ? found.length + " of " + ranked.length :
       senderCount > ranked.length ? ranked.length + " of " + number(senderCount) : number(senderCount);
     search.placeholder = senderCount > ranked.length ? "Search top " + ranked.length : "Find sender";

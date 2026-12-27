@@ -399,6 +399,44 @@ pub fn collect_channels(
     Ok(())
 }
 
+// Resolve only the APs in this report. Keep SSIDs in short-lived Wi-Fi
+// windows, never in the hourly history. A hidden beacon supersedes a name.
+pub fn broadcast_names<'a>(
+    db: &rusqlite::Connection,
+    cfg: &Settings,
+    start: u64,
+    now: u64,
+    aps: impl Iterator<Item = &'a str>,
+) -> Result<BTreeMap<&'a str, String>> {
+    let mut latest: BTreeMap<_, _> = aps.map(|id| (id, (0, String::new()))).collect();
+    if !cfg.broadcast_names || latest.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut stmt = db
+        .prepare("SELECT data FROM wifi WHERE t BETWEEN ? AND ? AND instr(data, '\"ssid\"') > 0")?;
+    let mut rows = stmt.query([start.max(now.saturating_sub(86_400_000)), now])?;
+    while let Some(row) = rows.next()? {
+        let w: Window = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        if !cfg.channels.contains(&w.ch) {
+            continue;
+        }
+        for r in w.rows.into_iter().filter(|r| r.ap && r.beacons > 0) {
+            let (Some(name), Some((seen, ssid))) = (r.ssid, latest.get_mut(r.id.as_str())) else {
+                continue;
+            };
+            let at = w.at + u64::from(r.offset);
+            if at > *seen || (at == *seen && name.is_empty()) {
+                *seen = at;
+                *ssid = name;
+            }
+        }
+    }
+    Ok(latest
+        .into_iter()
+        .filter_map(|(id, (_, name))| (!name.is_empty()).then_some((id, name)))
+        .collect())
+}
+
 #[derive(Default)]
 struct Totals {
     data: u64,

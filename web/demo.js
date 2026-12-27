@@ -232,9 +232,9 @@ function createDemo() {
       { id: "tx", channel: 0, audio: "tx", activity: 800 },
       { id: "rx", channel: 0, audio: "rx", activity: 690 },
     ];
-    devices.forEach(({ activity, id, channel, wifi, audio, meta, frameUs = wifi === "ap" ? 1280 : wifi ? 416 : 0 }, i) => {
+    devices.forEach(({ activity, id, channel, wifi, ssid, audio, meta, frameUs = wifi === "ap" ? 1280 : wifi ? 416 : 0 }, i) => {
       const band = audio ? "audio" : wifi ? "wifi" : channel ? "zigbee" : "ble";
-      const r = { id, band, channel, wifi, audio, meta, series: {}, count: 0, us: 0, ms: 0 };
+      const r = { id, band, channel, wifi, ssid, audio, meta, series: {}, count: 0, us: 0, ms: 0 };
       const sample = { band, channel, ms: Array(size).fill(0) };
       if (!coverage.some((c) => c.band === band && c.channel === channel)) coverage.push(sample);
       for (let h = 0; h < hours; h++) {

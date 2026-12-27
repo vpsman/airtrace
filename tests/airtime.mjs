@@ -83,11 +83,17 @@ try {
   assert.equal(await rows.count(), 17);
   await p.selectOption("#airBand", "wifi");
   assert.equal(await rows.count(), 7);
+  assert.equal(await p.innerText(".airWinner .airNetwork"), "Garden Wi-Fi");
+  await p.fill("#airSearch", "garden wi-fi");
+  assert.equal(await rows.count(), 2);
+  assert.deepEqual(await rows.locator(".airIdentity b").allTextContents(), ["Studio AP", "Loft AP"]);
+  await p.fill("#airSearch", "");
   await rows.first().click();
   await p.click("#airRows button[data-sender]");
   await p.fill("#newName", "Lab <radio>");
   await p.click("#labelForm .primary");
   assert.equal(await p.innerText(".airWinner h2"), "Lab <radio>");
+  assert.equal(await p.innerText(".airWinner .airNetwork"), "Garden Wi-Fi");
   assert.equal(await p.locator("#airRows details[open]").count(), 1);
   await p.click('[data-metric="us"]');
   assert.equal(await p.inputValue("#airBand"), "wifi");
@@ -117,7 +123,17 @@ try {
   await rows.first().waitFor();
   for (const metric of ["us", "count"]) {
     await p.click('[data-metric="' + metric + '"]');
-    assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker/);
+    await p.selectOption("#airBand", "wifi");
+    await p.focus(".airBars button");
+    assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker|Garden Wi-Fi/);
+    assert.equal(await rows.locator(".airMasked").count(), 3);
+    assert.equal(await p.locator(".airWinner .airMasked").evaluate(
+      el => getComputedStyle(el, "::before").filter), "blur(3px)");
+    await p.fill("#airSearch", "garden wi-fi");
+    assert.equal(await rows.count(), 0);
+    await p.fill("#airSearch", "");
+    await p.selectOption("#airBand", "");
+    assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker|Garden Wi-Fi/);
     assert.equal(await p.locator("#airRows button").count(), 0);
   }
   // A direct link has no live stream to supply the imported network's channel.
@@ -236,12 +252,16 @@ try {
   await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
     start: now - 7200000, now, size: 2, step: 3600000, networks: {}, wifi_dropped: 3, wifi_timing_errors: 2,
     coverage: [{ band: "wifi", channel: 1, ms: [3000, 2000], timed_ms: [0, 2000] }],
-    senders: [light, { band: "wifi", wifi: "ap", id: "02:00:00:00:00:01", channel: 6,
+    senders: [light, { band: "wifi", wifi: "ap", id: "02:00:00:00:00:01", channel: 6, ssid: "Cafe <b> & patio",
       timed_channel: 1, count: 1200, timed: 600, us: 900000, ms: 5000, timed_ms: 2000,
       last: now, series: [[500, 0], [700, 900000]] }],
   } }));
   await p.click('[data-days="1"]');
   await p.waitForSelector('.airWinner:has-text("Wi-Fi AP")');
+  assert.equal(await p.innerText(".airWinner h2"), "Cafe <b> & patio");
+  assert.equal(await rows.first().locator(".airIdentity b").innerText(), "Cafe <b> & patio");
+  assert.equal(await p.locator(".airWinner h2 b").count(), 0);
+  assert.match(await p.innerText("#airLegend"), /Cafe <b> & patio/);
   assert.equal(await p.innerText(".airRing strong"), "75%");
   assert.match(await p.innerText("#airWifi"), /600 of 1,200 frames timed.*dropped 3/);
   assert.match(await p.innerText("#airWifi"), /Ignored 2 invalid timing records/);

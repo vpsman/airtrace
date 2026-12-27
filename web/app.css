@@ -2661,6 +2661,10 @@ body:has(#airtime:not([hidden])) .heading {flex-wrap:wrap}
 .airIdentity span {min-width:0}
 .airIdentity b,.airIdentity small {display:block}
 .airIdentity small {font-size:12px;color:var(--muted);margin-top:2px}
+.airNetwork,.airMasked {display:block;font-size:13px;color:#c4d8ef;margin-top:2px}
+.airNetwork {white-space:pre-wrap;overflow-wrap:anywhere}
+.airMasked {width:min(7em,100%);overflow:hidden}
+.airMasked::before {content:"••••••••••••";display:block;filter:blur(3px)}
 .airMeter > span {flex:1;height:9px;background:#232c3b;border-radius:3px}
 .airMeter i {display:block;height:100%;background:linear-gradient(90deg,color-mix(in srgb,var(--tone) 72%,#0b0e14),var(--tone));border-radius:3px}
 .airMeter b {min-width:6ch;text-align:right}

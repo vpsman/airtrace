@@ -149,7 +149,6 @@ struct Sender {
     last: u64,
     ms: u64,
     meta: Option<String>,
-    channel: u16,
     #[serde(skip)]
     channels: BTreeMap<u16, u64>,
     // Sparse slot → [frame count, airtime in µs] to keep rotating BLE addresses cheap.
@@ -371,6 +370,20 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
     let mut others = vec![];
     for ((band, channel), mut group) in groups {
         group.compact();
+        let names = match &cfg.wifi {
+            Some(cfg) if band == "wifi" => wifi::broadcast_names(
+                db,
+                cfg,
+                start,
+                now,
+                group
+                    .rows
+                    .iter()
+                    .filter(|s| s.role == "ap")
+                    .map(|s| s.id.as_str()),
+            )?,
+            _ => BTreeMap::new(),
+        };
         for (has_time, rest) in group.omitted {
             let mut row = json!({"band":band,"channel":channel,"senders":rest.n,
                 "min_ms":rest.min_ms,"max_ms":rest.max_ms,
@@ -383,14 +396,19 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
             }
             others.push(row);
         }
-        for mut sender in group.rows {
-            sender.channel = *sender.channels.iter().max_by_key(|(_, n)| *n).unwrap().0;
+        for sender in &group.rows {
             let mut row = json!(sender);
+            row["channel"] = json!(sender.channels.iter().max_by_key(|(_, n)| *n).unwrap().0);
             row["band"] = json!(band);
             if !sender.role.is_empty() {
                 row[&band] = json!(sender.role);
                 if sender.us == 0 {
                     row["us"] = Value::Null;
+                }
+                if sender.role == "ap" {
+                    if let Some(name) = names.get(sender.id.as_str()) {
+                        row["ssid"] = json!(name);
+                    }
                 }
                 if band == "wifi" {
                     row["timed"] = json!(sender.timed);
@@ -726,6 +744,43 @@ mod tests {
         assert_eq!(rest[1]["timed"], 1);
         assert_eq!(rest[1]["min_timed_ms"], 400);
         assert_eq!(rest[1]["series"]["23"], json!([2, 80]));
+    }
+
+    #[test]
+    fn only_recent_broadcasts_name_aps_and_hidden_beacons_clear_them() {
+        let mut cfg = example();
+        cfg.wifi = Some(toml::from_str("channels=[1,6]\nbroadcast_names=true").unwrap());
+        let db = Store::open(":memory:").unwrap();
+        let now = 100 * HOUR;
+        let save = |at: u64, ch: u8, ap: bool, ssid: Option<&str>| {
+            db.save_wifi(
+                &serde_json::from_value(json!({
+                    "at":at, "rx":0, "ch":ch, "ms":400, "dropped":0,
+                    "rows":[{"id":"02:00:00:00:00:01","ap":ap,"data":1,
+                        "beacons":u8::from(ssid.is_some()),"retries":0,"offset":10,"ssid":ssid}]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        let report = || history(&db.0, &cfg, now, 7).unwrap()["senders"].take();
+        save(now - 25 * HOUR, 1, true, Some("Expired"));
+        assert!(report()[0].get("ssid").is_none());
+        save(now - 5000, 1, true, Some("Garden & patio"));
+        save(now - 6000, 6, true, Some("Older"));
+        save(now - 4000, 1, false, None);
+        save(now - 3000, 6, true, None);
+        save(now - 2000, 11, true, Some("Disabled channel"));
+        let rows = report();
+        assert_eq!(rows[0]["ssid"], "Garden & patio");
+        assert_eq!(rows[1]["wifi"], "client");
+        assert!(rows[1].get("ssid").is_none());
+        save(now - 1500, 6, true, Some(""));
+        assert!(report()[0].get("ssid").is_none());
+        save(now - 1000, 1, true, Some("Renamed"));
+        assert_eq!(report()[0]["ssid"], "Renamed");
+        save(now - 1000, 6, true, Some(""));
+        assert!(report()[0].get("ssid").is_none());
     }
 
     #[test]
