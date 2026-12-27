@@ -1383,6 +1383,9 @@ body:has(#monitor.senderFocus:not([hidden])) #range {
   color: var(--mint);
   border-color: #53e4c388;
 }
+#senderSnapshot {
+  padding: 0 16px 10px;
+}
 .senderTools {
   padding: 0 16px;
   display: flex;

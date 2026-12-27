@@ -613,6 +613,7 @@ function freeze() {
 }
 async function resume() {
   stop();
+  progress = null;
   paused = false;
   syncStream();
   serial++;
@@ -948,7 +949,7 @@ function focusSenders(on) {
   toggle.setAttribute("aria-label", toggle.title);
   toggle.innerHTML = svg(on ? "collapse" : "expand");
   if (!on) draw();
-  if (page === "monitor" && !paused && matchMedia("(max-width:999px)").matches)
+  if (page === "monitor" && matchMedia("(max-width:999px)").matches)
     $("airNow").scrollIntoView({ block: "start" });
   else firstVisibleSender();
 }
@@ -1034,12 +1035,17 @@ function syncStream() {
   scheduleStatus();
   const live = page === "monitor" && !paused && !demo;
   $("cadence").hidden = $("tuneNow").hidden = !live;
-  if (paused || page !== "monitor") focusSenders(false);
-  $("airNow").hidden = $("sweepNow").hidden = demo || paused;
+  if (page !== "monitor") focusSenders(false);
+  $("sweepNow").hidden = demo || paused;
+  $("airNow").hidden = demo || (paused && !progress);
+  $("senderSnapshot").hidden = !paused || !progress;
+  if (paused && progress)
+    $("senderSnapshot").textContent = "Paused at " + dateTime(progress.now);
   if (!live || document.hidden) {
     stream?.close();
     stream = null;
-    progress = null;
+    // Keep the last sender data available for paging and filtering during playback.
+    if (!paused) progress = null;
     stopReveal();
     return;
   }
@@ -2528,7 +2534,7 @@ function draw(liveOnly = false) {
       g.beginPath();
       g.rect(left, top, w, height);
       g.clip();
-      for (const [i, r] of (progress?.radios || []).entries()) {
+      for (const [i, r] of (f?.live ? progress.radios : []).entries()) {
         if (!r.tuning || hide.has(i)) continue;
         const target = (r.tuning - 2400) * 20;
         const X = x(target);
