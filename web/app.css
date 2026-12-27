@@ -2545,6 +2545,7 @@ body:has(#airtime:not([hidden])) .heading {flex-wrap:wrap}
 .airContext {justify-content:space-between;margin-bottom:20px;gap:4px}
 #airDates,#airResolution {font:12px var(--mono)}
 #airMessage {padding:32px;background:var(--panel);border-radius:12px;text-align:center}
+#airSampling {margin:-6px 0 16px;color:#ffca94}
 .airOverview {
   display:grid;
   grid-template-columns:minmax(375px, .9fr) minmax(0, 1.75fr);
@@ -2576,7 +2577,7 @@ body:has(#airtime:not([hidden])) .heading {flex-wrap:wrap}
 .airWinner span {margin-top:7px;gap:6px}
 .airWinner span svg {width:15px;flex:none}
 .airWinner b {display:block;color:var(--mint);font-size:22px;letter-spacing:-.55px;margin-top:18px}
-#airTrend {position:relative;padding:20px 24px;min-width:0}
+#airTrend {position:relative;padding:20px 24px;min-width:0;overflow:visible}
 #airChart {margin:21px 0 15px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px}
 .airBars {
   display:flex;
@@ -2724,7 +2725,7 @@ details[open] .airChevron {transform:rotate(90deg)}
   .airDetail {padding-left:42px}
   .airDetail button {margin:0}
   .airSearch input {font-size:13px}
-  #airBoard h2 {font-size:14px}
+  #airBoard h2 {font-size:14px;flex-wrap:wrap}
   .airRing {width:108px}
   .airRing strong {font-size:20px}
 }

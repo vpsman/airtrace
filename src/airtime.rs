@@ -51,7 +51,7 @@ impl<'a> Sample<'a> {
              us=us+excluded.us,last=max(last,excluded.last),
              meta=CASE WHEN meta IS NULL THEN excluded.meta
                        WHEN band='zigbee' AND excluded.meta<>meta THEN ''
-                       WHEN band='ble' AND length(excluded.meta)>length(meta) THEN excluded.meta
+                       WHEN band='ble' AND length(CAST(excluded.meta AS BLOB))>length(CAST(meta AS BLOB)) THEN excluded.meta
                        ELSE meta END",
             )?
             .execute(params![
@@ -94,6 +94,11 @@ pub fn record_audio(db: &Connection, w: &audio::Interval) -> Result<()> {
 
 #[derive(Default, Serialize)]
 struct Sender {
+    id: String,
+    #[serde(skip)]
+    role: String,
+    #[serde(skip)]
+    keep: bool,
     count: u64,
     us: u64,
     last: u64,
@@ -106,16 +111,65 @@ struct Sender {
     series: BTreeMap<usize, [u64; 2]>,
 }
 
+// Keep the leaders for both rankings independently in each filterable group.
+// Any sender below both cutoffs also falls outside the combined top list.
+const LIMIT: usize = 300;
+
+#[derive(Default)]
+struct Group {
+    rows: Vec<Sender>,
+    omitted: usize,
+    other: Sender,
+}
+
+impl Group {
+    fn compact(&mut self) {
+        if self.rows.len() <= LIMIT {
+            return;
+        }
+        use std::cmp::Reverse;
+        self.rows.sort_by_key(|r| Reverse((r.count, r.last)));
+        for (i, r) in self.rows.iter_mut().enumerate() {
+            r.keep = i < LIMIT;
+        }
+        self.rows.sort_by_key(|r| Reverse((r.us, r.last)));
+        for r in self.rows.iter_mut().take(LIMIT) {
+            r.keep |= r.us > 0;
+        }
+        self.rows.retain(|r| {
+            if !r.keep {
+                self.omitted += 1;
+                self.other.count += r.count;
+                self.other.us += r.us;
+                for (&slot, &[count, us]) in &r.series {
+                    let pair = self.other.series.entry(slot).or_default();
+                    pair[0] += count;
+                    pair[1] += us;
+                }
+            }
+            r.keep
+        });
+    }
+}
+
 fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> {
-    // Include the current (partial) hour. Keep at most 48 chart columns.
+    // Align bins to UTC boundaries, keeping both partial edges of the rolling window.
     let hours = days * 24;
     let start = (now / HOUR).saturating_sub(hours - 1) * HOUR;
-    let step = HOUR * hours.div_ceil(48);
-    let size = (hours * HOUR).div_ceil(step) as usize;
+    let step = HOUR
+        * [1, 2, 3, 4, 6, 8, 12, 24]
+            .into_iter()
+            .find(|&h| hours <= 48 * h)
+            .unwrap_or_else(|| days.div_ceil(48) * 24);
+    let origin = start / step * step;
+    let size = ((now - origin) / step + 1) as usize;
     let mut coverage = BTreeMap::<(String, u16), Vec<u64>>::new();
-    let mut senders = BTreeMap::<(String, String, String, u16), Sender>::new();
+    let mut groups = BTreeMap::<(String, u16), Group>::new();
+    // Bring each sender's hours together before trimming finished senders.
+    // Sort by ID before channel so Wi-Fi can combine overlapping tunings.
     let mut stmt = db.prepare(
-        "SELECT t,band,ch,role,id,ms,frames,us,last,meta FROM airtime WHERE t BETWEEN ? AND ?",
+        "SELECT t,band,ch,role,id,ms,frames,us,last,meta FROM airtime
+         WHERE t BETWEEN ? AND ? ORDER BY band,role,id,ch,t",
     )?;
     let mut rows = stmt.query(params![start, now])?;
     while let Some(r) = rows.next()? {
@@ -137,7 +191,7 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         if !enabled {
             continue;
         }
-        let slot = ((r.get::<_, u64>(0)? - start) / step) as usize;
+        let slot = ((r.get::<_, u64>(0)? - origin) / step) as usize;
         let id: String = r.get(4)?;
         if id.is_empty() {
             coverage.entry((band, ch)).or_insert_with(|| vec![0; size])[slot] +=
@@ -147,7 +201,23 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         // A Wi-Fi transmitter can be heard on several overlapping channels.
         let key_ch = if band == "wifi" { 0 } else { ch };
         let ble = band == "ble";
-        let sender = senders.entry((band, r.get(3)?, id, key_ch)).or_default();
+        let role: String = r.get(3)?;
+        let group = groups.entry((band, key_ch)).or_default();
+        if group
+            .rows
+            .last()
+            .is_none_or(|row| row.id != id || row.role != role)
+        {
+            if group.rows.len() >= 3 * LIMIT {
+                group.compact();
+            }
+            group.rows.push(Sender {
+                id,
+                role,
+                ..Default::default()
+            });
+        }
+        let sender = group.rows.last_mut().unwrap();
         let n: u64 = r.get(6)?;
         let us: u64 = r.get(7)?;
         *sender.channels.entry(ch).or_default() += n;
@@ -164,26 +234,40 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         v[1] += us;
     }
     let mut items = vec![];
-    for ((band, role, id, _), mut sender) in senders {
-        sender.channel = *sender.channels.iter().max_by_key(|(_, n)| *n).unwrap().0;
-        for &ch in sender.channels.keys() {
-            sender.ms += coverage[&(band.clone(), ch)].iter().sum::<u64>();
+    let mut others = vec![];
+    for ((band, channel), mut group) in groups {
+        group.compact();
+        if group.omitted > 0 {
+            others.push(
+                json!({"band":band,"channel":channel,"senders":group.omitted,
+                "count":group.other.count,"us":group.other.us,"series":group.other.series}),
+            );
         }
-        let mut row = json!(sender);
-        row["id"] = json!(id);
-        row["band"] = json!(band);
-        if !role.is_empty() {
-            row[&band] = json!(role);
-            row["us"] = Value::Null;
+        for mut sender in group.rows {
+            sender.channel = *sender.channels.iter().max_by_key(|(_, n)| *n).unwrap().0;
+            for &ch in sender.channels.keys() {
+                sender.ms += coverage
+                    .get(&(band.clone(), ch))
+                    .context("Missing sampling time")?
+                    .iter()
+                    .sum::<u64>();
+            }
+            let mut row = json!(sender);
+            row["band"] = json!(band);
+            if !sender.role.is_empty() {
+                row[&band] = json!(sender.role);
+                row["us"] = Value::Null;
+            }
+            items.push(row);
         }
-        items.push(row);
     }
     let samples: Vec<_> = coverage
         .into_iter()
         .map(|((band, channel), ms)| json!({ "band":band, "channel":channel,"ms":ms }))
         .collect();
     Ok(
-        json!({"now":now, "start":start, "step":step, "size":size, "coverage":samples, "senders":items}),
+        json!({"now":now, "start":start, "origin":origin, "step":step, "size":size, "coverage":samples,
+        "limit":LIMIT, "others":others, "senders":items}),
     )
 }
 
@@ -216,6 +300,67 @@ pub async fn report(State(a): State<Shared>, Query(p): Query<Period>) -> Web {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rolling_period_preserves_complete_intervals_and_clips_edges() {
+        let mut cfg = example();
+        cfg.talkers = Some(toml::from_str("channels=[]").unwrap());
+        let db = Store::open(":memory:").unwrap();
+        let now = 24_001 * HOUR;
+        for age in [0, 30, 335, 336] {
+            let at = now - age * HOUR;
+            Sample::new(&db.0, at, "ble", 0, 500)
+                .unwrap()
+                .add("", "device", 1, 128, at, None)
+                .unwrap();
+        }
+        for (days, hours) in [(1, 1), (7, 4), (14, 8), (30, 24), (90, 48), (365, 192)] {
+            let report = history(&db.0, &cfg, now, days).unwrap();
+            assert_eq!(report["step"], hours * HOUR);
+            assert!(report["size"].as_u64().unwrap() <= 49);
+        }
+        let a = history(&db.0, &cfg, now, 14).unwrap();
+        let b = history(&db.0, &cfg, now + HOUR, 14).unwrap();
+        assert_eq!(a["origin"], b["origin"]);
+        assert_eq!(a["senders"][0]["count"], 3);
+        assert_eq!(b["senders"][0]["count"], 2);
+        assert_eq!(a["senders"][0]["series"]["38"], json!([1, 128]));
+        assert_eq!(b["senders"][0]["series"]["38"], json!([1, 128]));
+    }
+
+    #[test]
+    fn large_history_keeps_both_leaders_and_exact_others() {
+        let mut cfg = example();
+        cfg.talkers = Some(toml::from_str("channels=[]").unwrap());
+        let db = Store::open(":memory:").unwrap();
+        let now = now();
+        for at in [now - HOUR, now] {
+            let sample = Sample::new(&db.0, at, "ble", 0, 500).unwrap();
+            for i in 0..4 * LIMIT {
+                let (count, us) = match i {
+                    0 => (4, 4 * 376),
+                    1 => (6, 6 * 128),
+                    _ => (5, 5 * 192),
+                };
+                sample
+                    .add("", &format!("{i:04}"), count, us, at, None)
+                    .unwrap();
+            }
+        }
+        let report = history(&db.0, &cfg, now, 1).unwrap();
+        let rows = report["senders"].as_array().unwrap();
+        assert!(rows.len() <= 2 * LIMIT);
+        assert!(rows.iter().any(|r| r["id"] == "0000" && r["us"] == 3008));
+        assert!(rows.iter().any(|r| r["id"] == "0001" && r["count"] == 12));
+        let rest = &report["others"][0];
+        let n = (4 * LIMIT - rows.len()) as u64;
+        assert_eq!(rest["senders"], n);
+        assert_eq!(rest["count"], n * 10);
+        assert_eq!(rest["us"], n * 1920);
+        for slot in ["22", "23"] {
+            assert_eq!(rest["series"][slot], json!([n * 5, n * 960]));
+        }
+    }
 
     #[test]
     fn longer_history_preserves_quiet_coverage_gaps_and_shared_channels() {
@@ -262,7 +407,8 @@ mod tests {
         assert_eq!(rows[0]["us"], 256);
         assert_eq!(rows[0]["ms"], 1500);
         assert_eq!(rows[1]["id"], zb);
-        assert_eq!(rows[1]["series"], json!({"29":[2,1216]}));
+        let slot = (shared.at - week["origin"].as_u64().unwrap()) / (4 * HOUR);
+        assert_eq!(rows[1]["series"][slot.to_string()], json!([2, 1216]));
         assert_eq!(rows[1]["ms"], 1000);
         assert_eq!(rows[1]["meta"], "");
         cfg.talkers = Some(toml::from_str("channels=[]").unwrap());

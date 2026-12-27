@@ -39,7 +39,7 @@ function createAirtime() {
     band.replaceChildren(new Option("All radios", ""), new Option("802.15.4", "zigbee"),
       new Option("Bluetooth LE", "ble"));
     if (!air) band.append(new Option("Wi-Fi", "wifi"), new Option("Wireless audio", "audio"));
-    for (const ch of info.zigbee_channels || [])
+    for (const ch of info?.zigbee_channels || [])
       band.add(new Option("802.15.4 · Ch " + ch, ch));
     band.value = selected;
     if (band.selectedIndex < 0) band.selectedIndex = 0;
@@ -128,12 +128,15 @@ function createAirtime() {
     r.icon = r.wifi ? (r.wifi === "ap" ? "wifi" : "client") : r.channel ? "mesh" : "bluetooth";
   }
 
-  let ranked = [], total;
+  let ranked = [], total, senderCount;
   function draw() {
     if (!data) return;
     const pans = observedPans();
-    ranked = data.senders.filter((r) => matches(r) && r[metric] > 0)
+    const candidates = data.senders.filter((r) => matches(r) && r[metric] > 0)
       .sort((a, b) => b[metric] - a[metric] || b.last - a.last);
+    const others = (data.others || []).filter(matches);
+    senderCount = candidates.length + sum(others.map((r) => r.senders));
+    ranked = candidates.slice(0, data.limit);
     ranked.forEach((r, i) => {
       identify(r, pans);
       r.rank = i + 1;
@@ -147,12 +150,20 @@ function createAirtime() {
         : "No senders recorded for this selection yet. History starts with new listening windows after upgrading.";
       return;
     }
-    total = sum(ranked.map((r) => r[metric]));
-    const groups = ranked.slice(0, 4).map((r) => ({ name: r.name, amount: r[metric] }));
+    const times = candidates.map((r) => r.ms);
+    $("airSampling").hidden = Math.max(...times) <= 2 * Math.min(...times);
+    $("airSampling").textContent = "Listening time varies. Totals favour longer scans. " +
+      "Compare " + (metric === "us" ? "airtime" : "frames") + " per sampled second in the sender list.";
+    const all = candidates.concat(others);
+    total = sum(all.map((r) => r[metric]));
+    const groups = ranked.slice(0, 4).map((r) => ({
+      name: ranked.some((s) => s !== r && s.name === r.name) ? "#" + r.rank + " " + r.name : r.name,
+      amount: r[metric],
+    }));
     if (ranked.length > 4)
       groups.push({ name: "Others", amount: total - sum(groups.map((g) => g.amount)) });
     for (const g of groups) g.values = Array(data.size).fill(0);
-    ranked.forEach((r, i) => {
+    all.forEach((r, i) => {
       const g = groups[Math.min(i, 4)];
       for (const [slot, pair] of Object.entries(r.series))
         g.values[slot] += pair[metric === "us" ? 1 : 0];
@@ -195,7 +206,7 @@ function createAirtime() {
   }
 
   function chart(groups) {
-    const { start, step, size, now } = data;
+    const { start, origin = start, step, size, now } = data;
     const coverage = data.coverage.filter(matches);
     const amounts = Array.from({ length: size }, (_, i) => sum(groups.map((g) => g.values[i])));
     const max = Math.max(...amounts);
@@ -205,7 +216,7 @@ function createAirtime() {
     const tip = $("airTip");
     tip.hidden = true;
     const columns = amounts.map((amount, i) => {
-      const from = start + i * step, to = Math.min(now, from + step);
+      const from = Math.max(start, origin + i * step), to = Math.min(now, origin + (i + 1) * step);
       const gap = !coverage.some((c) => c.ms[i] > 0);
       const label = shortDate(from) + " – " + shortDate(to);
       const details = groups.map((g, index) =>
@@ -218,7 +229,7 @@ function createAirtime() {
         aria-label="${label} · ${gap ? "No samples" : value(amount) + " " + unit}">${segments}</button>` };
     });
     const labels = Array.from({ length: 5 }, (_, i) => {
-      const t = i === 4 ? now : start + i * size * step / 4;
+      const t = i === 4 ? now : Math.max(start, origin + i * size * step / 4);
       return `<span>${days === 1 ? clock(t).slice(0, 5) : dateTime(t).split(" ").slice(0, 2).join(" ")}</span>`;
     });
     const scale = [max, max / 2, 0].map((n) =>
@@ -235,8 +246,13 @@ function createAirtime() {
       tip.innerHTML = columns[+b.dataset.slot].html;
       tip.hidden = false;
       const panel = $("airTrend").getBoundingClientRect();
-      const x = b.getBoundingClientRect().left - panel.left;
-      tip.style.left = Math.max(5, Math.min(x + 18, panel.width - tip.offsetWidth - 8)) + "px";
+      const bar = b.getBoundingClientRect();
+      const right = bar.right - panel.left + 8, left = bar.left - panel.left - tip.offsetWidth - 8;
+      const room = panel.width - tip.offsetWidth;
+      const x = right <= room - 6 ? right : left;
+      const above = panel.bottom + tip.offsetHeight > innerHeight && panel.top > tip.offsetHeight;
+      tip.style.top = x >= 6 ? "" : above ? -tip.offsetHeight + "px" : "100%";
+      tip.style.left = (x < 6 ? room / 2 : x) + "px";
     }
     plot.onpointerover = inspect;
     plot.onpointerleave = () => (tip.hidden = true);
@@ -263,7 +279,7 @@ function createAirtime() {
     const series = Array.from({ length: data.size }, (_, i) => r.series[i]?.[air ? 1 : 0] || 0);
     const peak = Math.max(...series);
     const pattern = series.map((v) => `<i style="height:${100 * v / peak}%"></i>`).join("");
-    const peakTime = data.start + series.indexOf(peak) * data.step;
+    const peakTime = Math.max(data.start, (data.origin ?? data.start) + series.indexOf(peak) * data.step);
     const detail = [
       !streamer && !r.audio && displayId(r),
       "Last heard " + shortDate(r.last),
@@ -293,7 +309,9 @@ function createAirtime() {
     const query = search.value.trim().toLowerCase();
     const found = !query ? ranked : ranked.filter((r) =>
       [r.name, r.subtitle, streamer ? "" : r.id].join(" ").toLowerCase().includes(query));
-    $("airCount").textContent = query ? found.length + " of " + ranked.length : ranked.length;
+    $("airCount").textContent = query ? found.length + " of " + ranked.length :
+      senderCount > ranked.length ? ranked.length + " of " + number(senderCount) : number(senderCount);
+    search.placeholder = senderCount > ranked.length ? "Search top " + ranked.length : "Find sender";
     refreshButtons($("airRows"), found.slice(0, limit).map(row).join("") ||
       '<p class="hint">No matching senders.</p>');
     $("airMore").hidden = found.length <= limit;

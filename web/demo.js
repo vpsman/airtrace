@@ -223,8 +223,9 @@ function createDemo() {
   function airtime(now, days) {
     const hour = 3600000, hours = days * 24;
     const start = Math.floor(now / hour) * hour - (hours - 1) * hour;
-    const step = Math.ceil(hours / 48) * hour;
-    const size = Math.ceil(hours * hour / step);
+    const step = [1, 2, 3, 4, 6, 8, 12, 24].find((h) => hours <= 48 * h) * hour;
+    const origin = Math.floor(start / step) * step;
+    const size = Math.floor((now - origin) / step) + 1;
     const coverage = [], senders = [];
     const devices = [
       ...stations,
@@ -237,7 +238,7 @@ function createDemo() {
       const sample = { band, channel, ms: Array(size).fill(0) };
       if (!coverage.some((c) => c.band === band && c.channel === channel)) coverage.push(sample);
       for (let h = 0; h < hours; h++) {
-        const at = start + h * hour, slot = Math.floor(h * hour / step);
+        const at = start + h * hour, slot = Math.floor((at - origin) / step);
         const t = at / hour;
         const ms = Math.floor(Math.min(hour, now - at) * (audio ? 1 : wifi ? 0.04 : channel ? 0.12 : 0.18));
         const cycle = (1 + Math.sin(t * Math.PI / 12 + (audio ? 0 : i * 2))) / 2;
@@ -255,7 +256,7 @@ function createDemo() {
       if (!frameUs) r.us = null;
       senders.push(r);
     });
-    return { start, now, step, size, coverage, senders };
+    return { start, origin, now, step, size, coverage, senders };
   }
   function read(path, { days, before = Date.now(), after = 0, minutes = 60 }) {
     const now = Date.now(),

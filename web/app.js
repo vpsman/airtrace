@@ -576,6 +576,7 @@ function changePage(p) {
   $("title").textContent = titles[p];
   document.title = "Airtrace · " + titles[p];
   if (info) {
+    if (p === "airtime") airtime.draw();
     render();
     if (p === "events") loadEvents(0);
   }
@@ -3102,7 +3103,8 @@ const networkChannel = (src) =>
   (src === "Zigbee2MQTT" && liveZigbee()[0]?.channel) ||
   streamNetworks?.[src] ||
   counts?.networks?.[src] ||
-  progress?.networks?.[src];
+  progress?.networks?.[src] ||
+  historyNetworks?.[src];
 const link = () => (paused ? cur()?.audio : feed.audio);
 const nearHop = (fc) => link()?.channels.some((v) => Math.abs(v - fc) <= 1);
 const channelNumber = (x) =>
@@ -3143,6 +3145,7 @@ const groupTitle = (ch) =>
 // A live minute may contain only short addresses. Keep a separate, bounded
 // index of identity observations, never add its counts to the selected period.
 let identities = new Map(),
+  historyNetworks,
   nextIdentityRefresh = 0;
 function remember(rows, index = identities) {
   for (const r of rows) {
@@ -3172,10 +3175,12 @@ async function refreshIdentities() {
     const index = new Map();
     remember(history.senders, index);
     remember(progress?.senders || [], index);
+    historyNetworks = history.networks;
     identities = index;
   } catch {
     // Do not keep old address assignments indefinitely during an outage.
     identities.clear();
+    historyNetworks = null;
     nextIdentityRefresh = Date.now() + 30000;
   }
   if (page === "devices" && counts) drawTalkers();

@@ -1,4 +1,4 @@
-// Run with Node.js and Playwright against the offline dashboard.
+// Run with Playwright against the offline demo and the local example server.
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
@@ -19,7 +19,7 @@ try {
   assert.equal(await rows.first().locator(".airIdentity b").textContent(), "Desk lamp");
   assert.equal(await rows.first().locator(".airMeter b").textContent(),
     await p.innerText(".airRing strong"));
-  assert.deepEqual(await p.locator(".airBars button").count(), 42);
+  assert([42, 43].includes(await p.locator(".airBars button").count()));
   await p.focus(".airBars button");
   await p.keyboard.press("ArrowRight");
   assert(await p.isVisible("#airTip"));
@@ -51,8 +51,17 @@ try {
   await p.click('[data-metric="us"]');
   assert.equal(await p.inputValue("#airBand"), "");
   for (const width of [1440, 1160, 986, 768, 390, 320]) {
+    await p.mouse.move(1, 1);
     await p.setViewportSize({ width, height: 860 });
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width);
+    for (const i of [-2, 12]) {
+      const bar = p.locator(".airBars button").nth(i);
+      await bar.hover();
+      await p.waitForSelector("#airTip");
+      const b = await bar.boundingBox(), tip = await p.locator("#airTip").boundingBox();
+      assert(tip.x + tip.width <= b.x || tip.x >= b.x + b.width ||
+        tip.y >= b.y + b.height || tip.y + tip.height <= b.y, JSON.stringify({width, b, tip}));
+    }
   }
   await p.click("[data-page=monitor]");
   await p.waitForSelector("#liveRows .heard");
@@ -66,6 +75,40 @@ try {
     assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker/);
     assert.equal(await p.locator("#airRows button").count(), 0);
   }
+  // A direct link has no live stream to supply the imported network's channel.
+  await p.setViewportSize({ width: 1440, height: 900 });
+  await p.addInitScript(() => localStorage.setItem("airtrace.networks.v1", JSON.stringify({
+    ZHA: { devices: [{ name: "Reading light", ieee: "0011223344556677" }] },
+  })));
+  const now = Date.now();
+  const light = { id: "1234/5678", meta: "0011223344556677", channel: 15, band: "zigbee",
+    count: 100, us: 300000, ms: 60000, series: [[100, 300000]], last: now, windows: 1 };
+  await p.route("**/api/talkers?*", (r) => r.fulfill({ json: {
+    networks: { ZHA: 15 }, senders: [light], coverage: { 2425: 60000 },
+  } }));
+  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
+    start: now - 3600000, now, size: 1, step: 3600000, limit: 300,
+    coverage: [{ band: "zigbee", channel: 15, ms: [60000] }, { band: "ble", channel: 0, ms: [12000] }],
+    senders: [light, ...Array.from({ length: 300 }, (_, i) => ({
+      id: "ble-" + i, band: "ble", channel: 0, count: 2, us: 500, ms: 12000, last: now,
+      series: [[2, 500]],
+    }))],
+    others: [{ band: "ble", channel: 0, senders: 300, count: 600, us: 150000, series: [[600, 150000]] }],
+  } }));
+  await p.goto((process.argv[2] || "http://127.0.0.1:18787/") + "#airtime");
+  await p.waitForSelector('.airWinner h2:text("Reading light")');
+  assert.equal(await p.innerText(".airRing strong"), "50%");
+  assert.equal(await p.innerText("#airCount"), "300 of 601");
+  assert(await p.isVisible("#airSampling"));
+  await p.selectOption("#airBand", "zigbee");
+  assert(await p.isHidden("#airSampling"));
+  assert.equal(await p.innerText(".airRing strong"), "100%");
+  await p.click("[data-page=devices]");
+  await p.click('#ranking [data-label="15-1234/5678"]');
+  await p.fill("#newName", "Renamed lamp");
+  await p.click("#labelForm .primary");
+  await p.click("[data-page=airtime]");
+  assert.equal(await p.innerText(".airWinner h2"), "Renamed lamp");
   assert.deepEqual(errors, []);
   console.log("PASS airtime ranking, trends, periods, search, labels, navigation and privacy");
 } finally {
