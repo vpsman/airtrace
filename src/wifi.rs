@@ -424,7 +424,14 @@ pub fn broadcast_names<'a>(
             let (Some(name), Some((seen, ssid))) = (r.ssid, latest.get_mut(r.id.as_str())) else {
                 continue;
             };
-            let at = w.at + u64::from(r.offset);
+            // The offset dates the last frame, which can be data received
+            // after the beacon. Give a hidden observation the entire window
+            // so only a later, non-overlapping broadcast can reveal a name.
+            let at = if name.is_empty() {
+                w.at.saturating_add(u64::from(w.ms.saturating_sub(1)))
+            } else {
+                w.at
+            };
             if at > *seen || (at == *seen && name.is_empty()) {
                 *seen = at;
                 *ssid = name;

@@ -747,6 +747,41 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_receivers_cannot_restore_a_hidden_ssid_with_late_data() {
+        let mut cfg = example();
+        cfg.wifi = Some(toml::from_str("channels=[1]\nbroadcast_names=true").unwrap());
+        let now = 100 * HOUR;
+        for reverse in [false, true] {
+            let db = Store::open(":memory:").unwrap();
+            let save = |rx, start, offset, name: &str| {
+                let w = serde_json::from_value(json!({
+                    "at":now - 2000 + start, "rx":rx, "ch":1, "ms":400, "dropped":0,
+                    "rows":[{"id":"02:00:00:00:00:01","ap":true,"data":1,
+                        "beacons":1,"retries":0,"offset":offset,"ssid":name}]
+                }))
+                .unwrap();
+                db.save_wifi(&w).unwrap();
+            };
+            // First receiver hears a name, then data at 390 ms. A second
+            // receiver reports a hidden beacon between those observations.
+            let mut windows = [(0, 0_u64, 390, "Former"), (1, 200, 50, "")];
+            if reverse {
+                windows.reverse();
+            }
+            for (rx, start, offset, name) in windows {
+                save(rx, start, offset, name);
+            }
+            let ap = || history(&db.0, &cfg, now, 7).unwrap()["senders"][0].take();
+            assert!(ap().get("ssid").is_none());
+            assert_eq!(ap()["count"], 4);
+            save(0, 599, 390, "Overlapping");
+            assert!(ap().get("ssid").is_none());
+            save(1, 600, 10, "Public again");
+            assert_eq!(ap()["ssid"], "Public again");
+        }
+    }
+
+    #[test]
     fn only_recent_broadcasts_name_aps_and_hidden_beacons_clear_them() {
         let mut cfg = example();
         cfg.wifi = Some(toml::from_str("channels=[1,6]\nbroadcast_names=true").unwrap());
