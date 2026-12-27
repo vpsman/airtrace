@@ -244,7 +244,7 @@ try {
   await p.waitForSelector('.airWinner:has-text("Wi-Fi AP")');
   assert.equal(await p.innerText(".airRing strong"), "75%");
   assert.match(await p.innerText("#airWifi"), /600 of 1,200 frames timed.*dropped 3/);
-  assert.match(await p.innerText("#airWifi"), /Invalid timing records ignored · 2/);
+  assert.match(await p.innerText("#airWifi"), /Ignored 2 invalid timing records/);
   assert.match(await rows.first().innerText(), /Ch 1/);
   assert.equal(await rows.first().locator(".airSpeed").innerText(), "450.00");
   await rows.first().click();

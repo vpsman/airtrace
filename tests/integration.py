@@ -340,7 +340,7 @@ channels = {list(range(1,14)) if whole else [1]}
             p.wait(5)
 
 
-def batch_stop():
+def managed_requests(legacy_timing=False):
     with tempfile.TemporaryDirectory() as directory, listen() as server, listen() as sock:
         port = sock.getsockname()[1]
         sock.close()
@@ -354,8 +354,9 @@ address = "127.0.0.1:{server.getsockname()[1]}"
 wideband_sweeps = 1
 whole_sweeps = true
 wifi_batch = true
+wifi_airtime = {str(legacy_timing).lower()}
 [wifi]
-channels = [1, 2, 3, 4, 5, 6]
+channels = {[6] if legacy_timing else [1, 2, 3, 4, 5, 6]}
 broadcast_names = true
 roaming = true
 """)
@@ -375,6 +376,22 @@ roaming = true
                 s.settimeout(3)
                 assert exact(s, 5)[0] == 0xe7
                 assert tracking("start")
+            if legacy_timing:
+                # v5 rejects the timing bit before consuming the managed
+                # addresses. Closing with unread bytes normally resets TCP.
+                with server.accept()[0] as s:
+                    s.settimeout(2)
+                    s.sendall(b'RTL0' + bytes(8))
+                    assert exact(s, 5) == bytes.fromhex("e400010186")
+                for _ in range(40):
+                    with urlopen(f'http://127.0.0.1:{port}/api/talkers?minutes=5', timeout=2) as reply:
+                        error = json.load(reply)['radios'][0]['wifi_error']
+                    if error:
+                        break
+                    time.sleep(.05)
+                assert error and 'firmware v6' in error, error
+                print("PASS: legacy receiver rejects a managed timing request with a firmware hint")
+                return
             with server.accept()[0] as s:
                 s.settimeout(3)
                 assert exact(s, 10) == bytes.fromhex("e800000002 e400010101")
@@ -704,7 +721,8 @@ def run():
 
 
 if __name__ == '__main__':
-    batch_stop()
+    managed_requests()
+    managed_requests(legacy_timing=True)
     hybrid_sweeps()
     hybrid_sweeps(True)
     hybrid_sweeps(True, survey=True)

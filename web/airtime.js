@@ -154,7 +154,8 @@ function createAirtime() {
       (frames && !timingEnabled ? " Estimates need receiver firmware v6 and wifi_airtime enabled." :
         timed < frames ? " Untimed frames contribute counts only." : "") +
       (data.wifi_dropped ? " Receiver limits dropped " + number(data.wifi_dropped) + " more." : "") +
-      (data.wifi_timing_errors ? " Invalid timing records ignored · " + number(data.wifi_timing_errors) + "." : "");
+      (data.wifi_timing_errors ? " Ignored " + number(data.wifi_timing_errors) +
+        (data.wifi_timing_errors === 1 ? " invalid timing record." : " invalid timing records.") : "");
     senderCount = candidates.length + sum(others.map((r) => r.senders));
     ranked = candidates.slice(0, data.limit);
     ranked.forEach((r, i) => {
@@ -211,7 +212,7 @@ function createAirtime() {
       return arc;
     }).join("");
     const ratio = second && first[metric] / second[metric];
-    const single = metric === "us" && (!band.value || band.value === "wifi")
+    const single = metric === "us" && (first.wifi || (!band.value && data.senders.length > 1))
       ? "Only timed sender" : "Only sender heard";
     const comparison = !second ? single : ratio === 1 ? "Tied for first" :
       ratio < 1.05 ? "Just ahead of #2" : +ratio.toFixed(1) + "× the runner-up";

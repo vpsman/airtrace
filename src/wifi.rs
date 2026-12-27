@@ -370,13 +370,14 @@ pub fn collect_channels(
         })();
         state.lock().unwrap().finish_window(result.is_ok());
         let w = result.map_err(|e| {
-            // An older receiver can close on the timing bit. Preserve
-            // ordinary network errors without suggesting a firmware change.
-            let protocol_error = e
+            // Older firmware closes after the header. Unread inventory bytes
+            // can turn that close into a reset instead of an orderly EOF.
+            use std::io::ErrorKind::{ConnectionReset, UnexpectedEof};
+            let possible_mismatch = e
                 .downcast_ref::<std::io::Error>()
-                .is_none_or(|err| err.kind() == std::io::ErrorKind::UnexpectedEof);
-            let hint = if r.wifi_airtime && protocol_error {
-                " · wifi_airtime requires Wi-Fi counter firmware v6"
+                .is_none_or(|err| matches!(err.kind(), UnexpectedEof | ConnectionReset));
+            let hint = if r.wifi_airtime && possible_mismatch {
+                " · check for Wi-Fi counter firmware v6 when using wifi_airtime"
             } else {
                 ""
             };
