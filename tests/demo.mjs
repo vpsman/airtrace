@@ -74,6 +74,39 @@ try {
     await p.waitForSelector("#liveRows .heard");
     await p.click("[data-page=devices]");
     await p.waitForSelector("#signals .signal");
+    await p.waitForSelector("#ranking button[data-label]");
+    for (const selector of ["#coverageStats [data-group=wifi]", "#ranking button[data-label]", "#ranking [data-audio=tx]"]) {
+      const preserved = await p.evaluate((selector) => {
+        const button = document.querySelector(selector);
+        button.focus();
+        counts.wifi.coverage[1] += 1000;
+        counts.audio.tx++;
+        drawTalkers();
+        return document.activeElement.matches(selector) &&
+          JSON.stringify(document.activeElement.dataset) === JSON.stringify(button.dataset);
+      }, selector);
+      assert(preserved, selector);
+    }
+    await p.focus("#signals .signal");
+    assert(await p.evaluate(() => {
+      const { time, peak } = document.activeElement.dataset;
+      reportTime = null;
+      refreshDevices();
+      return document.activeElement.dataset.time === time &&
+        document.activeElement.dataset.peak === peak;
+    }), "Keep the focused result while the report is loading");
+    await p.waitForFunction(() => reportTime === cur().t);
+    assert(await p.evaluate(() => document.activeElement.matches("#signals .signal")));
+    // A new sweep can move the last row on page one onto page two.
+    assert(await p.evaluate(() => {
+      const row = document.querySelectorAll("#signals .signal")[11];
+      row.focus();
+      const key = row.dataset.signal;
+      const signals = report.signals;
+      [signals[11], signals[12]] = [signals[12], signals[11]];
+      showSignals(true);
+      return offset === 12 && document.activeElement.dataset.signal === key;
+    }), "Follow the focused signal across pages");
     const { oldest, recent, events } = await p.evaluate(() => {
       const { now, first, last } = simulation.read("status", {});
       const original = Date.now;

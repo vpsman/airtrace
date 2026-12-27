@@ -178,17 +178,21 @@ function refreshButtons(el, html) {
   cancelAnimationFrame(el.pendingRender);
   if (el.rendered === html) return;
   // Replacing a pressed button cancels its native click on release.
-  if (el.querySelector("button:active")) {
+  // Never delay concealing a revealed address.
+  const visible = el.querySelector('[data-reveal][aria-pressed="true"]');
+  if ((!visible || visible.dataset.reveal === revealed) && el.querySelector("button:active")) {
     el.pendingRender = requestAnimationFrame(() => refreshButtons(el, html));
     return;
   }
   const active = document.activeElement;
-  const key = el.contains(active) && active.matches("button") && JSON.stringify(active.dataset);
+  // A signal's strongest sweep can change without changing its identity.
+  const identity = (b) => b.dataset.signal ?? JSON.stringify(b.dataset);
+  const key = el.contains(active) && active.matches("button") && identity(active);
   el.innerHTML = html;
   el.rendered = html;
   if (key)
     [...el.querySelectorAll("button")]
-      .find((b) => JSON.stringify(b.dataset) === key)
+      .find((b) => identity(b) === key)
       ?.focus({ preventScroll: true });
 }
 function refreshMarkup(el, html) {
@@ -3575,7 +3579,7 @@ function drawTalkers() {
   const cards = groups.map((ch) => [ch, cov[center(ch)]]);
   const bleTime = [2402, 2426, 2480].reduce((n, k) => n + (cov[k] || 0), 0);
   if (bleTime) cards.push([0, bleTime]);
-  $("coverageStats").innerHTML =
+  let cardMarkup =
     cards
       .map(([ch, ms]) => {
         const rows = d.senders.filter((r) => !r.wifi && r.channel === ch),
@@ -3590,12 +3594,9 @@ function drawTalkers() {
     const wifiRows = d.senders.filter((r) => r.wifi);
     const apCount = wifiRows.filter((r) => r.wifi === "ap").length;
     const coverage = Object.entries(d.wifi.coverage);
-    const card = document.createElement("button");
-    card.dataset.group = "wifi";
-    card.setAttribute("aria-pressed", String(chosen === "wifi"));
-    card.innerHTML = `<b>Wi-Fi · 2.4 GHz</b><strong>${apCount} <span>APs</span> ${wifiRows.length - apCount} <span>clients</span></strong><small>${coverage.length ? seconds(coverage.reduce((n, [, ms]) => n + ms, 0)) + " sampled" : "Waiting for samples"}</small>`;
-    $("coverageStats").append(card);
+    cardMarkup += `<button data-group="wifi" aria-pressed="${chosen === "wifi"}"><b>Wi-Fi · 2.4 GHz</b><strong>${apCount} <span>APs</span> ${wifiRows.length - apCount} <span>clients</span></strong><small>${coverage.length ? seconds(coverage.reduce((n, [, ms]) => n + ms, 0)) + " sampled" : "Waiting for samples"}</small></button>`;
   }
+  refreshButtons($("coverageStats"), cardMarkup);
   matchedRows = new Map();
   const pans = observedPans();
   const labelled = d.senders.map((r) => describeSender(r, pans));
@@ -3676,7 +3677,7 @@ function drawTalkers() {
     (chosen === "audio" && !d.audio
       ? '<div class="hint">No transmitter counter samples in this period. Check the DK console log.</div>'
       : '<div class="hint">No verified senders in this selection yet.</div>');
-  if ($("ranking").innerHTML !== html) refreshMarkup($("ranking"), html);
+  refreshButtons($("ranking"), html);
   showInventory();
 }
 function refreshTalkers() {
@@ -4464,7 +4465,8 @@ const kinds = {
   ble: "Bluetooth LE",
   unknown: "Unknown",
 };
-function showSignals() {
+const signalKey = (s) => [s.rx, s.kind, s.channel ?? Math.floor(s.peak / 4)].join(":");
+function showSignals(followFocus = false) {
   const kind = $("kind").value;
   const list = report?.signals || [],
     times = report?.times || [];
@@ -4481,8 +4483,13 @@ function showSignals() {
   $("coverage").textContent = times.length
     ? `${times.length} sweeps · ${clock(times[0])} – ${clock(times.at(-1))} · Timed sweeps by receiver · ${report.coverage.map((r, i) => letter(i) + " " + r.timed + "/" + r.rows).join(" · ")}`
     : "Waiting for observations…";
+  const focused = followFocus && document.activeElement.dataset.signal;
+  if (focused) {
+    const rank = filtered.findIndex((s) => signalKey(s) === focused);
+    if (rank >= 0) offset = Math.floor(rank / 12) * 12;
+  }
   if (report && offset >= filtered.length) offset = 0;
-  $("signals").innerHTML =
+  const html =
     filtered
       .slice(offset, offset + 12)
       .map((s) => {
@@ -4490,13 +4497,14 @@ function showSignals() {
           s.kind === "zigbee"
             ? zigbeeSources.filter((src) => networkChannel(src) === s.channel)
             : [];
-        return `<button class="signal" data-time="${s.t}" data-peak="${s.peak}">
+        return `<button class="signal" data-signal="${esc(signalKey(s))}" data-time="${s.t}" data-peak="${s.peak}">
  <span><b>${kinds[s.kind]}${s.channel ? " · Ch " + s.channel : ""}</b> ${networks.length ? " · " + networks.join(" + ") : ""}<small>${box(s.rx, name(s.rx))} · ${mhz(s.peak)} MHz · ${s.db > 0 ? "+" : ""}${s.db} dB</small></span>
  <span>${esc(s.why)}<small>${s.us ? `${s.bursts} bursts · strongest ${s.us} µs (+${s.rise} dB)` : "Peak only"}${s.audio ? " · " + s.audio + " overlaps" : ""}</small></span>
  <span><b>${s.hits} sweep${s.hits === 1 ? "" : "s"}</b><small>${clock(s.last)}</small></span></button>`;
       })
       .join("") ||
     '<div class="hint">No matching observations in this window.</div>';
+  refreshButtons($("signals"), html);
   $("pagination").hidden = filtered.length <= 12;
   $("signalPage").textContent =
     `${offset + 1}–${Math.min(offset + 12, filtered.length)} of ${filtered.length}`;
@@ -4543,18 +4551,22 @@ function refreshDevices() {
   }
   showDevices();
   const t = cur()?.t;
-  if (t === reportTime || t === pendingTime) return;
-  reportTime = null;
-  report = null;
-  showSignals();
-  if (!t) return;
+  if (t === reportTime) return;
+  // Keep live results visible during a poll, but never show another
+  // sweep's candidates when the user moves the playback cursor.
+  if (paused || !t) {
+    reportTime = null;
+    report = null;
+    showSignals();
+  }
+  if (!t || t === pendingTime) return;
   pendingTime = t;
   api("activity", { before: t })
     .then((d) => {
       if (t === cur()?.t) {
         reportTime = t;
         report = d;
-        showSignals();
+        showSignals(!paused);
       }
     })
     .catch(problem)
