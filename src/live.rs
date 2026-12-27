@@ -343,6 +343,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn packet_windows_confirm_outages_and_recovery() {
+        let mut radio = Radio::default();
+        radio.health.connected = true;
+        radio.finish_window(false);
+        assert!(radio.health.connected); // The spectrum scan succeeded.
+
+        radio.health.error = Some("scan failed".into());
+        radio.finish_window(false);
+        assert!(!radio.health.connected);
+        radio.finish_window(true);
+        assert!(radio.health.connected);
+        radio.finish_window(false);
+        assert!(radio.health.connected && radio.window_completed);
+        assert_eq!(radio.health.error.as_deref(), Some("scan failed"));
+    }
+
+    #[test]
     fn audio_uses_complete_intervals_and_expires() {
         let mut live = Live::default();
         for (at, ack) in [(42000, 7), (44000, 0), (102000, 4)] {
