@@ -55,6 +55,17 @@ The collector keeps the latest 8,192 verified Bluetooth and Zigbee frames and 51
 
 The read-only server-sent event endpoint `/api/live?interval_ms=1000` sends a snapshot immediately and then at the selected interval. The server limits intervals to 250–10,000 ms and defaults to 250 ms for clients that omit the parameter. If you use a reverse proxy, disable buffering for that endpoint. The `radios` array contains individual scan starts, scan flags, tuned frequencies and errors in the same order as `bins`. The decoder processes 100 ms blocks with overlap to avoid losing or counting frames twice at block boundaries. Real-time observations from a window interrupted by a radio fault may disappear without entering history.
 
+### Live network topology
+
+Open [Topology](http://127.0.0.1:8787/#topology) or [try the simulation](http://127.0.0.1:8787/?demo#topology). The default **Networks** view fits up to 96 Wi-Fi and 96 Zigbee senders at once. Select **Bluetooth** or **Wireless audio** to see those radios separately. Select a sender to highlight its neighbours and inspect the source and age of each link. Use **+ more** to page through larger networks. Zoom out for more space, or zoom in and drag the background to move around. **Pause** holds the map while you inspect it. Leaving Topology returns it to live mode and preserves any paused Monitor snapshot.
+
+The graph uses the same recent observations as Live senders. Rings mark Wi-Fi APs and likely Zigbee coordinators. Each line joins two recent senders with a recorded link. Motion helps trace the lines and does not measure packet rate. The activity charts cover the last minute and scale independently.
+
+- **Wi-Fi** shows the last AP by exact BSSID from [Wi-Fi tracking or imported connections](#wi-fi-activity). A record may be older than the sender window. Check its timestamp before assuming the client is still connected. Streamer mode hides AP links, SSIDs and addresses.
+- **Zigbee** uses short address `0000` as the coordinator for each channel and PAN. The decoder also hears other 802.15.4 traffic, so this role is inferred. A line shows an attempted unicast hop from a checksum-verified data frame. The decoder cannot confirm delivery or a complete route. The optional `peers` field in a live sender row lists destination short addresses and last observation times in Unix milliseconds. Both endpoints must have transmitted on the same channel and PAN. Hops expire after five minutes or earlier if the frame buffer fills.
+- **Bluetooth LE** shows advertisers individually. Advertisements do not establish pairing.
+- **Wireless audio** shows the monitored transmitter and adds the receiver when the transmitter reports an acknowledgement.
+
 ### Automatic device matching
 
 Airtrace automatically uses saved addresses on Monitor and Devices. Open **Match devices** under Live senders to check the number of saved addresses and matches for each source. The totals use the counting period selected on Devices. Use **Matched devices** to filter either view to automatic matches. Select a sender to see the evidence or the reason a name is missing.

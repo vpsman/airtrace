@@ -24,9 +24,9 @@ mkdir -p "$out" "$tmp/$name"
 files=(Cargo.lock Cargo.toml .cargo/config.toml .gitignore README.md LICENSE
        docs/guide.md airtrace.example.toml src/{activity,audio,decode,inventory,live,main,mqtt,radio,store,talkers,wifi}.rs
        src/wifi/roaming.rs
-       web/app.css web/app.js web/index.html web/profile.js
-       tests/{associations,audio,monitor,profile,unifi,wifi-links}.mjs tests/integration.py
-       packaging/{airtrace.conf,airtrace.service,build.sh,postinst,postrm,prerm}
+       web/app.css web/app.js web/demo.js web/index.html web/profile.js web/topology.js
+       tests/{associations,audio,demo,monitor,profile,topology,unifi,wifi-links}.mjs tests/integration.py
+       packaging/{airtrace.conf,airtrace.service,build.sh,demo.py,postinst,postrm,prerm}
        firmware/{.gitignore,README.md,LICENSE-Apache-2.0,CMakeLists.txt}
        firmware/main/{CMakeLists.txt,Kconfig.projbuild,sdkconfig.rename}
        firmware/main/common/{burst_capture,burst_commands,burst_gain,burst_gain_min,burst_limits,burst_parse}.h

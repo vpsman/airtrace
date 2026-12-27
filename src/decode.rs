@@ -1,7 +1,7 @@
 //! Decode hard differential decisions. Return link addresses and public identity fields of
 //! checksum-verified frames. No payloads or decryption.
-pub type Hit = (usize, String, Option<String>);
-type Address = (String, Option<String>);
+pub type Hit = (usize, String, Option<String>, Option<u16>);
+type Address = (String, Option<String>, Option<u16>);
 fn scan(mhz: u16, data: &[u8]) -> Vec<Hit> {
     let bits: Vec<u8> = data
         .iter()
@@ -68,13 +68,22 @@ fn mac(d: &[u8]) -> Option<Address> {
             } else {
                 None
             };
-            Some((format!("{pan:04X}/{src:04X}"), ieee))
+            // A unicast MAC destination is evidence of a single attempted
+            // hop, not necessarily the final network-layer recipient.
+            let peer = if f & 7 == 1 && dest == 2 && pan != 0xffff && word(3)? == pan {
+                let dst = word(5)?;
+                (dst < 0xfffe && dst != src).then_some(dst)
+            } else {
+                None
+            };
+            Some((format!("{pan:04X}/{src:04X}"), ieee, peer))
         }
         3 if i + 8 <= end => Some((
             format!(
                 "{pan:04X}/{:016X}",
                 u64::from_le_bytes(d[i..i + 8].try_into().ok()?)
             ),
+            None,
             None,
         )),
         _ => None,
@@ -144,8 +153,8 @@ fn zigbee(bits: &[u8], out: &mut Vec<Hit>) {
         {
             continue;
         }
-        if let Some((id, meta)) = frame(bits, i + 2, inv) {
-            out.push((i, id, meta));
+        if let Some((id, meta, peer)) = frame(bits, i + 2, inv) {
+            out.push((i, id, meta, peer));
             ignore = i + 128
         }
     }
@@ -191,6 +200,7 @@ fn advert(bits: &[u8], channel: u8, inv: u8) -> Option<Address> {
                     .collect::<Vec<_>>()
                     .join(":"),
                 name,
+                None,
             ));
         }
     }
@@ -209,11 +219,11 @@ fn bluetooth(bits: &[u8], ch: u8, out: &mut Vec<Hit>) {
         if (3..=29).contains(&d) {
             continue;
         }
-        if let Some((id, meta)) = bits
+        if let Some((id, meta, peer)) = bits
             .get(i + 4..)
             .and_then(|s| advert(s, ch, u8::from(d > 16)))
         {
-            out.push((i, id, meta));
+            out.push((i, id, meta, peer));
             ignore = i + 128;
         }
     }
@@ -304,9 +314,11 @@ pub fn batch(mhz: u16, data: &[u8], previous: usize, finished: bool) -> Vec<Hit>
     let base = lo.saturating_sub(64);
     scan(mhz, &data[base..])
         .into_iter()
-        .filter_map(|(t, id, meta)| {
+        .filter_map(|(t, id, meta, peer)| {
             let pos = t + base * 8;
-            (lo * 8..hi * 8).contains(&pos).then_some((pos, id, meta))
+            (lo * 8..hi * 8)
+                .contains(&pos)
+                .then_some((pos, id, meta, peer))
         })
         .collect()
 }
@@ -380,6 +392,23 @@ mod tests {
         assert!(scan(2402, &bytes(&stream)).is_empty());
     }
     #[test]
+    fn only_same_pan_unicast_data_identifies_a_peer() {
+        let frame = |kind: u8, dest: u16, pan: u16| {
+            let mut bytes = vec![kind, 0x88, 0x17, 0xcd, 0xab];
+            bytes.extend(dest.to_le_bytes());
+            bytes.extend(pan.to_le_bytes());
+            bytes.extend([0x34, 0x12, 1, 2]);
+            bytes.extend(crc16(&bytes).to_le_bytes());
+            mac(&bytes).unwrap().2
+        };
+        assert_eq!(frame(1, 7, 0xabcd), Some(7));
+        for dst in [0xffff, 0xfffe, 0x1234] {
+            assert_eq!(frame(1, dst, 0xabcd), None);
+        }
+        assert_eq!(frame(1, 7, 0xbeef), None);
+        assert_eq!(frame(3, 7, 0xabcd), None);
+    }
+    #[test]
     fn dsss_source_and_fcs() {
         let mut air = vec![0; 5];
         for b in [
@@ -395,6 +424,7 @@ mod tests {
         let good = scan(2425, &bytes(&air));
         assert_eq!(good.len(), 1);
         assert_eq!(good[0].1, "ABCD/1234");
+        assert_eq!(good[0].3, Some(0));
         assert!(scan(2425, &bytes(&air[..air.len() - 32])).is_empty());
         let start = air.len() - 8 - 64;
         air[start..start + 64].fill(0);

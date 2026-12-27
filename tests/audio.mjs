@@ -16,9 +16,9 @@ try {
     "366.67",
     "302.00",
   ]);
-  assert.equal(await p.locator("#ranking .sender").count(), 15);
+  assert.equal(await p.locator("#ranking .sender").count(), 17);
   await p.click('#coverageStats [data-group="wifi"]');
-  assert.equal(await p.locator("#ranking .sender").count(), 5);
+  assert.equal(await p.locator("#ranking .sender").count(), 7);
   await p.selectOption("#senderGroup", "ap");
   assert.match(
     await p.innerText("#ranking"),
@@ -29,12 +29,14 @@ try {
   assert.deepEqual(await p.locator("#ranking .speed b").allTextContents(), [
     "13.50",
     "9.43",
+    "5.68",
     "4.71",
     "2.17",
     "1.30",
+    "0.62",
   ]);
   await p.selectOption("#senderGroup", "client");
-  assert.equal(await p.locator("#ranking .sender").count(), 2);
+  assert.equal(await p.locator("#ranking .sender").count(), 4);
   assert.match(await p.innerText("#ranking"), /Wi-Fi client · Ch 6/);
   await p.click('#coverageStats [data-group="audio"]');
   assert.equal(await p.locator("#ranking .sender").count(), 2);
@@ -70,7 +72,7 @@ try {
   assert.equal(await p.locator(".audioSender .addressMask").count(), 0);
   assert.equal(await p.locator(".audioSender").count(), 2);
   await p.selectOption("#senderGroup", "wifi");
-  assert.equal(await p.locator("#ranking .addressMask").count(), 5);
+  assert.equal(await p.locator("#ranking .addressMask").count(), 7);
   assert.doesNotMatch(await p.innerText("#ranking"), /02:00:/);
   await p.addInitScript(() => {
     window.EventSource = class {

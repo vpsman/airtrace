@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="./app.css" />
     <script defer src="./profile.js"></script>
     <script defer src="./demo.js"></script>
+    <script defer src="./topology.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
@@ -28,6 +29,7 @@
         >
         <nav>
           <button data-page="monitor"><i data-icon="pulse"></i>Monitor</button
+          ><button data-page="topology"><i data-icon="topology"></i>Topology</button
           ><button data-page="devices">
             <i data-icon="antenna"></i>Devices</button
           ><button data-page="channels">
@@ -66,6 +68,10 @@
         <div>
           <div class="kicker" id="mode">2.4 GHz · ISM BAND</div>
           <h1 id="title">Spectrum monitor</h1>
+        </div>
+        <div id="topControls" hidden>
+          <span id="topStatus" role="status">Connecting</span>
+          <button id="topPause" disabled><i data-icon="pause"></i>Pause</button>
         </div>
         <div class="tools">
           <select aria-label="Frequency range" id="range">
@@ -116,6 +122,37 @@
       </div>
       <div id="workspace">
         <section>
+          <div id="topology" hidden>
+            <div class="topPanel">
+              <div class="topToolbar">
+                <div id="topFilters" role="group" aria-label="Filter topology"></div>
+                <label class="topSearch">
+                  <i data-icon="search"></i>
+                  <input id="topQuery" type="search" placeholder="Find a sender" aria-label="Find a sender" />
+                </label>
+              </div>
+              <div id="topStage">
+                <svg id="topGraph" aria-label="Network topology" role="group">
+                  <g id="topScene"></g>
+                </svg>
+                <p id="topEmpty" hidden></p>
+              </div>
+              <div class="topKey">
+                <span>Recorded link</span><span>AP or coordinator</span>
+                <div id="topPages" hidden>
+                  <button id="topPrev" aria-label="Previous senders"><i data-icon="back"></i></button>
+                  <span id="topPage"></span>
+                  <button id="topNext" aria-label="Next senders"><i data-icon="forward"></i></button>
+                </div>
+                <div class="topZoom">
+                  <button data-zoom="in" aria-label="Zoom in" title="Zoom in">+</button>
+                  <button data-zoom="out" aria-label="Zoom out" title="Zoom out">−</button>
+                  <button data-zoom="fit" aria-label="Fit map" title="Fit map"><i data-icon="expand"></i></button>
+                </div>
+              </div>
+            </div>
+            <div class="topPanel" id="topInfo"></div>
+          </div>
           <div id="monitor">
             <div id="instruments">
               <article class="chart">

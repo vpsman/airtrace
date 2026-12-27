@@ -529,6 +529,7 @@ fn router(a: Shared) -> Router {
  // The static web directory always runs the simulator. Only this server offers live mode.
  .route("/",get(||async{Html(include_str!("../web/index.html").replace(" data-standalone", ""))}))
  .route("/demo.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/demo.js"))}))
+ .route("/topology.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/topology.js"))}))
  .route("/app.css",get(||async{([(header::CONTENT_TYPE,"text/css")],include_str!("../web/app.css"))}))
  .route("/profile.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/profile.js"))}))
  .route("/app.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/app.js"))}))

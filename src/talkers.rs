@@ -107,7 +107,7 @@ fn listen(a: &App, addr: SocketAddr, mhz: u16, ms: u64) -> Result<Window> {
         s.read_exact(&mut raw[previous..end])?;
         let hits = decode::batch(mhz, &raw[..end], previous, end == raw.len());
         previous = end;
-        for (i, id, meta) in hits {
+        for (i, id, meta, peer) in hits {
             let ble = id.contains(':');
             if !ble && !zigbee {
                 continue;
@@ -123,7 +123,7 @@ fn listen(a: &App, addr: SocketAddr, mhz: u16, ms: u64) -> Result<Window> {
                     win.identity.insert(id.clone(), value);
                 }
             }
-            a.live.lock().unwrap().seen(t, mhz, &id, meta);
+            a.live.lock().unwrap().seen(t, mhz, &id, meta, peer);
         }
     }
     Ok(win)
