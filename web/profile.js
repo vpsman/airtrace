@@ -43,6 +43,7 @@ const Profiles = (() => {
       "overrides",
       "wifiGroups",
       "myAps",
+      "apGroups",
       "map",
       "preferences",
     ]);
@@ -58,6 +59,28 @@ const Profiles = (() => {
           p.myAps.every(mac) &&
           new Set(p.myAps).size === p.myAps.length,
       );
+    // Keep wifiGroups intact: pre-0.20 profiles use it for collection.
+    // An explicitly empty list must never bring a deleted group back.
+    if (p.apGroups === undefined) {
+      const aps = p.myAps ?? Object.keys(p.wifiGroups || {}).filter(
+        (id) => p.wifiGroups[id] === "home",
+      );
+      p.apGroups = aps.length ? [{ id: "home", name: "My Wi-Fi", aps }] : [];
+    }
+    delete p.myAps;
+    check(Array.isArray(p.apGroups));
+    const ids = new Set(), names = new Set(["ungrouped"]);
+    for (const group of p.apGroups) {
+      fields(group, ["id", "name", "aps"]);
+      const { id, name, aps } = group;
+      check(typeof id === "string" && /^(home|[a-f0-9]{16})$/.test(id) && !ids.has(id));
+      check(typeof name === "string" && name.length > 0 && name.length <= 40 &&
+        name === name.trim() && !/[\u0000-\u001f\u007f]/.test(name) &&
+        !names.has(name.toLowerCase()));
+      check(Array.isArray(aps) && aps.every(mac) && new Set(aps).size === aps.length);
+      ids.add(id);
+      names.add(name.toLowerCase());
+    }
     fields(p.networks, sources);
     for (const [src, net] of Object.entries(p.networks)) {
       if (net === null) continue;

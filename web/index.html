@@ -171,8 +171,7 @@
                     <option value="named">Named</option>
                     <option value="matched">Matched devices</option>
                     <option value="wifi">Wi-Fi</option>
-                    <option value="wifiHome">My Wi-Fi</option>
-                    <option value="wifiOther">Other Wi-Fi</option>
+                    <optgroup label="AP groups" data-ap-filters></optgroup>
                     <option value="wifiLinked">Wi-Fi links</option>
                     <option value="ap">Wi-Fi APs</option>
                     <option value="client">Wi-Fi clients</option>
@@ -228,8 +227,7 @@
                   <option value="matched">Matched devices</option>
                   <option value="wifi">Wi-Fi</option>
                   <option value="wifiData">Wi-Fi data only</option>
-                  <option value="wifiHome">My Wi-Fi</option>
-                  <option value="wifiOther">Other Wi-Fi</option>
+                  <optgroup label="AP groups" data-ap-filters></optgroup>
                   <option value="wifiLinked">Wi-Fi links</option>
                   <option value="ap">Wi-Fi APs</option>
                   <option value="client">Wi-Fi clients</option>
@@ -254,9 +252,10 @@
                   <div id="pairRows"></div>
                 </details>
                 <p>AP transmissions in this period, grouped by advertised name.
-                  Tick My AP to include a radio in My Wi-Fi. Unchecked radios appear in Other Wi-Fi.
+                  Assign a radio to any number of AP groups.
                   Clients follow their last linked AP. These filters only change the display.
                   Select an AP in the sender list to see its clients and recent moves.</p>
+                <button id="manageApGroups" type="button" hidden>Manage AP groups</button>
                 <div id="roamPanel" hidden>
                   <div class="row">
                     <button id="roamToggle" class="primary">Start 24/7 tracking</button>
@@ -300,13 +299,13 @@
                 <summary>How to match names and read these counts</summary>
                 <p>
                   Select a count to narrow the list. Select it again to clear.
-                  Known senders have an address match or a manual label.
+                  Known senders include all Wi-Fi APs, matched devices and manually labelled senders.
                   In 802.15.4, Unknown here means the network ID matches a local network,
                   Other PAN means it differs, and PAN unclear means the evidence is incomplete.
                 </p>
                 <p>
-                  My Wi-Fi includes checked APs and their linked clients.
-                  Other Wi-Fi includes unchecked APs and their linked clients.
+                  AP group filters include each assigned radio and its last linked clients.
+                  Ungrouped shows radios without a group and their linked clients.
                   Clients without a recorded AP stay in Wi-Fi under No AP link.
                   The last observed link can predate the current activity window.
                   Wi-Fi counts infrastructure data frames (including null data),
@@ -652,6 +651,23 @@
         ><span id="info"></span>
       </footer>
     </main>
+    <dialog id="groupEditor" aria-labelledby="groupHeading">
+      <div class="cap">
+        <h2 id="groupHeading">AP groups</h2>
+        <button id="groupDone" type="button">Done</button>
+      </div>
+      <div class="inner">
+        <p id="groupContext"></p>
+        <form id="groupForm">
+          <input id="groupName" aria-label="Group name" placeholder="Group name, e.g. IoT" required maxlength="40" autocomplete="off" />
+          <button class="primary" id="groupSave">Create</button>
+          <button type="button" id="groupCancel" hidden>Cancel</button>
+        </form>
+        <small id="groupError" role="alert"></small>
+        <div id="groupList"></div>
+        <p>Changes save immediately in this browser. Groups only affect display filters.</p>
+      </div>
+    </dialog>
     <dialog id="labelSender">
       <form id="labelForm">
         <div class="cap">
@@ -659,10 +675,14 @@
           <button type="button" id="cancelLabel">Close</button>
         </div>
         <div class="hint" id="senderId"></div>
-        <label class="myAp" id="apGroup" hidden>
-          <input type="checkbox" id="myApToggle" /> My AP
-          <small>Filters only · saved automatically</small>
-        </label>
+        <section id="apGroup" hidden>
+          <div class="apGroupHead">
+            <h3>AP groups</h3>
+            <button type="button" id="editApGroups">Edit groups</button>
+          </div>
+          <div id="apGroupChips"></div>
+          <small id="apGroupHint" role="status"></small>
+        </section>
         <div id="apClients" hidden></div>
         <div class="hint" id="associationReason"></div>
         <div class="inner">

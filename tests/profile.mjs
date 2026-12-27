@@ -125,6 +125,17 @@ try {
   await p.goto(url, { waitUntil: "domcontentloaded" });
   await p.waitForSelector(".heard");
   await p.waitForSelector(".rx");
+  const radio = "02:00:00:00:00:01";
+  const legacy = await p.evaluate((ap) => {
+    const old = { ...Profiles.empty(), wifiGroups: { [ap]: "home" } };
+    const fromCheckbox = Profiles.validate({ ...old, myAps: [ap] });
+    const cleared = Profiles.validate({ ...old, myAps: [] });
+    const deleted = Profiles.validate({ ...old, apGroups: [] });
+    return [fromCheckbox.apGroups, Profiles.validate(old).apGroups,
+      cleared.apGroups, deleted.apGroups, deleted.wifiGroups];
+  }, radio);
+  const migrated = [{ id: "home", name: "My Wi-Fi", aps: [radio] }];
+  assert.deepEqual(legacy, [migrated, migrated, [], [], { [radio]: "home" }]);
   assert.match(await p.innerText("#liveRows"), /PrivateLabel/);
   assert.equal(await p.inputValue("#liveInterval"), "5000");
   assert.equal(await p.inputValue("#liveSort"), "recent");
@@ -160,12 +171,17 @@ try {
   assert.equal(await p.locator("#inventory>div").count(), 2);
   assert.match(await p.innerText("#inventory"), /PrivateLabel/);
   await p.click("[data-page=monitor]");
+  await p.evaluate((ap) => saveGroups([
+    { id: "home", name: "IoT", aps: [ap] },
+    { id: "1234567890abcdef", name: "Phones", aps: [ap] },
+  ]), radio);
   await p.click("#settings");
   assert.equal(await p.isChecked("#privacyToggle"), false);
   const down = p.waitForEvent("download");
   await p.click("#backupExport");
   const bytes = await readFile(await (await down).path());
   const original = JSON.parse(bytes);
+  assert.deepEqual(original.apGroups.map((g) => g.aps), [[radio], [radio]]);
   assert.equal(original.map.positions[0][0], 17);
   assert.equal(original.overrides["15-1234/1345"], "PrivateLabel");
   assert.equal(original.networks.ZHA.devices.length, 1);
@@ -178,6 +194,11 @@ try {
       mimeType: "application/json",
       buffer,
     });
+  await load(Buffer.from(JSON.stringify({
+    ...original, apGroups: [{ ...original.apGroups[0], aps: ["invalid"] }],
+  })));
+  await p.waitForFunction(() => document.querySelector("#backupMessage").textContent);
+  assert(await p.isHidden("#restorePanel"));
   await load(
     Buffer.from(
       JSON.stringify({
@@ -203,6 +224,8 @@ try {
   };
   await reload("#restoreBackup");
   assert.equal(await p.inputValue("#liveInterval"), "5000");
+  assert.deepEqual(await p.locator("#liveGroup optgroup option").allTextContents(),
+    ["IoT", "Phones", "Ungrouped"]);
   assert.deepEqual(
     await p.evaluate(() =>
       JSON.parse(localStorage.getItem("airtrace.profile.v1")),

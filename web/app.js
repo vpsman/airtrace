@@ -204,7 +204,7 @@ function profileSummary(p) {
     0,
   );
   const overrides = Object.keys(p.overrides).length;
-  return `${n} device${n === 1 ? "" : "s"} · ${overrides} manual label${overrides === 1 ? "" : "s"} · ${p.map.image ? "includes floor plan" : "no floor plan"}`;
+  return `${n} device${n === 1 ? "" : "s"} · ${overrides} manual label${overrides === 1 ? "" : "s"} · ${p.apGroups?.length || 0} AP groups · ${p.map.image ? "includes floor plan" : "no floor plan"}`;
 }
 let pendingBackup = null;
 function cancelRestore() {
@@ -269,9 +269,15 @@ window.addEventListener("storage", (e) => {
   const next = Profiles.validate(JSON.parse(e.newValue));
   const changed =
     next.preferences.liveInterval !== profile.preferences.liveInterval;
+  const groupsChanged = JSON.stringify(next.apGroups) !== JSON.stringify(profile.apGroups);
   profile = next;
   saved = profile.networks;
   labels = profile.overrides;
+  if (groupsChanged) {
+    syncApGroups();
+    drawGroupEditor();
+    senderPage = 0;
+  }
   refreshOpenAp();
   if (
     $("liveSort").value !== profile.preferences.liveSort ||
@@ -1050,13 +1056,11 @@ const nameOrder = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: "base",
 });
-// Network names describe broadcasts. Ownership is assigned per radio address.
+// Network names describe broadcasts. Group membership is assigned per radio address.
 // A UniFi connection record is a snapshot, independent of the SDR counts.
 const wifiFilters = [
   "wifi",
   "wifiData",
-  "wifiHome",
-  "wifiOther",
   "wifiLinked",
   "ap",
   "client",
@@ -1091,7 +1095,7 @@ function linkCaption(link) {
   });
   const ap = link.ap || apTitle(link.bssid);
   return [
-    link.disconnected ? "Disconnected" : ap ? "Last AP" : "AP unknown",
+    link.disconnected ? "Disconnected" : ap ? "Last AP" : "No AP link",
     ap,
     networkName(link),
     link.previous ? "Previously " + apTitle(link.previous) : "",
@@ -1117,7 +1121,7 @@ function clientNetwork(link) {
       ? "Last heard"
       : ap
         ? "Last AP"
-        : "AP unknown";
+        : "No AP link";
   const age = new Date(link.at).toLocaleString("en-GB", {
     dateStyle: "short",
     timeStyle: "short",
@@ -1217,13 +1221,49 @@ function paintDiscovery() {
   if (page === "devices" && counts) drawTalkers();
   if (page === "monitor" && progress) paintNow();
 }
-// Before 0.20, wifiGroups also changed the collection inventory. Keep those
-// legacy choices intact. New checkboxes only change the browser's view.
-const isMyAp = (id) =>
-  profile.myAps?.includes(id) ?? profile.wifiGroups?.[id] === "home";
-function wifiSide(id) {
-  return !id ? null : isMyAp(id) ? "wifiHome" : "wifiOther";
+// Group membership is per BSSID, never per SSID or client. A client
+// automatically follows its current link without copying any memberships.
+const apGroups = () => profile.apGroups || [];
+const membership = new Map();
+const groupFilter = (g) => "wifiGroup-" + g.id;
+const isApFilter = (value) => value === "wifiUngrouped" || value.startsWith("wifiGroup-");
+const isWifiFilter = (value) => wifiFilters.includes(value) || isApFilter(value);
+function inApGroup(ap, filter) {
+  if (!ap) return false;
+  const groups = membership.get(ap);
+  return filter === "wifiUngrouped"
+    ? !groups
+    : !!groups?.some((g) => groupFilter(g) === filter);
 }
+function groupTitleForAp(g) {
+  return streamer ? streamName(g.name, "AP group") : g.name;
+}
+function groupCaption(ap) {
+  return membership.get(ap)?.map(groupTitleForAp).join(" · ") || "Ungrouped";
+}
+function syncApGroups() {
+  membership.clear();
+  for (const group of apGroups()) {
+    for (const ap of group.aps) {
+      if (!membership.has(ap)) membership.set(ap, []);
+      membership.get(ap).push(group);
+    }
+  }
+  for (const menu of document.querySelectorAll("[data-ap-filters]")) {
+    const filter = menu.parentElement;
+    const selected = filter.value;
+    menu.replaceChildren(
+      ...apGroups().map((g) => new Option(groupTitleForAp(g), groupFilter(g))),
+      new Option("Ungrouped", "wifiUngrouped"),
+    );
+    if (isApFilter(selected)) {
+      filter.value = selected;
+      if (!filter.value) filter.value = "wifi";
+    }
+  }
+}
+syncApGroups();
+$("manageApGroups").hidden = streamer || demo;
 function enrolled() {
   const net = saved.UniFi;
   const aps = new Set(),
@@ -1523,10 +1563,7 @@ function wifiSummary(r) {
 function showApClients(id) {
   const panel = $("apClients");
   panel.hidden = !id || streamer;
-  $("apGroup").hidden = panel.hidden || demo;
-  const check = $("myApToggle");
-  check.checked = !$("apGroup").hidden && isMyAp(id);
-  check.dataset.radio = $("apGroup").hidden ? "" : id;
+  showApGroups(id);
   if (panel.hidden) {
     panel.replaceChildren();
     return;
@@ -1627,8 +1664,9 @@ function renderNetworks(rows, choice) {
     (!roamSession &&
       !aps.length &&
       !links.length &&
-      !saved.UniFi?.devices?.length) ||
-    (!wifiFilters.includes(choice) && choice !== "all");
+      !saved.UniFi?.devices?.length &&
+      !apGroups().length && !isApFilter(choice)) ||
+    (!isWifiFilter(choice) && choice !== "all");
   if (panel.hidden) return;
   const groups = new Map(),
     byRadio = new Map(),
@@ -1646,8 +1684,8 @@ function renderNetworks(rows, choice) {
     const link = record[1];
     if (choice === "wifiLinked" && (!link.bssid || link.disconnected)) continue;
     if (
-      ["wifiHome", "wifiOther"].includes(choice) &&
-      (link.disconnected || wifiSide(link.bssid) !== choice)
+      isApFilter(choice) &&
+      (link.disconnected || !inApGroup(link.bssid, choice))
     )
       continue;
     shown.push(record);
@@ -1663,7 +1701,7 @@ function renderNetworks(rows, choice) {
             ? [link.ap || apTitle(link.bssid), link.bssid]
                 .filter((v, i, a) => a.indexOf(v) === i)
                 .join(" · ")
-            : link.ssid || link.ap || "Unknown AP",
+            : link.ssid || link.ap || "No AP link",
           record,
         );
     }
@@ -1694,10 +1732,10 @@ function renderNetworks(rows, choice) {
           const control =
             streamer || demo
               ? ""
-              : `<label class="myAp"><input type="checkbox" data-radio="${esc(ap.id)}" aria-label="My AP · ${esc(title)}" ${isMyAp(ap.id) ? "checked" : ""}>My AP</label>`;
+              : `<button type="button" data-radio="${esc(ap.id)}" aria-label="Edit groups for ${esc(title)}">Edit groups</button>`;
           return (
             `<div class="apLine"><span><b>${esc(title)}</b>${!streamer && ap.label ? " · " + esc(ap.id) : ""}
-        <small>Ch ${ap.channel} · ${ap.count} frames · ${senderStatus(ap)}</small></span>${control}</div>` +
+        <small>Ch ${ap.channel} · ${ap.count} frames · ${esc(senderStatus(ap))}</small></span>${control}</div>` +
             (records.length
               ? `<details><summary>${records.length} client records</summary>${linkRows(records)}</details>`
               : streamer
@@ -1738,21 +1776,132 @@ function renderNetworks(rows, choice) {
       el.open = expanded.has(el.firstChild.textContent.split(" · ")[0]);
   }
 }
-$("myApToggle").onchange = $("networkRows").onchange = (e) => {
-  const radio = e.target.dataset.radio;
-  if (!radio || streamer || demo) return;
-  const myAps = new Set(
-    profile.myAps ?? Object.keys(profile.wifiGroups || {}).filter(isMyAp),
-  );
-  if (e.target.checked) myAps.add(radio);
-  else myAps.delete(radio);
+// Keep the editor outside the frequently refreshed sender rows.
+let editingAp = null, renamingGroup = null;
+function showApGroups(ap) {
+  const box = $("apGroup");
+  box.hidden = !ap || streamer || demo;
+  if (box.hidden) return;
+  const chips = $("apGroupChips");
+  const html = apGroups().map((g) =>
+    `<button type="button" data-group-id="${g.id}" aria-pressed="${g.aps.includes(ap)}">${esc(g.name)}</button>`
+  ).join("");
+  if (chips.rendered !== html || chips.dataset.radio !== ap) {
+    chips.dataset.radio = ap;
+    chips.innerHTML = html;
+    chips.rendered = html;
+    $("apGroupHint").textContent = apGroups().length
+      ? "Select any number of groups. Changes save immediately."
+      : "Ungrouped · Create a group to organise this radio and its linked clients.";
+    $("editApGroups").textContent = apGroups().length ? "Edit groups" : "Create group";
+  }
+}
+function resetGroupForm(group) {
+  renamingGroup = group?.id || null;
+  $("groupName").value = group?.name || "";
+  $("groupSave").textContent = group ? "Rename" : editingAp ? "Add & assign" : "Create";
+  $("groupCancel").hidden = !group;
+  $("groupError").textContent = "";
+}
+function drawGroupEditor() {
+  if (!$("groupEditor").open) return;
+  if (renamingGroup && !apGroups().some((g) => g.id === renamingGroup))
+    resetGroupForm();
+  $("groupList").innerHTML = apGroups().map((g) => {
+    const name = esc(g.name);
+    const title = `<span>${name}<small>${g.aps.length} AP${g.aps.length === 1 ? "" : "s"}</small></span>`;
+    return `<div class="groupRow" data-id="${g.id}">
+      ${editingAp ? `<label><input type="checkbox" ${g.aps.includes(editingAp) ? "checked" : ""}>${title}</label>` : title}
+      <button data-action="rename" aria-label="Rename ${name}">Rename</button>
+      <button data-action="delete" aria-label="Delete ${name}">Delete</button>
+    </div>`;
+  }).join("");
+}
+function openGroupEditor(ap) {
+  if (demo || streamer) return;
+  editingAp = ap;
+  resetGroupForm();
+  $("groupContext").textContent = ap
+    ? "Select groups for " + apTitle(ap) + ". Leave all unchecked for Ungrouped."
+    : "Create groups here, then select APs in Live senders or Wi-Fi networks to assign them.";
+  $("groupEditor").showModal();
+  drawGroupEditor();
+  if (!apGroups().length || !ap) $("groupName").focus();
+}
+function saveGroups(groups) {
   try {
-    updateProfile({ myAps: [...myAps].sort() });
-    if (page === "monitor" && progress) paintNow();
-    if (page === "devices") drawTalkers();
+    updateProfile({ apGroups: groups });
   } catch {
-    e.target.checked = isMyAp(radio);
-    $("senderInfo").textContent = "Could not save AP classification.";
+    drawGroupEditor();
+    const target = $("groupEditor").open ? "groupError" : "apGroupHint";
+    $(target).textContent = "Could not save AP groups. Check browser storage.";
+    return false;
+  }
+  syncApGroups();
+  refreshOpenAp();
+  drawGroupEditor();
+  senderPage = 0;
+  if (page === "monitor") paintNow();
+  if (page === "devices") drawTalkers();
+  return true;
+}
+function toggleGroup(id, ap) {
+  if (!ap || demo || streamer) return;
+  const group = apGroups().find((g) => g.id === id);
+  if (!group) return;
+  const aps = group.aps.includes(ap)
+    ? group.aps.filter((mac) => mac !== ap)
+    : [...group.aps, ap];
+  if (saveGroups(apGroups().map((g) => g === group ? { ...g, aps } : g))) {
+    const selector = $("groupEditor").open
+      ? `#groupList [data-id="${id}"] input`
+      : `#apGroupChips [data-group-id="${id}"]`;
+    document.querySelector(selector)?.focus({ preventScroll: true });
+  }
+}
+$("networkRows").onclick = (e) => {
+  const radio = e.target.closest("[data-radio]")?.dataset.radio;
+  if (radio) openGroupEditor(radio);
+};
+$("manageApGroups").onclick = () => openGroupEditor(null);
+$("editApGroups").onclick = () => openGroupEditor($("apGroupChips").dataset.radio);
+$("apGroupChips").onclick = (e) => toggleGroup(e.target.dataset.groupId, e.currentTarget.dataset.radio);
+$("groupDone").onclick = () => $("groupEditor").close();
+$("groupCancel").onclick = () => resetGroupForm();
+$("groupForm").onsubmit = (e) => {
+  e.preventDefault();
+  const name = $("groupName").value.trim().normalize();
+  const same = (g) => g.id !== renamingGroup && g.name.toLowerCase() === name.toLowerCase();
+  if (!name || name.toLowerCase() === "ungrouped" || apGroups().some(same)) {
+    $("groupError").textContent = "Choose a unique group name. Ungrouped is reserved.";
+    return;
+  }
+  const groups = [...apGroups()];
+  if (renamingGroup) {
+    const index = groups.findIndex((g) => g.id === renamingGroup);
+    if (index < 0) return resetGroupForm();
+    groups[index] = { ...groups[index], name };
+  } else {
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(8)),
+      (n) => n.toString(16).padStart(2, "0")).join("");
+    groups.push({ id, name, aps: editingAp ? [editingAp] : [] });
+  }
+  if (saveGroups(groups)) {
+    resetGroupForm();
+    $("groupName").focus();
+  }
+};
+$("groupList").onchange = (e) => toggleGroup(e.target.closest("[data-id]").dataset.id, editingAp);
+$("groupList").onclick = (e) => {
+  const action = e.target.dataset.action;
+  if (!action) return;
+  const id = e.target.closest("[data-id]").dataset.id;
+  const group = apGroups().find((g) => g.id === id);
+  if (action === "rename") {
+    resetGroupForm(group);
+    $("groupName").select();
+  } else if (confirm(`Delete “${group.name}” for all APs? Other groups and tracking will stay unchanged.`)) {
+    saveGroups(apGroups().filter((g) => g.id !== id));
   }
 };
 function chooseConnections(unverified) {
@@ -1803,6 +1952,7 @@ $("linkClear").onclick = async () => {
 };
 
 function inGroup(r, filter) {
+  if (isApFilter(filter)) return inApGroup(r.linkedAp, filter);
   switch (filter) {
     case "all":
       return true;
@@ -1813,9 +1963,6 @@ function inGroup(r, filter) {
       return !!r.label;
     case "wifi":
       return !!r.wifi;
-    case "wifiHome":
-    case "wifiOther":
-      return r.wifiSide === filter;
     case "wifiLinked":
       return (
         !streamer &&
@@ -2856,17 +3003,15 @@ function describeSender(r, pans) {
   if (r.wifi) {
     const role = r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client";
     const link = r.wifi === "client" && wifiLinks()?.[r.id];
-    const side = wifiSide(
-      r.wifi === "ap" ? r.id : !link?.disconnected && link?.bssid,
-    );
+    const linkedAp = r.wifi === "ap" ? r.id : !link?.disconnected && link?.bssid;
     const clients = r.wifi === "ap" && UniFi.clientsFor(wifiLinks(), r.id);
     return {
       ...r,
       label,
       link,
       clients,
-      wifiSide: side,
-      status: known ? "known" : "unverified",
+      linkedAp,
+      status: r.wifi === "ap" || known ? "known" : "unverified",
       group: role + " · Ch " + r.channel,
     };
   }
@@ -2909,18 +3054,12 @@ const wifiLabels = {
   unlinked: "No AP link",
 };
 function senderStatus(r) {
-  if (r.wifi && !streamer)
-    return r.wifiSide === "wifiHome"
-      ? "My Wi-Fi"
-      : r.wifiSide === "wifiOther"
-        ? "Other Wi-Fi"
-        : r.link?.disconnected
-          ? "Disconnected"
-          : "No AP link";
+  if (r.wifi === "ap" || (r.linkedAp && !streamer)) return groupCaption(r.linkedAp);
+  if (r.wifi && !streamer) return r.link?.disconnected ? "Disconnected" : "No AP link";
   return (r.channel && !r.wifi ? zigbeeLabels : identityLabels)[r.status];
 }
 function senderDetails(r) {
-  const status = senderStatus(r);
+  const status = esc(senderStatus(r));
   if (r.wifi)
     return `<em data-status="${r.status}">${esc(r.group)}</em> · ${status} · ${r.data} data${r.beacons ? " · " + r.beacons + " beacons" : ""} · ${r.retries} retries${r.label && wifiCaption(r) ? " · " + esc(wifiCaption(r)) : ""}`;
   return `<em data-status="${r.status}">${status}</em> · ${esc(r.group)}${r.inferred ? " · inferred" : ""}${r.label ? " · " + esc(r.label.tag) : ""}`;
@@ -2928,7 +3067,7 @@ function senderDetails(r) {
 function filterStatus(id, rows) {
   const bar = $(id);
   const choice = $(id === "liveStatus" ? "liveGroup" : "senderGroup").value;
-  const wifi = !streamer && wifiFilters.includes(choice);
+  const wifi = !streamer && isWifiFilter(choice);
   const mesh = choice === "zigbee" || /^\d+$/.test(choice);
   const labels = mesh ? zigbeeLabels : wifi ? wifiLabels : identityLabels;
   // Never let a hidden subfilter keep suppressing rows in another view.
@@ -2940,7 +3079,7 @@ function filterStatus(id, rows) {
   const active = bar.dataset.active;
   function category(row) {
     if (wifi)
-      return row.wifi === "ap" ? "ap" : row.wifiSide ? "linked" : "unlinked";
+      return row.wifi === "ap" ? "ap" : row.linkedAp ? "linked" : "unlinked";
     if (mesh) return row.status;
     return row.status === "known" ? "known" : "unverified";
   }
@@ -2950,7 +3089,7 @@ function filterStatus(id, rows) {
       ((choice === "client" && key === "ap") ||
         (choice === "ap" && key !== "ap") ||
         (key === "unlinked" &&
-          ["wifiLinked", "wifiHome", "wifiOther"].includes(choice)))
+          (choice === "wifiLinked" || isApFilter(choice))))
     )
       continue;
     let button = bar.querySelector(`[data-status="${key}"]`);
@@ -3138,7 +3277,7 @@ function showMatching(rows, pans) {
 function openMatching() {
   changePage("devices");
   const group = $(this?.id === "matchLive" ? "liveGroup" : "senderGroup").value;
-  const wifi = wifiFilters.includes(group);
+  const wifi = isWifiFilter(group);
   $("zhaExport").open = !wifi;
   $("wifiExport").open = wifi;
   $("matching").scrollIntoView({ block: "start" });
@@ -3299,7 +3438,7 @@ function drawTalkers() {
           missing.join(", ") +
           ". See matching help below."
         : "");
-  if (d.wifi && wifiFilters.includes(chosen)) {
+  if (d.wifi && isWifiFilter(chosen)) {
     const coverage = Object.entries(d.wifi.coverage)
       .map(([ch, ms]) => "Ch " + ch + " · " + seconds(ms))
       .join(" / ");
