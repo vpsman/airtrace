@@ -4,17 +4,17 @@
 
 Airtrace is a self-hosted spectrum monitor for networked radio receivers. Compare live traces, rewind the waterfall to a dropout, then check which channels were busy at the time. A single Rust process serves the dashboard and records measurements in SQLite. Collection continues when you close the browser.
 
-[Try the demo](#try-the-demo) · [Build the firmware](firmware/README.md) · [Connect a receiver](#connect-a-receiver) · [Install on Debian](#install-on-debian-13) · [User guide](docs/guide.md)
+**[Try the live demo](https://vpsman.github.io/airtrace/)** · [Build the firmware](firmware/README.md) · [Connect a receiver](#connect-a-receiver) · [Install on Debian](#install-on-debian-13) · [User guide](docs/guide.md)
 
 The project includes two programs. The experimental **ESP32-S3 receiver** captures radio samples and streams them over Ethernet. The **Rust server** collects those samples, stores history and serves the dashboard. You can run the demo without hardware or use a compatible third-party receiver.
 
 ## Try the demo
 
-The demo runs the dashboard with two simulated receivers and a day of history. Open [web/index.html](web/index.html) in a browser from a local checkout. No radio, server or build step is required.
+[Open the interactive demo](https://vpsman.github.io/airtrace/) to explore two simulated receivers and a day of history. Everything runs in your browser. You can try the dashboard without hardware or an installation.
 
 Try **Pause** to freeze the sender list, filter by radio type and step back through the waterfall. Select a peak under **Recent events** to replay it, or select a channel below the spectrum to zoom both plots. **Resume** returns to the moving simulation.
 
-To make a single file you can open offline or share, run this from the project directory with Python 3.
+To try it offline, open [web/index.html](web/index.html) from a local checkout. To make a single file you can share, run this from the project directory with Python 3.
 
 ```sh
 python3 packaging/demo.py
