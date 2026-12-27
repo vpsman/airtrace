@@ -105,15 +105,20 @@ impl Store {
         Ok(())
     }
     pub fn listens(&self, after: u64) -> Result<Vec<talkers::Window>> {
+        let mut items = vec![];
+        self.visit_listens(after, |w| items.push(w))?;
+        Ok(items)
+    }
+    // Rebuild the mesh at startup without loading a whole day of windows at once.
+    pub fn visit_listens(&self, after: u64, mut visit: impl FnMut(talkers::Window)) -> Result<()> {
         let mut stmt = self
             .0
             .prepare("SELECT data FROM listens WHERE t>=? ORDER BY t")?;
         let mut rows = stmt.query([after])?;
-        let mut items = vec![];
         while let Some(row) = rows.next()? {
-            items.push(serde_json::from_str(&row.get::<_, String>(0)?)?);
+            visit(serde_json::from_str(&row.get::<_, String>(0)?)?);
         }
-        Ok(items)
+        Ok(())
     }
     pub fn put(&mut self, f: &Frame) -> Result<()> {
         let tx = self.0.transaction()?;

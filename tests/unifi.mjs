@@ -535,6 +535,85 @@ try {
       await p.content(),
     ),
   );
+  // Each paste is for one physical AP. The name can span several BSSIDs
+  // without replacing client records or creating any new client links.
+  assert(await p.isHidden("#apExport"));
+  await p.evaluate(() => localStorage.removeItem("airtrace.streamer"));
+  await p.goto(url + "#devices");
+  await p.reload({ waitUntil: "domcontentloaded" });
+  await p.click("#apExport > summary");
+  const apInventory = () => p.evaluate(() => saved.UniFi);
+  const before = await apInventory();
+  const broadcast = (mode, ssid, freq, addr) =>
+    `wifi0ap3  IEEE 802.11${mode}  ESSID:"${ssid}"  \r\n          Mode:Master  Frequency:${freq} GHz  Access Point: ${addr}`;
+  const first = broadcast("beg", "Some SSID", "2.462", "AA:BB:CC:DD:EE:FF");
+  const secondRadio = broadcast(
+    "beg",
+    "Some SSID",
+    "2.462",
+    "a2:bb:cc:dd:ee:ff",
+  );
+  const group = broadcast("ng", "Some SSID", "2.412", "A3:BB:CC:DD:EE:FF");
+  const third = broadcast(
+    "ng",
+    "Guest <b>network</b>",
+    "2.412",
+    "B2:BB:CC:DD:EE:FF",
+  );
+  const other = broadcast("ax", "Other band", "5.18", "A4:BB:CC:DD:EE:FF");
+  const boxes = p.locator("#apReview input");
+  await p.fill(
+    "#apPaste",
+    [first, secondRadio, "--", group, other, third, first].join("\n"),
+  );
+  assert.equal(await boxes.count(), 4);
+  assert.equal(await p.locator("#apReview input:checked").count(), 3);
+  assert(await boxes.nth(2).isDisabled());
+  assert.match(await p.innerText("#apReview"), /Ch 11/);
+  assert.match(await p.innerText("#apReview"), /Ch 1\b/);
+  assert.doesNotMatch(await p.innerText("#apReview"), /Other band/);
+  assert.equal(await p.locator("#apReview b").count(), 0);
+  assert(await p.isDisabled("#apSave"));
+  await p.fill("#apName", "Living room AP");
+  await boxes.nth(3).uncheck();
+  await p.click("#apSave");
+  const added = (await apInventory()).devices.slice(before.devices.length);
+  assert.deepEqual(
+    added,
+    ["AA", "A2"].map((prefix) => ({
+      name: "Living room AP",
+      mac: prefix + ":BB:CC:DD:EE:FF",
+      role: "ap",
+    })),
+  );
+  assert.deepEqual((await apInventory()).links, before.links);
+  assert.equal(await p.inputValue("#apPaste"), "");
+  await p.reload({ waitUntil: "domcontentloaded" });
+  await p.locator("#apExport").evaluate((el) => (el.open = true));
+  await p.fill("#apName", "Bedroom AP");
+  await p.fill("#apPaste", first);
+  assert(await p.isDisabled("#apSave"));
+  assert.match(await p.innerText("#apReview"), /Saved as Living room AP/);
+  await boxes.first().check();
+  await p.click("#apSave");
+  assert.deepEqual(
+    (await apInventory()).devices.slice(-2).map((d) => d.name),
+    ["Bedroom AP", "Living room AP"],
+  );
+  await p.fill("#apName", "Office AP");
+  for (const input of [
+    other,
+    first + "\n" + first.replace("Some SSID", "Changed"),
+    first.split("\n")[1],
+    group,
+  ]) {
+    await p.fill("#apPaste", input);
+    assert(await p.isDisabled("#apSave"));
+  }
+  await p.fill("#apPaste", third);
+  assert(await p.isEnabled("#apSave"));
+  await p.click("#apReset");
+  assert(await p.isDisabled("#apSave"));
   assert.deepEqual(errors, []);
   console.log(
     "PASS UniFi clients, APs, matching, reimport, profile and live privacy",

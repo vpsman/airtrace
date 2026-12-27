@@ -107,6 +107,23 @@ try {
   assert.match(await ap(1).innerText(), /Past clients only/);
   assert.match(await p.textContent("#discoveredRows"), /Previously 02:00:00:00:00:01/);
   assert.equal(await p.evaluate(() => profile.networks.UniFi), undefined);
+  // Discovery-only AP edges must survive streamer mode without exposing
+  // either radio, the SSID or any address in the inspector or SVG.
+  await p.evaluate(() => localStorage.setItem("airtrace.streamer", "on"));
+  await p.goto(url + "#topology");
+  await p.reload({ waitUntil: "domcontentloaded" });
+  await p.waitForSelector("#topGraph .topEdge", { state: "attached" });
+  assert.equal(await p.locator("#topGraph .topEdge").count(), 1);
+  await p.click("#topInfo .topLink");
+  assert.match(await p.innerText("#topInfo"), /Sender \d+/);
+  assert.doesNotMatch(await p.innerHTML("#topology"), /02:00:|One SSID/);
+  assert.equal(await p.evaluate(() => profile.networks.UniFi), undefined);
+  await p.evaluate(() => localStorage.removeItem("airtrace.streamer"));
+  await p.goto(url + "#devices");
+  await p.reload({ waitUntil: "domcontentloaded" });
+  await p.waitForFunction(() => remoteRoaming?.discover && !syncing);
+  await p.selectOption("#senderGroup", "wifi");
+  await p.click("#wifiNetworks > summary");
   await p.click("#roamToggle");
   await p.waitForFunction(() => !remoteRoaming && !syncing);
   await p.click("#wifiNetworks > summary");

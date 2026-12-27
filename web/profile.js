@@ -412,6 +412,53 @@ const UniFi = (() => {
       links: connections("", rows),
     };
   }
+  // Pair only adjacent iwconfig lines. A broken entry or a grep separator
+  // must never carry a network name across to a different radio.
+  function accessPoints(input) {
+    if (input.length > 256000)
+      throw Error("Paste the output for one AP at a time.");
+    const rows = new Map();
+    let header,
+      skipped = 0;
+    for (const line of input.split(/\r\n?|\n/)) {
+      if (!line.trim()) continue;
+      const previous = header;
+      header = line.match(/^\s*\S+\s+IEEE\s+802\.11\S*\s+ESSID:\s*"(.*)"\s*$/i);
+      if (!/^\s*Mode:Master\s+Frequency:/i.test(line)) continue;
+      const radio = line.match(
+        /^\s*Mode:Master\s+Frequency:\s*(\d+(?:\.\d+)?)\s*GHz\s+Access Point:\s*((?:[\da-f]{2}:){5}[\da-f]{2})\s*$/i,
+      );
+      if (!previous || !radio) {
+        skipped++;
+        continue;
+      }
+      const mhz = Math.round(Number(radio[1]) * 1000);
+      if (mhz < 2400 || mhz >= 2500) {
+        skipped++;
+        continue;
+      }
+      const channel = (mhz - 2407) / 5;
+      const mac = radio[2].toUpperCase();
+      const ssid = previous[1];
+      const old = rows.get(mac);
+      if (old && (old.ssid !== ssid || old.channel !== channel))
+        throw Error(
+          "One BSSID has conflicting networks or channels. Paste fresh output from one AP.",
+        );
+      const issue =
+        !Number.isInteger(channel) || channel < 1 || channel > 13
+          ? "Unsupported frequency"
+          : mac === "00:00:00:00:00:00" || parseInt(mac.slice(0, 2), 16) & 1
+            ? "Invalid BSSID · check the AP address"
+            : "";
+      rows.set(mac, { mac, ssid, channel, issue });
+    }
+    if (!rows.size)
+      throw Error(
+        "No 2.4 GHz access points found. Include both the ESSID and Mode:Master lines.",
+      );
+    return { rows: [...rows.values()], skipped };
+  }
   const indexes = new WeakMap();
   function find(devices, key) {
     if (!devices) return;
@@ -709,5 +756,13 @@ const UniFi = (() => {
       throw Error("Choose up to 4,000 clients.");
     return links;
   }
-  return { parse, find, clipboard, download, connections, clientsFor };
+  return {
+    parse,
+    find,
+    clipboard,
+    accessPoints,
+    download,
+    connections,
+    clientsFor,
+  };
 })();

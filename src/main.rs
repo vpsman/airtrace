@@ -558,12 +558,17 @@ async fn main() -> Result<()> {
     // Expire old records before accepting the first API request after downtime.
     db.prune(now().saturating_sub(cfg.retention_days * 86_400_000))?;
     let roaming = if cfg.wifi.as_ref().is_some_and(|w| w.roaming) {
-        wifi::roaming::restore(&db).context("Cannot read saved Wi-Fi tracking record. See the user guide for recovery.")?
+        wifi::roaming::restore(&db)
+            .context("Cannot read saved Wi-Fi tracking record. See the user guide for recovery.")?
     } else {
         None
     };
     let roaming = Mutex::new(roaming);
     wifi::roaming::expire_guests(&db, &roaming, now())?;
+    let mut live = live::Live::default();
+    if let Some(talkers) = &cfg.talkers {
+        live.restore_mesh(&db, &talkers.channels, now())?;
+    }
     let a = Arc::new(App {
         db: Mutex::new(db),
         radios: cfg.receiver.iter().map(|_| Mutex::default()).collect(),
@@ -571,7 +576,7 @@ async fn main() -> Result<()> {
         broker: AtomicBool::new(false),
         audio: Mutex::new(None),
         devices: Mutex::default(),
-        live: Mutex::default(),
+        live: Mutex::new(live),
         roaming,
     });
     mqtt::start(a.clone())?;
