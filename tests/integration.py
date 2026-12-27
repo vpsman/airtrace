@@ -234,17 +234,24 @@ channels = {list(range(1,14)) if whole else [1]}
         extra = iter([2405, 2410, 2415, 2420, 2430, 2435, 2440, 2445])
 
         def packets(disconnect=None):
-            for _ in range(2):
+            for n in range(2):
+                outage = survey and disconnect == 0 and n == 0
+                first_group = (2402,) if outage else (2402, 2425)
                 last_group = (2480, next(extra)) if survey else (2480,)
-                for freqs, channels in [((2402, 2425), range(1, 5)), ((2426, 2475), range(5, 9)),
+                for freqs, channels in [(first_group, range(1, 5)), ((2426, 2475), range(5, 9)),
                                         (last_group, range(9, 14))]:
                     for mhz in freqs:
                         with connect(struct.pack('>BI', 0xe1, mhz)) as s:
+                            if outage and mhz == 2402:
+                                continue
                             if survey and mhz == 2480 and last_group[1] in (2440, 2445):
                                 # A repeated fixed-channel fault must not starve the survey.
                                 continue
                             s.sendall(b'AT-PHS4!' + struct.pack('>I', mhz) + bytes(260000))
                     with connect(struct.pack('>BI', 0xe8, len(channels))) as s:
+                        if outage and channels.start == 1:
+                            with urlopen(f'http://127.0.0.1:{port}/api/status', timeout=2) as reply:
+                                assert not json.load(reply)['health'][0]['connected']
                         for j, ch in enumerate(channels):
                             if j == disconnect:
                                 break
@@ -320,7 +327,7 @@ channels = {list(range(1,14)) if whole else [1]}
                         report = json.load(reply)
                     assert report['channels'] == list(range(11, 27))
                     assert report['coverage']['2405'] == report['coverage']['2445'] == 500
-                    assert report['coverage']['2425'] == 4000 and report['channel26_ms'] == 3000
+                    assert report['coverage']['2425'] == 3500 and report['channel26_ms'] == 3000
                     assert '2480 MHz' in report['radios'][0]['error']
                     print('PASS: rotating Zigbee survey across whole sweeps and failures')
             print('PASS: whole sweeps, shared BLE/Zigbee, Wi-Fi batching, fallback and I/Q fault'

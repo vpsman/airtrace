@@ -123,6 +123,10 @@ impl Radio {
             // Even a quiet window confirms the receiver is responding.
             self.window_completed = true;
             self.health.connected = true;
+        } else if self.health.error.is_some() && !self.window_completed {
+            // A failed spectrum and a failed listen are enough to report an
+            // outage. A later success can still restore connectivity.
+            self.health.connected = false;
         }
     }
 

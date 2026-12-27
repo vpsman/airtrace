@@ -200,6 +200,7 @@ mod tests {
         assert!(decode(&b[..SIZE - 1], 2406, &mut stats).is_err());
         b[HEADER + 4096] = 0;
         assert!(decode(&b, 2406, &mut stats).is_err());
+        b[HEADER + 4096] = 2;
         b[24..28].fill(0);
         assert!(decode(&b, 2406, &mut stats).is_err());
     }

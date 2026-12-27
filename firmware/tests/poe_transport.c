@@ -126,6 +126,7 @@ int main(void) {
     stall_first = true;
     consumed = received = polls = writes = 0;
     serve_receiver(0);
+    // Five prefix polls, then the 500 ms deadline at 10 ms per poll.
     assert(!starts && received == 12 && consumed == 7 && polls >= 55 && polls < 60);
     stall_first = false;
     batch[10] = 1;

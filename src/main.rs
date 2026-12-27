@@ -249,8 +249,11 @@ fn packet_rounds(a: &App, i: usize, tx: &Recorder, failed: bool) {
     let phases = phase.map_or(0, |p| p.rounds);
     let scans = wifi.map_or(0, |w| w.rounds);
     let rounds = phases.max(scans);
-    if rounds == 0 && !failed {
-        std::thread::sleep(Duration::from_millis(250));
+    if rounds == 0 {
+        if failed {
+            a.radios[i].lock().unwrap().health.connected = false;
+        }
+        std::thread::sleep(Duration::from_millis(if failed { 6000 } else { 250 }));
         return;
     }
     let groups = phase.map(talkers::Settings::groups);
@@ -284,7 +287,6 @@ fn packet_rounds(a: &App, i: usize, tx: &Recorder, failed: bool) {
         }
     }
     if failed && !a.radios[i].lock().unwrap().window_completed {
-        a.radios[i].lock().unwrap().health.connected = false;
         // A refused connection can fail every window immediately.
         std::thread::sleep(Duration::from_secs(6).saturating_sub(started.elapsed()));
     }

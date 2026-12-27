@@ -167,7 +167,7 @@ wideband tuning and the existing I/Q settle and dwell. Retain discovery,
 roaming, network labels and the existing per-site receiver settings.
 The 2480 MHz decoder already checks both protocols. Include 26 alongside
 15 and 25 to retain those results using the existing BLE 39 capture.
-Channel 26 would be an additional monitored channel, with no network label.
+In this model, channel 26 is an additional monitored channel with no network label.
 
 ### Timing and tradeoffs
 
