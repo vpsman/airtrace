@@ -38,8 +38,9 @@ static void reg_write(unsigned reg, unsigned v) {
 #define REG_WRITE(reg,v) reg_write(reg,v)
 #define REG_READ(reg) (1u<<18)
 #define select_banks(saved, mask) ((void)saved)
-#define esp_cpu_get_cycle_count() ticks
-#define esp_timer_get_time() 0
+// Let the other worker run during polling even on a single host CPU.
+#define esp_cpu_get_cycle_count() (sched_yield(), ticks)
+#define esp_timer_get_time() (sched_yield(), 0)
 #define dsps_fft2r_init_sc16(t,n) ((void)t,0)
 #define spec_setup(n) ((void)0)
 static void unpack(const uint32_t *iq, int16_t *x) {
