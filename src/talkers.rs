@@ -204,34 +204,42 @@ fn listen(a: &App, receiver: &Receiver, mhz: u16, ms: u64) -> Result<Window> {
     }
     Ok(win)
 }
-pub fn survey_window(a: &App, i: usize) -> Option<(u16, u64)> {
-    let cfg = a.cfg.talkers.as_ref()?;
-    cfg.next_survey(
-        &a.cfg.receiver[i],
-        &mut a.radios[i].lock().unwrap().survey_channel,
-    )
-}
 pub fn collect(a: &App, i: usize, tx: &Recorder) {
     let Some(cfg) = &a.cfg.talkers else { return };
-    let result = collect_windows(a, i, tx, cfg.plan().into_iter().chain(survey_window(a, i)));
+    let result = collect_group(a, i, tx, cfg.plan(), true);
     a.radios[i].lock().unwrap().error = result.err().map(|e| e.to_string());
 }
-pub fn collect_windows(
+pub fn collect_group(
     a: &App,
     i: usize,
     tx: &Recorder,
     windows: impl IntoIterator<Item = (u16, u64)>,
+    finish_round: bool,
 ) -> Result<()> {
     let state = &a.radios[i];
-    for (mhz, ms) in windows {
+    let capture = |(mhz, ms)| {
         state.lock().unwrap().tuning = Some(mhz);
         let result = listen(a, &a.cfg.receiver[i], mhz, ms);
         state.lock().unwrap().tuning = None;
         let mut w = result.map_err(|e| anyhow::anyhow!("{mhz} MHz · {e}"))?;
         w.rx = Some(i);
         submit(tx, Recording::Listen(w));
+        Ok(())
+    };
+    let fixed = windows.into_iter().try_for_each(capture);
+    if finish_round {
+        let extra = a.cfg.talkers.as_ref().and_then(|cfg| {
+            cfg.next_survey(
+                &a.cfg.receiver[i],
+                &mut state.lock().unwrap().survey_channel,
+            )
+        });
+        if let Some(window) = extra {
+            // Always attempt the survey, retaining any earlier fixed-window error.
+            return fixed.and(capture(window));
+        }
     }
-    Ok(())
+    fixed
 }
 #[derive(Default)]
 struct Sender {

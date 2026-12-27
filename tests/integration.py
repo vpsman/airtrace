@@ -240,6 +240,9 @@ channels = {list(range(1,14)) if whole else [1]}
                                         (last_group, range(9, 14))]:
                     for mhz in freqs:
                         with connect(struct.pack('>BI', 0xe1, mhz)) as s:
+                            if survey and mhz == 2480 and last_group[1] in (2440, 2445):
+                                # A repeated fixed-channel fault must not starve the survey.
+                                continue
                             s.sendall(b'AT-PHS4!' + struct.pack('>I', mhz) + bytes(260000))
                     with connect(struct.pack('>BI', 0xe8, len(channels))) as s:
                         for j, ch in enumerate(channels):
@@ -268,16 +271,25 @@ channels = {list(range(1,14)) if whole else [1]}
                 else:
                     wifi()
 
-        p = subprocess.Popen([APP, config], cwd=directory)
-        try:
+        def wideband():
             for i, centre in enumerate(range(2406, 2479, 9)):
                 with connect(struct.pack('>BHH', 0xe7, 720, centre)) as s:
                     header = struct.pack('<8sIII720I', b'AT-FFT02', centre, 100000, 720,
                                          *(x*24000 for x in range(720)))
+                    power = [1000] * 1024
+                    if not whole and i == 0:
+                        power[32] = 1000000  # A persistent peak visible only in wideband.
                     s.sendall(bytes(1440) + header + bytes(720) +
-                              struct.pack('<1024f1024I', *([1000.0]*1024), *([2000]*1024)) + bytes(2048))
+                              struct.pack('<1024f1024I', *power, *power) + bytes(2048))
                 if not whole and i in (3, 8):
                     wifi()
+
+        p = subprocess.Popen([APP, config], cwd=directory)
+        try:
+            if not whole:
+                wideband()
+                iq()
+            wideband()
             if whole:
                 packets(disconnect=1)
             iq()
@@ -289,8 +301,14 @@ channels = {list(range(1,14)) if whole else [1]}
             iq(fail=whole)
             with connect(struct.pack('>BHH', 0xe7, 720, 2406)):
                 with urlopen(f'http://127.0.0.1:{port}/api/frames', timeout=2) as reply:
-                    rows = [f['rows'][0] for f in json.load(reply)]
-                assert len(rows) == (2 if whole else 3) and rows[0]['bins'] == [-55]*1670
+                    frames = json.load(reply)
+                if not whole:
+                    assert frames[0]['events'] and not frames[2]['events']
+                    frames = frames[2:]
+                rows = [f['rows'][0] for f in frames]
+                assert len(rows) == (2 if whole else 3)
+                if whole:
+                    assert rows[0]['bins'] == [-55]*1670
                 assert rows[0]['wideband']['median_gap_us'] == 74.4
                 assert 'bursts' not in rows[0]
                 assert all('wideband' not in r and r['bursts'] == [] for r in rows[1:])
@@ -299,7 +317,8 @@ channels = {list(range(1,14)) if whole else [1]}
                         report = json.load(reply)
                     assert report['channels'] == list(range(11, 27))
                     assert report['coverage']['2405'] == report['coverage']['2445'] == 500
-                    assert report['coverage']['2425'] == report['channel26_ms'] == 4000
+                    assert report['coverage']['2425'] == 4000 and report['channel26_ms'] == 3000
+                    assert '2480 MHz' in report['radios'][0]['error']
                     print('PASS: rotating Zigbee survey across whole sweeps and failures')
             print('PASS: whole sweeps, shared BLE/Zigbee, Wi-Fi batching, fallback and I/Q fault'
                   if whole else 'PASS: wideband, scheduled I/Q, invalid report fallback and recovery')

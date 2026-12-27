@@ -261,14 +261,7 @@ fn packet_rounds(a: &App, i: usize, tx: &Recorder, failed: bool) {
         let mut wifi_error = None;
         for g in 0..3 {
             if let Some(parts) = groups.as_ref().filter(|_| do_phase) {
-                let extra = if g == 2 {
-                    talkers::survey_window(a, i)
-                } else {
-                    None
-                };
-                if let Err(e) =
-                    talkers::collect_windows(a, i, tx, parts[g].iter().copied().chain(extra))
-                {
+                if let Err(e) = talkers::collect_group(a, i, tx, parts[g].iter().copied(), g == 2) {
                     phase_error = Some(e.to_string());
                 }
             }
@@ -422,7 +415,8 @@ fn collect(a: Shared) -> Result<()> {
     std::thread::Builder::new()
         .name("recorder".to_owned())
         .spawn(move || {
-            let mut previous = vec![None; a.radios.len()];
+            // A persistent signal can have different contrast in I/Q and wideband.
+            let mut previous = vec![[None, None]; a.radios.len()];
             let interval = Duration::from_secs(3600);
             let mut deadline = Instant::now() + interval;
             while let Some(item) = receive_until_cleanup(&rx, &mut deadline, interval, || {
@@ -455,10 +449,11 @@ fn collect(a: Shared) -> Result<()> {
                             rows: vec![None; a.radios.len()],
                             events: vec![],
                         };
+                        let prior = &mut previous[i][usize::from(row.wideband.is_some())];
                         f.rows[i] = Some(row);
-                        radio::detect(&mut f, previous[i].as_ref(), &a.cfg);
+                        radio::detect(&mut f, prior.as_ref(), &a.cfg);
                         let result = a.db.lock().unwrap().put(&f);
-                        previous[i] = Some(f);
+                        *prior = Some(f);
                         result
                     }
                 };

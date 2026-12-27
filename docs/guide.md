@@ -11,7 +11,7 @@ If you’re reading the Debian package’s installed copy, open this guide in th
 1. In Monitor, compare both traces and the waterfall. Click to pin a frequency, or select an event to freeze its sweep. The waterfall displays the last 120 sweeps newest first. Select a receiver to see only its recordings. The default shows each completed sweep in order. Rows are spaced by sweep, so check timestamps for gaps.
 2. In History, choose a local timestamp and press Go to load the latest sweep at or before it. Step or play through the record. Resume returns to current readings. Collection continues during playback. By default, Airtrace retains sweeps and events for 14 days. It clears expired records at startup and every hour, even when receivers are offline. SQLite reuses the freed pages. Allow about 1–2 GB for two receivers at the default timing.
 3. Channels reports the fraction of sampled 50 kHz bins at least 9 dB above each receiver's sweep median, across up to 20 sweeps. The overview shows the higher occupancy for each channel. Wi-Fi 1–13 uses nominal 20 MHz windows. Zigbee and Thread share the 2 MHz 802.15.4 windows for channels 11–26. This is an energy proxy. It cannot identify the transmitting protocol or measure true airtime.
-4. Events records new peaks at least 17 dB above the median, groups neighbouring bins, suppresses persistent peaks from the preceding sweep and keeps up to four candidates per receiver per sweep. The first sweep can report existing signals. Use the CSV export to save the displayed page. A high reading alone does not prove harmful interference.
+4. Events records new peaks at least 17 dB above the median, groups neighbouring bins, suppresses persistent peaks from the preceding sweep of the same type on that receiver and keeps up to four candidates per receiver per sweep. The first sweep of each type can report existing signals. Use the CSV export to save the displayed page. A high reading alone does not prove harmful interference.
 5. In Location, add a PNG, JPEG or WebP floor plan and drag the markers. Click an event, then open Location to compare that frequency using each receiver’s most recent sweep at or before the selected time. The map shows timestamps and excludes readings more than 60 seconds behind the cursor. Use persistent sources for this comparison. Shading shows relative excess near the receiver positions. The app suggests an area only when one receiver exceeds the busy threshold and leads by at least 6 dB. Leave one fixed, move the other and repeat. Verify a suspected source by observing whether the signal disappears when the device is switched off.
 
 ### Measurement limits
@@ -22,7 +22,7 @@ The collector requests 250 kS/s complex unsigned I/Q. It tunes 418 times from 24
 
 ### Balance spectrum and packet scans
 
-For comparable measurements, give every location the same channel list and timing. This example focuses packet decoding on two Zigbee networks while still measuring energy across the entire band. On receivers with [phase firmware](#most-active-senders) and [Wi-Fi counters](#wi-fi-activity), merge these settings into the collector configuration and restart it. Keep your existing network labels and Wi-Fi options. Omit the Wi-Fi `receivers` list to include every receiver.
+For comparable measurements, give every location the same channel list and timing. This example focuses packet decoding on two Zigbee networks while still measuring energy across the entire band. On receivers with [phase firmware](#most-active-senders) and [Wi-Fi counters](#wi-fi-activity), merge these settings into the collector configuration and restart it. Keep your existing network labels and Wi-Fi options. Run `airtrace airtrace.toml --check` to validate the configuration before restarting. This reads the configuration without opening the database or connecting to any receivers. Omit the Wi-Fi `receivers` list to include every receiver.
 
 ```toml
 [talkers]
@@ -65,7 +65,7 @@ Each section accepts `rounds` from 1 to 4, shared across participating receivers
 
 For a receiver running the [experimental wideband firmware](../firmware/poe/fft-bench.md), set `wideband_sweeps = 3` inside its `[[receiver]]` block. Values 1–4 select how many wideband sweeps run before one conventional I/Q sweep. Omit the setting or set it to zero for I/Q only. Both modes use the same listening channels, rounds and dwell times. The wideband path uses nine tunings with a fixed 20 ms settling delay and 720 individual 25.6 µs captures per tuning. The top-level spectrum timing settings apply to I/Q.
 
-Wideband rows in `/api/frames` include `wideband` timing statistics. Only contiguous I/Q sweeps supply the burst durations used for protocol candidates, so these candidates may be less frequent with wideband enabled. If a report is missing or invalid, Airtrace discards the partial sweep and attempts a full I/Q sweep. A successful I/Q sweep enables another wideband attempt. Disable the setting if the receiver is downgraded.
+Wideband rows in `/api/frames` include `wideband` timing statistics. The collector measures burst duration from continuous I/Q samples within each dwell, including in split sweeps. Wideband captures have gaps, so enabling them can reduce how often protocol candidates appear. If a report is missing or invalid, Airtrace discards the partial sweep and attempts a full I/Q sweep. A successful I/Q sweep enables another wideband attempt. Disable the setting if the receiver is downgraded.
 
 ### Alternating complete sweeps
 
@@ -167,7 +167,7 @@ channels = [15, 25]
 networks = { ZHA = 15, Zigbee2MQTT = 25 } # optional labels for known networks
 ```
 
-Each receiver must advertise `phase_msps` of 4 at `/status`. Omit the section to disable frame counting. The configuration determines tuning. Browser channel choices only adjust labels. All receivers start by sweeping. Each has its own worker, retry timer and progress. A failed listener reports an error and skips the rest of that mode’s round. A failed sweep retries locally after six seconds.
+Each receiver must advertise `phase_msps` of 4 at `/status`. Omit the section to disable frame counting. The configuration determines tuning. Browser channel choices only adjust labels. All receivers start by sweeping. Each has its own worker, retry timer and progress. A failed listener reports an error and skips the rest of its current group. Later groups and the rotating survey still run. Outside whole-sweep mode, a failed I/Q sweep retries locally after six seconds.
 
 Omit `channels` under `[talkers]` for all 16 Zigbee/Thread channels at 500 ms each. An explicit list keeps the original 3000 ms per channel unless you set `zigbee_dwell_ms` (500–3000 ms). Use `channels = []` without network assignments for BLE only. The top-level `dwell_ms` controls spectrum sampling separately.
 
