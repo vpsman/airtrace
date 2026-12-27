@@ -109,6 +109,12 @@ try {
   await p.evaluate(() => localStorage.setItem("airtrace.streamer", "on"));
   await p.goto(url, { waitUntil: "domcontentloaded" });
   await p.waitForSelector("#liveRows .audioSender");
+  assert.equal(
+    await p.locator(".heard.audioSender .protocol").first().evaluate(
+      (el) => getComputedStyle(el).color,
+    ),
+    "rgb(196, 165, 255)",
+  );
   assert.equal(await p.locator("#liveRows .heard").count(), 3);
   assert.match(
     await p.innerText("#liveTotal"),

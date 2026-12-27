@@ -124,6 +124,32 @@ try {
     });
   }
   assert.equal(await p.locator("#range option").count(), 70);
+  assert(await p.isVisible(".tools #liveInterval"));
+  assert.match(await p.innerText("#liveTotal"), /124 senders in 5 min .* in 60 s/);
+  assert.deepEqual(
+    await p.evaluate(() => {
+      const quiet = progress.senders.slice(0, 2).map((r, i) => ({
+        ...r,
+        count: 0,
+        history: [],
+        last: progress.now - (i ? 65_000 : 220_000),
+      }));
+      return rankLive(quiet, null).map((r) => progress.now - r.last);
+    }),
+    [65_000, 220_000],
+  );
+  for (const [type, color] of [
+    ["ble", "rgb(138, 186, 255)"],
+    ["zigbee", "rgb(255, 104, 101)"],
+    ["wifi", "rgb(83, 228, 195)"],
+  ]) {
+    assert.equal(
+      await p.locator(`.heard.${type} .protocol`).first().evaluate(
+        (el) => getComputedStyle(el).color,
+      ),
+      color,
+    );
+  }
   assert.match(await rows.nth(8).innerText(), /Bluetooth LE · Ch 37/);
   assert.equal(await p.locator("#channelGuide .ble button").count(), 3);
   for (const [key, fc] of [
@@ -146,6 +172,7 @@ try {
   await p.click("#channelGuide [data-range=zigbee11]");
   assert.equal(await p.inputValue("#range"), "zigbee11");
   await p.click("[data-page=channels]");
+  assert(await p.isHidden("#liveInterval"));
   await p.selectOption("#protocol", "Bluetooth LE");
   await p.click("#channelsList [data-fc='2480']");
   assert.equal(await p.inputValue("#range"), "ble39");
@@ -158,6 +185,10 @@ try {
     await p.setViewportSize({ width, height: 900 });
     await p.waitForTimeout(120);
     if (width >= 1000) await aligned();
+    const range = await p.locator("#range").boundingBox();
+    const refresh = await p.locator("#liveInterval").boundingBox();
+    assert(Math.abs(range.y - refresh.y) < 2, "refresh alignment at " + width);
+    assert(range.x + range.width <= refresh.x, "refresh overlap at " + width);
     if (process.env.MONITOR_SHOTS && [1440, 1080, 390].includes(width))
       await p.screenshot({
         path: "/tmp/airtrace-monitor-" + width + ".png",
@@ -210,13 +241,23 @@ try {
   assert(await p.isDisabled("#liveBack"));
   await p.click("#liveFocus");
   assert(await p.isHidden("#spectrum"));
+  assert(await p.isVisible("#liveInterval"));
+  await p.setViewportSize({ width: 390, height: 900 });
+  assert(await p.isHidden("#range"));
+  const refresh = await p.locator("#liveInterval").boundingBox();
+  const pause = await p.locator("#pause").boundingBox();
+  assert(Math.abs(refresh.y - pause.y) < 2, "expanded mobile toolbar");
   await p.keyboard.press("Escape");
   assert(await p.isVisible("#spectrum"));
+  await p.setViewportSize({ width: 1440, height: 900 });
+  await p.selectOption("#liveInterval", "2000");
   await p.reload({ waitUntil: "domcontentloaded" });
   await p.waitForSelector(".heard", { timeout: 11000 });
   assert.equal(await p.inputValue("#liveSize"), "16");
+  assert.equal(await p.inputValue("#liveInterval"), "2000");
   assert.equal(await rows.count(), 16);
   await p.click("#pause");
+  assert(await p.isHidden("#liveInterval"));
   assert(await p.isHidden("#airNow"));
   assert(await p.isVisible("#waterfall"));
   assert.deepEqual(errors, []);

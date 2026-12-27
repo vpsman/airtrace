@@ -935,14 +935,11 @@ function stopReveal() {
 }
 function syncStream() {
   scheduleStatus();
-  const enabled = page === "monitor" && !paused && !demo && !document.hidden;
-  $("tuneNow").hidden = demo || paused || page !== "monitor";
+  const live = page === "monitor" && !paused && !demo;
+  $("cadence").hidden = $("tuneNow").hidden = !live;
   if (paused || page !== "monitor") focusSenders(false);
-  $("airNow").hidden =
-    $("sweepNow").hidden =
-    $("cadence").hidden =
-      demo || paused;
-  if (!enabled) {
+  $("airNow").hidden = $("sweepNow").hidden = demo || paused;
+  if (!live || document.hidden) {
     stream?.close();
     stream = null;
     progress = null;
@@ -2038,7 +2035,10 @@ function rankLive(senders, audio) {
               ? a.count - b.count
               : b.count - a.count;
     return (
-      diff || b.count - a.count || senderKey(a).localeCompare(senderKey(b))
+      diff ||
+      b.count - a.count ||
+      (a.count === 0 && b.last - a.last) ||
+      senderKey(a).localeCompare(senderKey(b))
     );
   });
 }
@@ -2057,15 +2057,14 @@ function paintSenders(d) {
         (r.audio === "tx" ? "TX packets" : "ACKs"),
     );
   $("liveTotal").textContent =
-    [`${list.length} sender${list.length === 1 ? "" : "s"}`, ...totals].join(
-      " · ",
-    ) + " in 60 s";
+    `${list.length} sender${list.length === 1 ? "" : "s"} in 5 min` +
+    (totals.length ? " · " + totals.join(" · ") + " in 60 s" : "");
   const visible = pageOfSenders(list);
   if (!list.length) {
     rows.innerHTML =
       $("liveGroup").value === "audio" && !d.audio
-        ? '<div class="hint">No audio counters in the last minute. Waiting for the transmitter console.</div>'
-        : '<div class="hint">No matching activity in the last minute.</div>';
+        ? '<div class="hint">No audio counters in the last 5 minutes. Waiting for the transmitter console.</div>'
+        : '<div class="hint">No matching activity in the last 5 minutes.</div>';
     return;
   }
   // Keep the button associated with its sender across updates and reordering.
@@ -3301,7 +3300,7 @@ const seconds = (ms) => (ms / 1000).toFixed(1).replace(/\.0$/, "") + " s";
 // ESB endpoints share one pipe address. These are roles on the monitored
 // link, separate from SDR identities, address matching and manual labels.
 function audioRows(a) {
-  if (!a?.ms) return [];
+  if (!a) return [];
   return [
     {
       audio: "tx",

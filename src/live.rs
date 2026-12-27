@@ -4,6 +4,10 @@ use super::*;
 use axum::response::sse::{Event, Sse};
 use std::collections::{BTreeMap, VecDeque};
 
+// Keep identities across listening cycles without extending the activity graph.
+pub const SENDER_MS: u64 = 300_000;
+pub const ACTIVITY_MS: u64 = 60_000;
+
 #[derive(Default)]
 pub struct Radio {
     pub start: u64,
@@ -42,7 +46,7 @@ impl Radio {
 pub struct Live {
     heard: VecDeque<Seen>,
     audio: VecDeque<audio::Interval>,
-    pub wifi: VecDeque<wifi::Window>,
+    pub wifi: VecDeque<Arc<wifi::Window>>,
 }
 #[derive(Default)]
 struct Recent {
@@ -60,9 +64,8 @@ struct Seen {
 }
 impl Live {
     pub fn audio_interval(&mut self, interval: &audio::Interval) {
-        // The console is sampled every two seconds. Keep a bounded minute
-        // separate from the SDR frame buffer, even under heavy TX traffic.
-        if self.audio.len() >= 64 {
+        // At one sample every two seconds this covers the sender window.
+        if self.audio.len() >= 160 {
             self.audio.pop_front();
         }
         self.audio.push_back(*interval);
@@ -72,27 +75,30 @@ impl Live {
         let mut ms = 0;
         let mut tx = 0;
         let mut ack = 0;
-        let mut at = 0;
+        let mut latest = None;
         let mut last_ack = None;
         let mut history = Vec::new();
         // Same whole-interval rule as the Devices report. Plot each delta
         // at its actual completion time, without inventing packet times.
         for w in &self.audio {
-            if w.at > t || w.at.saturating_sub(w.ms) < t.saturating_sub(60_000) {
+            if w.at > t || t - w.at >= SENDER_MS {
+                continue;
+            }
+            latest = Some(w.at);
+            if w.ack > 0 {
+                last_ack = Some(w.at);
+            }
+            if w.at.saturating_sub(w.ms) < t.saturating_sub(ACTIVITY_MS) {
                 continue;
             }
             ms += w.ms;
             tx += w.tx;
             ack += w.ack;
-            at = w.at;
-            if w.ack > 0 {
-                last_ack = Some(at);
-            }
-            history.push([(t - at) / 1000, w.tx, w.ack]);
+            history.push([(t - w.at) / 1000, w.tx, w.ack]);
         }
-        if ms == 0 {
+        let Some(at) = latest else {
             return Value::Null;
-        }
+        };
         json!({"at":at,"last_ack":last_ack,"ms":ms,"tx":tx,"ack":ack,
             "fresh": t-at < 10_000,"history":history})
     }
@@ -110,15 +116,21 @@ impl Live {
     }
     fn senders(&self, t: u64) -> Vec<Value> {
         let mut senders = BTreeMap::<(u16, &str), Recent>::new();
-        for h in self.heard.iter().filter(|h| t.saturating_sub(h.at) < 60000) {
+        for h in &self.heard {
+            let age = t.saturating_sub(h.at);
+            if age >= SENDER_MS {
+                continue;
+            }
             let channel = if h.id.contains(':') {
                 0
             } else {
                 11 + (h.mhz - 2405) / 5
             };
             let v = senders.entry((channel, &h.id)).or_default();
-            v.count += 1;
-            *v.history.entry(t.saturating_sub(h.at) / 1000).or_default() += 1;
+            if age < ACTIVITY_MS {
+                v.count += 1;
+                *v.history.entry(age / 1000).or_default() += 1;
+            }
             if h.at >= v.last {
                 v.last = h.at;
                 v.mhz = h.mhz
@@ -127,7 +139,7 @@ impl Live {
         }
         let mut rows: Vec<_> = senders.into_iter().collect();
         rows.sort_by_key(|(_, v)| std::cmp::Reverse(v.last));
-        // Names, filters and ranking are browser-local. Send the whole bounded minute.
+        // Names, filters and ranking are browser-local. Include quiet senders.
         rows.into_iter().map(|((channel,id),Recent{count,last,mhz,meta,history})|
        json!({"id":id,"channel":channel,"count":count,"last":last,"mhz":mhz,"meta":meta,"history":history.into_iter().collect::<Vec<_>>()})).collect()
     }
@@ -162,12 +174,7 @@ pub async fn stream(
                 let live = a.live.lock().unwrap();
                 (live.senders(t), live.wifi.clone(), live.audio_report(t))
             };
-            let wifi = wifi::summarize(
-                windows.iter().filter(|w| w.at + 60000 > t),
-                t,
-                true,
-                &mut senders,
-            );
+            let wifi = wifi::summarize(windows.iter().map(Arc::as_ref), t, true, &mut senders);
             let cfg = a.cfg.talkers.as_ref();
             let body = json!({"now":t,"radios":radios,"bins":bins,"senders":senders,"wifi":wifi,"audio":audio,
                 "networks":cfg.map(|c|&c.networks)});
@@ -199,9 +206,53 @@ mod tests {
         let loss = live.audio_report(100_001);
         assert_eq!(loss["tx"], 10);
         assert_eq!(loss["ack"], 0);
-        assert!(loss["last_ack"].is_null());
+        assert_eq!(loss["last_ack"], 42000);
         assert_eq!(live.audio_report(102_001)["fresh"], true);
-        assert!(live.audio_report(160_001).is_null());
+        let quiet = live.audio_report(160_001);
+        assert_eq!(quiet["at"], 102000);
+        assert_eq!(quiet["ms"], 0);
+        assert_eq!(quiet["tx"], 0);
+        assert_eq!(quiet["ack"], 0);
+        assert_eq!(quiet["history"], json!([]));
+        assert!(live.audio_report(402_000).is_null());
+    }
+
+    #[test]
+    fn last_ack_survives_five_minutes_of_unacknowledged_transmissions() {
+        let mut live = Live::default();
+        for at in (2000..=300_000).step_by(2000) {
+            live.audio_interval(&audio::Interval {
+                at,
+                ms: 2000,
+                tx: 1,
+                ack: u64::from(at == 2000),
+            });
+        }
+        let report = live.audio_report(301_999);
+        assert_eq!(report["ack"], 0);
+        assert_eq!(report["last_ack"], 2000);
+        assert!(live.audio_report(302_000)["last_ack"].is_null());
+    }
+
+    #[test]
+    fn quiet_senders_keep_their_identity_but_only_count_the_last_minute() {
+        let mut live = Live::default();
+        live.seen(1000, 2425, "1234/0001", None);
+        live.seen(1000, 2402, "02:00:00:00:00:01", Some("Desk".into()));
+        let quiet = live.senders(61_000);
+        assert_eq!(quiet.len(), 2);
+        for row in quiet {
+            assert_eq!(row["last"], 1000);
+            assert_eq!(row["count"], 0);
+            assert_eq!(row["history"], json!([]));
+        }
+        live.seen(299_000, 2426, "02:00:00:00:00:01", None);
+        assert_eq!(live.senders(300_999).len(), 2);
+        let rows = live.senders(301_000);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["mhz"], 2426);
+        assert_eq!(rows[0]["history"], json!([[2, 1]]));
+        assert_eq!(rows[0]["count"], 1);
     }
 
     #[test]
