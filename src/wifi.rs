@@ -78,9 +78,16 @@ struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ssid: Option<String>,
     #[serde(skip)]
-    ap_slot: Option<u8>,
+    bssid: Option<String>,
 }
 
+fn mac(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
 fn word(b: &[u8], i: usize) -> u16 {
     u16::from_be_bytes([b[i], b[i + 1]])
 }
@@ -102,19 +109,25 @@ fn decode_report(
         s.read_exact(&mut buf[..12])?;
         if matches!(
             &buf[..8],
-            b"AT-WIFI1" | b"AT-WIFI2" | b"AT-WIFI3" | b"AT-WIFI4"
+            b"AT-WIFI1" | b"AT-WIFI2" | b"AT-WIFI3" | b"AT-WIFI4" | b"AT-WIFI5"
         ) {
             break;
         }
-        ensure!(n < 32, "Receiver requires Wi-Fi counter firmware");
+        if discover {
+            ensure!(
+                n < 32,
+                "Automatic discovery requires Wi-Fi counter firmware v5"
+            );
+        } else {
+            ensure!(n < 32, "Receiver requires Wi-Fi counter firmware");
+        }
         s.read_exact(&mut buf[12..])?;
     }
     s.read_exact(&mut buf[12..16])?;
     ensure!(
         match (&buf[..8], scope.is_some(), discover) {
-            (b"AT-WIFI4", true, true)
-            | (b"AT-WIFI3", true, false)
-            | (b"AT-WIFI1" | b"AT-WIFI2", false, false) => true,
+            (b"AT-WIFI5", true, true) => scope.is_some_and(|s| s.discovery_enabled()),
+            (b"AT-WIFI3", true, false) | (b"AT-WIFI1" | b"AT-WIFI2", false, false) => true,
             _ => false,
         },
         "Unexpected inventory report"
@@ -152,17 +165,29 @@ fn decode_report(
                 && (buf[6] == 1 || beacons == 0),
             "Invalid Wi-Fi counters"
         );
-        let id = buf[..6]
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect::<Vec<_>>()
-            .join(":");
-        let mut ap_slot = None;
+        let id = mac(&buf[..6]);
+        let mut bssid = None;
         let ssid = match buf[7] {
-            slot @ 1..=64
-                if buf[6] == 2 && scope.is_some_and(|s| s.approved(&id, slot, discover)) =>
-            {
-                ap_slot = Some(slot);
+            6 if buf[6] == 2 && discover => {
+                let mut address = [0; 6];
+                s.read_exact(&mut address)?;
+                ensure!(
+                    address[0] & 1 == 0
+                        && address != [0; 6]
+                        && address != buf[..6]
+                        && buf[..6] != [0; 6],
+                    "Invalid observed BSSID"
+                );
+                bssid = Some(mac(&address));
+                None
+            }
+            slot @ 1..=64 if buf[6] == 2 && !discover => {
+                bssid = Some(
+                    scope
+                        .and_then(|s| s.managed_ap(&id, slot))
+                        .context("Invalid Wi-Fi inventory slot")?
+                        .clone(),
+                );
                 None
             }
             0 => None,
@@ -185,7 +210,7 @@ fn decode_report(
         };
         w.rows.push(Entry {
             ssid,
-            ap_slot,
+            bssid,
             id,
             ap: buf[6] == 1,
             data,
@@ -226,6 +251,9 @@ pub fn collect(a: &App, i: usize, tx: &Recorder) {
         let scope = roaming::current(a);
         let discover = cfg.discover_receivers.contains(&r.name)
             && scope.as_ref().is_some_and(|s| s.discovery_enabled());
+        // A discovery-only session needs no inventory. Other receivers
+        // continue to collect ordinary counters until there are managed pairs.
+        let scope = scope.filter(|s| discover || s.has_pairs());
         match sample(
             r.address,
             i,
@@ -238,7 +266,7 @@ pub fn collect(a: &App, i: usize, tx: &Recorder) {
                 if let Some(scope) = scope {
                     roaming::record(a, &scope, &w);
                     for row in &mut w.rows {
-                        row.ap_slot = None;
+                        row.bssid = None;
                     }
                 }
                 let mut live = a.live.lock().unwrap();
@@ -390,7 +418,7 @@ mod tests {
                 retries: 1,
                 offset: 300,
                 ssid: None,
-                ap_slot: None,
+                bssid: None,
             });
         }
         let mut b = w.clone();

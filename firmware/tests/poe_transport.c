@@ -19,8 +19,13 @@ static void vTaskDelay(unsigned ticks) { assert(ticks == 1); }
 
 static size_t poe_wifi_report(unsigned ch, bool names, wifi_inventory_t inv, uint8_t *out, size_t cap) {
     assert(request[0] && ch == 6 && names && !poe_streaming);
-    assert(inv.clients == 1 && inv.aps == 1 && inv.discover == (request[0] == 0xe5));
-    assert(cap >= 2 && !memcmp(inv.addresses, request + 5, sizeof(request) - 5));
+    assert(cap >= 2 && inv.automatic == (request[0] == 0xe6));
+    if (inv.automatic) {
+        assert(!inv.clients && !inv.aps && !inv.addresses);
+    } else {
+        assert(inv.clients == 1 && inv.aps == 1 && inv.discover == (request[0] == 0xe5));
+        assert(!memcmp(inv.addresses, request + 5, sizeof(request) - 5));
+    }
     memcpy(out, "OK", 2);
     return 2;
 }
@@ -133,35 +138,58 @@ int main(void) {
     memcpy(up+10, inventory, 6);
     memcpy(up+4, inventory+6, 6);
     count_wifi(&managed, up, sizeof(up), 0);
-    assert(managed.row[0].approved_ap == 1);
+    assert(managed.row[0].ap_slot == 1);
     up[9] = 3;
     count_wifi(&managed, up, sizeof(up), 1);
-    assert(managed.row[0].approved_ap == 2 && managed.row[0].data == 2);
+    assert(managed.row[0].ap_slot == 2 && managed.row[0].data == 2);
     up[9] = 4;
     count_wifi(&managed, up, sizeof(up), 2);
-    assert(!managed.row[0].approved_ap);
+    assert(!managed.row[0].ap_slot);
     up[15] = 4;
     up[9] = 2;
     count_wifi(&managed, up, sizeof(up), 3);
-    assert(!managed.row[1].approved_ap);
+    assert(!managed.row[1].ap_slot);
+    // The same unenrolled station can roam across the entire active AP list.
     managed.inventory.discover = true;
-    count_wifi(&managed,up,sizeof(up),4);
-    assert(!managed.row[1].approved_ap); // No deployment list.
-    managed.inventory.pinned = inventory+6;
-    managed.inventory.pinned_count = 1;
-    count_wifi(&managed,up,sizeof(up),5);
-    assert(managed.row[1].approved_ap == 1);
-    up[9] = 3; // Active inventory only.
-    count_wifi(&managed,up,sizeof(up),6);
-    assert(!managed.row[1].approved_ap);
-    up[9] = 2;
-    managed.inventory.aps = 0;
-    count_wifi(&managed,up,sizeof(up),7);
-    assert(!managed.row[1].approved_ap);
-    managed.inventory = (wifi_inventory_t){0};
-    up[15] = 1;
     count_wifi(&managed, up, sizeof(up), 4);
-    assert(!managed.row[0].approved_ap);
+    assert(managed.row[1].ap_slot == 1);
+    up[9] = 3;
+    count_wifi(&managed, up, sizeof(up), 5);
+    assert(managed.row[1].ap_slot == 2);
+    up[9] = 5; // Outside the active AP list.
+    count_wifi(&managed, up, sizeof(up), 6);
+    assert(!managed.row[1].ap_slot && managed.row[1].data == 4);
+    // The server rejects discovery slots for AP identities and zero MACs.
+    up[9] = 2;
+    up[15] = 3;
+    count_wifi(&managed, up, sizeof(up), 7);
+    assert(managed.n == 3 && !managed.row[2].ap_slot);
+    memset(up+10, 0, 6);
+    count_wifi(&managed, up, sizeof(up), 8);
+    assert(managed.n == 4 && !managed.row[3].ap_slot);
+    memcpy(up+10, inventory, 6);
+    count_wifi(&managed, up, sizeof(up), 9);
+    assert(managed.row[0].ap_slot == 1);
+    managed.inventory.aps = 0;
+    count_wifi(&managed, up, sizeof(up), 10);
+    assert(!managed.row[0].ap_slot);
+    managed.inventory = (wifi_inventory_t){0};
+    count_wifi(&managed, up, sizeof(up), 11);
+    assert(!managed.row[0].ap_slot);
+    // v5 learns from the uplink alone, even before either AP sends a beacon.
+    wifi_counts_t automatic = {.inventory = {.automatic = true}};
+    up[9] = 77;
+    count_wifi(&automatic, up, sizeof(up), 1);
+    assert(!memcmp(automatic.row[0].bssid, up+4, 6));
+    up[9] = 88;
+    count_wifi(&automatic, up, sizeof(up), 2);
+    assert(automatic.n == 1 && !memcmp(automatic.row[0].bssid, up+4, 6));
+    up[4] = 1;
+    count_wifi(&automatic, up, sizeof(up), 3);
+    assert(!wifi_unicast(automatic.row[0].bssid));
+    memcpy(up+4, up+10, 6);
+    count_wifi(&automatic, up, sizeof(up), 4);
+    assert(!wifi_unicast(automatic.row[0].bssid));
     serve_receiver(0);
     assert(starts == 2 && stops == 2 && pause_requested && !poe_streaming);
     assert(poe_batches == 2 && !poe_errors);
@@ -170,13 +198,14 @@ int main(void) {
         assert(output[j] == 129 + (j - 12) / IQ_BLOCK_BYTES);
         assert(output[j+1] == 127);
     }
-    for (unsigned mode = 0xe4; mode <= 0xe5; mode++) {
+    for (unsigned mode = 0xe4; mode <= 0xe6; mode++) {
         request[0] = mode;
+        if (mode == 0xe6) request[2] = request[3] = 0;
         consumed = starts = stops = received = polls = writes = 0;
         pause_requested = false;
         poe_batches = 0;
         serve_receiver(0);
-        assert(consumed == sizeof(request) && starts == 1 && stops == 1);
+        assert(consumed == (mode == 0xe6 ? 5 : sizeof(request)) && starts == 1 && stops == 1);
         assert(poe_batches == 1 && !poe_errors && !poe_streaming);
         assert(received == 12 + IQ_BLOCK_BYTES + 2);
         assert(!memcmp(output + received - 2, "OK", 2));

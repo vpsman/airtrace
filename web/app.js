@@ -1172,11 +1172,21 @@ function wifiLinks() {
   const links = { ...original };
   // The authenticated report already uses the active server inventory. A
   // stale browser copy must not suppress a link or promote it into a backup.
-  function merge(mac, at, slot, previous, discovered) {
-    const bssid = report.aps[slot];
+  // Managed links use inventory slots. Discovery can see any BSSID.
+  const radio = (ap) => typeof ap === "string" ? ap : report.aps[ap];
+  function merge(mac, at, ap, previous, discovered) {
+    const bssid = radio(ap);
     const old = links[mac];
-    if (!mac || !bssid || (old?.at || 0) >= at) return;
-    const prior = report.aps[previous];
+    if (!mac || !bssid || (old?.at || 0) > at) return;
+    const prior = radio(previous);
+    if (old?.at === at) {
+      // A saved client may have returned from an automatically learned AP.
+      // Keep its previous radio in this view only.
+      if (discovered && old.radio && old.bssid === bssid && prior && prior !== bssid)
+        links[mac] = { ...old, previous: prior };
+      return;
+    }
+    const slot = discovered ? report.aps.indexOf(bssid) : ap;
     links[mac] = {
       at,
       bssid,
@@ -1273,8 +1283,8 @@ function enrolled() {
   for (const [mac, link] of Object.entries(net?.links || {})) {
     if (link.unverified) continue;
     clients.add(mac);
-    const approved = link.radio ? link.importedBssid : link.bssid;
-    if (approved) aps.add(approved);
+    const imported = link.radio ? link.importedBssid : link.bssid;
+    if (imported) aps.add(imported);
   }
   for (const [mac, group] of Object.entries(profile.wifiGroups || {})) {
     if (group === "home") aps.add(mac);
@@ -1284,12 +1294,13 @@ function enrolled() {
 }
 function roamStatus() {
   const { clients, aps } = enrolled();
+  const automatic = remoteRoaming?.can_discover ?? info?.can_discover;
   const problem =
     clients.length > 512 || aps.length > 64
       ? "Limit 512 clients and 64 APs."
-      : !clients.length
+      : !automatic && !clients.length
         ? "Import your UniFi clients first."
-        : !aps.length
+        : !automatic && !aps.length
           ? "Import your managed AP addresses from UniFi to start tracking."
           : "";
   const remote = remoteRoaming;
@@ -1320,6 +1331,8 @@ function roamStatus() {
         "Last sample " + new Date(remote.sampled).toLocaleString("en-GB"),
       );
     else parts.push("Waiting for a sweep");
+    if (automatic && !remote.discover && (!remote.clients.length || !remote.aps.length))
+      parts.push("Select Discover new clients to learn links automatically.");
     if (changed)
       parts.push(
         "Unsaved changes · " +
@@ -1593,9 +1606,7 @@ function showApClients(id) {
   }
   const hint = last.length
     ? "Latest record per client, newest first. Quiet devices may have moved."
-    : remoteRoaming?.aps && !remoteRoaming.aps.includes(id)
-      ? "Outside your approved AP list. Airtrace counts transmissions here without automatically linking clients."
-      : "No matching client records. This AP may still have clients.";
+    : "No matching client records. This AP may still have clients.";
   const html = `<h3>Last linked here <span>${last.length}</span></h3>
     <p>${hint}</p>
     ${lines(last, false)}
@@ -1662,6 +1673,7 @@ function renderNetworks(rows, choice) {
   const links = streamer ? [] : Object.entries(wifiLinks() || {});
   panel.hidden =
     (!roamSession &&
+      !info?.can_discover &&
       !aps.length &&
       !links.length &&
       !saved.UniFi?.devices?.length &&
@@ -3563,7 +3575,9 @@ $("liveRows").onclick = $("ranking").onclick = (e) => {
     reason,
     linkCaption(sender.link),
     sender.wifi === "client" && !sender.link
-      ? "No AP link recorded. Discovery is limited to approved radios."
+      ? remoteRoaming?.discover
+        ? "No AP link recorded. Waiting for a discovery receiver to hear a client uplink."
+        : "No AP link recorded."
       : "",
     status === "other" && !label ? "" : associationReason(r, label),
   ]

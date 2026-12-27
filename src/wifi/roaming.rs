@@ -48,7 +48,7 @@ pub struct Scope {
 impl Scope {
     fn new(ids: Enrollment) -> Result<Self> {
         ensure!(
-            (1..=512).contains(&ids.clients.len()) && (1..=64).contains(&ids.aps.len()),
+            ids.clients.len() <= 512 && ids.aps.len() <= 64,
             "Invalid inventory size"
         );
         let mut bytes = Vec::new();
@@ -60,25 +60,24 @@ impl Scope {
         // The server's explicit receiver opt-in is required independently.
         self.ids.discover.unwrap_or(false)
     }
+    pub(super) fn has_pairs(&self) -> bool {
+        !self.ids.clients.is_empty() && !self.ids.aps.is_empty()
+    }
     pub(super) fn send(&self, s: &mut impl Write, ch: u8, discover: bool) -> Result<()> {
-        let [hi, lo] = (self.ids.clients.len() as u16).to_be_bytes();
-        s.write_all(&[
-            if discover { 0xe5 } else { 0xe4 },
-            hi,
-            lo,
-            self.ids.aps.len() as u8,
-            ch,
-        ])?;
-        s.write_all(&self.bytes)?;
+        if discover {
+            ensure!(self.discovery_enabled(), "Discovery is disabled");
+            s.write_all(&[0xe6, 0, 0, 0, ch])?;
+        } else {
+            ensure!(self.has_pairs(), "Empty managed inventory");
+            let [hi, lo] = (self.ids.clients.len() as u16).to_be_bytes();
+            s.write_all(&[0xe4, hi, lo, self.ids.aps.len() as u8, ch])?;
+            s.write_all(&self.bytes)?;
+        }
         Ok(())
     }
-    pub(super) fn approved(&self, id: &String, slot: u8, discover: bool) -> bool {
-        (1..=self.ids.aps.len()).contains(&(slot as usize))
-            && (self.ids.clients.binary_search(id).is_ok()
-                || (discover
-                    && self.discovery_enabled()
-                    && id != "00:00:00:00:00:00"
-                    && self.ids.aps.binary_search(id).is_err()))
+    pub(super) fn managed_ap(&self, id: &String, slot: u8) -> Option<&String> {
+        self.ids.clients.binary_search(id).ok()?;
+        self.ids.aps.get(usize::from(slot.checked_sub(1)?))
     }
 }
 
@@ -87,8 +86,8 @@ const DISCOVERY_LIMIT: usize = 512;
 #[derive(Serialize, Deserialize, Clone)]
 struct Guest {
     at: u64,
-    ap: usize,
-    previous: Option<usize>,
+    ap: String,
+    previous: Option<String>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Observations {
@@ -127,22 +126,10 @@ impl Watch {
         }
         let remap = |slot: usize| after.aps.binary_search(before.aps.get(slot)?).ok();
         if self.scope.discovery_enabled() {
-            for (mac, guest) in &old.data.guests {
-                if after.clients.binary_search(mac).is_err()
-                    && guest.at >= now().saturating_sub(DISCOVERY_TTL)
-                {
-                    if let Some(ap) = remap(guest.ap) {
-                        self.data.guests.insert(
-                            mac.clone(),
-                            Guest {
-                                at: guest.at,
-                                ap,
-                                previous: guest.previous.and_then(remap),
-                            },
-                        );
-                    }
-                }
-            }
+            let cutoff = now().saturating_sub(DISCOVERY_TTL);
+            // Discovery follows the observed MACs across inventory edits.
+            self.data.guests = old.data.guests.clone();
+            self.data.guests.retain(|_, guest| guest.at >= cutoff);
         }
         for (&slot, name) in &old.data.names {
             if let Some(new) = remap(slot) {
@@ -176,43 +163,46 @@ impl Watch {
                     }
                 }
             }
-            if let Some(slot) = row.ap_slot {
-                if let Ok(i) = self.scope.ids.clients.binary_search(&row.id) {
-                    if self.data.last.get(&i).is_none_or(|old| old.0 < at) {
-                        let next = usize::from(slot) - 1;
-                        if let Some((_, old)) = self.data.last.insert(i, (at, next)) {
-                            if old != next {
-                                self.data.previous.insert(i, old);
-                            }
-                        }
-                    }
-                } else if self.scope.discovery_enabled() {
-                    // Only v4 can produce an AP index for an unenrolled station.
-                    let ap = usize::from(slot) - 1;
-                    let guests = &mut self.data.guests;
-                    if let Some(g) = guests.get_mut(&row.id) {
-                        if at > g.at {
-                            if g.ap != ap {
-                                g.previous = Some(g.ap);
-                            }
-                            g.at = at;
-                            g.ap = ap;
-                        }
-                    } else {
-                        if guests.len() >= DISCOVERY_LIMIT {
-                            let oldest = guests.iter().min_by_key(|(_, g)| g.at).unwrap().0.clone();
-                            guests.remove(&oldest);
-                        }
-                        guests.insert(
-                            row.id.clone(),
-                            Guest {
-                                at,
-                                ap,
-                                previous: None,
-                            },
-                        );
+            let Some(ap) = &row.bssid else { continue };
+            let client = self.scope.ids.clients.binary_search(&row.id).ok();
+            let managed = client.zip(self.scope.ids.aps.binary_search(ap).ok());
+            let last = client.and_then(|i| self.data.last.get(&i).copied());
+            if last.is_some_and(|(t, _)| t >= at) {
+                continue;
+            }
+            if let Some((i, slot)) = managed {
+                if let Some((_, old)) = self.data.last.insert(i, (at, slot)) {
+                    if old != slot {
+                        self.data.previous.insert(i, old);
                     }
                 }
+            }
+            // Keep automatically learned addresses out of the permanent
+            // inventory and backups, even for a saved client roaming away.
+            if !self.scope.discovery_enabled() {
+                continue;
+            }
+            let guests = &mut self.data.guests;
+            if let Some(g) = guests.get_mut(&row.id) {
+                if at > g.at {
+                    if g.ap != *ap {
+                        g.previous = Some(std::mem::replace(&mut g.ap, ap.clone()));
+                    }
+                    g.at = at;
+                }
+            } else if managed.is_none() {
+                if guests.len() >= DISCOVERY_LIMIT {
+                    let oldest = guests.iter().min_by_key(|(_, g)| g.at).unwrap().0.clone();
+                    guests.remove(&oldest);
+                }
+                guests.insert(
+                    row.id.clone(),
+                    Guest {
+                        at,
+                        ap: ap.clone(),
+                        previous: last.and_then(|(_, slot)| self.scope.ids.aps.get(slot).cloned()),
+                    },
+                );
             }
         }
     }
@@ -221,7 +211,21 @@ pub fn restore(db: &Store) -> Result<Option<Watch>> {
     let Some(raw) = db.roaming()? else {
         return Ok(None);
     };
-    let (ids, data): (Enrollment, Observations) = serde_json::from_str(&raw)?;
+    // Older checkpoints stored discovery APs as inventory indices.
+    let (ids, mut data): (Enrollment, Value) = serde_json::from_str(&raw)?;
+    if let Some(guests) = data.get_mut("guests").and_then(Value::as_object_mut) {
+        for guest in guests.values_mut() {
+            for key in ["ap", "previous"] {
+                if let Some(index) = guest[key].as_u64() {
+                    guest[key] = json!(ids
+                        .aps
+                        .get(usize::try_from(index)?)
+                        .context("Invalid saved AP")?);
+                }
+            }
+        }
+    }
+    let data = serde_json::from_value(data)?;
     Ok(Some(Watch {
         scope: Arc::new(Scope::new(ids)?),
         data,
@@ -383,6 +387,7 @@ pub async fn manage(
         authorized(&state)?;
         // Resolve each change against the current server state while holding
         // the database lock. Only an explicit start can create an inventory.
+        let changing_inventory = matches!(request, Request::Start { .. } | Request::Set { .. });
         let ids = match request {
             Request::Start {
                 session,
@@ -425,6 +430,9 @@ pub async fn manage(
                 return Ok(report(state.as_ref(), available));
             }
             let scope = Scope::new(ids).map_err(|_| StatusCode::BAD_REQUEST)?;
+            if !available && !scope.has_pairs() && changing_inventory {
+                return Err(StatusCode::BAD_REQUEST);
+            }
             let mut watch = Watch::new(Arc::new(scope));
             if let Some(old) = state.as_ref() {
                 watch.retain(old);
@@ -502,7 +510,7 @@ mod tests {
         assert!(next.data.previous.is_empty());
         db.save_roaming(None).unwrap();
         assert!(restore(&db).unwrap().is_none());
-        assert!(!serde_json::to_string(&second).unwrap().contains("ap_slot"));
+        assert!(!serde_json::to_string(&second).unwrap().contains("bssid"));
     }
     #[test]
     fn suspended_cleanup_preserves_unreadable_state() {
@@ -511,6 +519,32 @@ mod tests {
         expire_guests(&db, &Mutex::new(None), now()).unwrap();
         assert_eq!(db.roaming().unwrap().as_deref(), Some("malformed"));
         assert!(restore(&db).is_err());
+    }
+
+    #[test]
+    fn restore_resolves_old_discovery_slots_before_inventory_changes() {
+        let db = Store::open(":memory:").unwrap();
+        let id = "02:00:00:00:00:04";
+        let a = "02:00:00:00:00:02";
+        let b = "02:00:00:00:00:03";
+        let saved = json!([
+            {"session":"", "clients":["02:00:00:00:00:01"], "aps":[a,b], "discover":true},
+            {"last":{}, "previous":{}, "names":{}, "windows":1, "sampled":now(),
+             "guests":{id:{"at":now(), "ap":1, "previous":0}}}
+        ]);
+        db.save_roaming(Some(&saved.to_string())).unwrap();
+        let restored = restore(&db).unwrap().unwrap();
+        let mut ids = restored.scope.ids.clone();
+        ids.clients.clear();
+        ids.aps.clear();
+        let mut empty = Watch::new(Arc::new(Scope::new(ids).unwrap()));
+        empty.retain(&restored);
+        let guest = &empty.data.guests[id];
+        assert_eq!(guest.ap, b);
+        assert_eq!(guest.previous.as_deref(), Some(a));
+        let mut request = Vec::new();
+        empty.scope.send(&mut request, 11, true).unwrap();
+        assert_eq!(request, [0xe6, 0, 0, 0, 11]);
     }
 
     #[test]
@@ -530,7 +564,7 @@ mod tests {
                 id.into(),
                 Guest {
                     at,
-                    ap: 0,
+                    ap: "02:00:00:00:00:02".into(),
                     previous: None,
                 },
             );
@@ -569,7 +603,7 @@ mod tests {
                 id(i),
                 Guest {
                     at: at + i as u64,
-                    ap: 0,
+                    ap: "02:00:00:00:00:02".into(),
                     previous: None,
                 },
             );
@@ -581,7 +615,7 @@ mod tests {
             id(DISCOVERY_LIMIT),
             Guest {
                 at: at + 1000,
-                ap: 0,
+                ap: "02:00:00:00:00:02".into(),
                 previous: None,
             },
         );
@@ -605,30 +639,58 @@ mod tests {
             ))
         };
         let mut w = make(true);
-        let read = |scope: &Scope, slot, discover| {
-            let mut data = b"RTL0........AT-WIFI4".to_vec();
+        let read = |scope: &Scope, ap, discover| {
+            let mut data = b"RTL0........AT-WIFI5".to_vec();
             data.extend([
-                0, 6, 1, 144, 0, 1, 0, 0, 2, 0, 0, 0, 0, 4, 2, slot, 0, 1, 0, 0, 0, 0, 0, 24,
+                0, 6, 1, 144, 0, 1, 0, 0, 2, 0, 0, 0, 0, 4, 2, 6, 0, 1, 0, 0, 0, 0, 0, 24, 2, 0, 0,
+                0, 0, ap,
             ]);
             decode_report(&mut data.as_slice(), 0, 6, Some(scope), discover)
         };
         assert!(read(&w.scope, 1, false).is_err());
         assert!(read(&make(false).scope, 1, true).is_err());
-        assert!(read(&w.scope, 3, true).is_err());
-        let a = read(&w.scope, 1, true).unwrap();
-        let mut b = read(&w.scope, 2, true).unwrap();
+        assert!(read(&w.scope, 4, true).is_err());
+        let a = read(&w.scope, 8, true).unwrap();
+        assert!(!serde_json::to_string(&a)
+            .unwrap()
+            .contains("02:00:00:00:00:08"));
+        let mut b = read(&w.scope, 9, true).unwrap();
         b.at = a.at + 100;
         w.observe(&a);
         w.observe(&b);
         w.observe(&a);
         let g = &w.data.guests["02:00:00:00:00:04"];
-        assert_eq!((g.ap, g.previous), (1, Some(0)));
+        assert_eq!(g.ap, "02:00:00:00:00:09");
+        assert_eq!(g.previous.as_deref(), Some("02:00:00:00:00:08"));
         assert!(w.data.last.is_empty());
         assert_eq!(report(Some(&w), false).0["guests"], json!({}));
         assert_eq!(
             report(Some(&w), true).0["guests"]["02:00:00:00:00:04"]["ap"],
-            1
+            "02:00:00:00:00:09"
         );
+        // Roaming off a saved radio and back must keep the automatic BSSID
+        // out of the managed history, including on delayed reports.
+        let id = "02:00:00:00:00:01";
+        let mut saved = read(&w.scope, 2, true).unwrap();
+        saved.rows[0].id = id.into();
+        let mut away = saved.clone();
+        away.rows[0].bssid = Some("02:00:00:00:00:08".into());
+        away.at += 1;
+        w.observe(&saved);
+        w.observe(&away);
+        assert_eq!(
+            w.data.guests[id].previous.as_deref(),
+            Some("02:00:00:00:00:02")
+        );
+        saved.at += 2;
+        w.observe(&saved);
+        w.observe(&away);
+        assert_eq!(
+            w.data.guests[id].previous.as_deref(),
+            Some("02:00:00:00:00:08")
+        );
+        assert_eq!(w.data.last[&0].1, 0);
+        assert!(w.data.previous.is_empty());
         let mut off = make(false);
         off.retain(&w);
         assert!(off.data.guests.is_empty());

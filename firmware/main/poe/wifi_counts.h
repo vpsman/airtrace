@@ -8,19 +8,22 @@
 // Only the advertised SSID of a normal beacon is eligible for display.
 #define WIFI_HIDDEN 255
 #define WIFI_SSID_MAX 32
-// Both lists are supplied by the owner for this dwell only. No wildcard.
+// The collector supplies both lists for this dwell only.
 #define WIFI_MANAGED_CLIENTS 512
 #define WIFI_MANAGED_APS 64
 typedef struct {
     const uint8_t *addresses; // sorted clients, followed by sorted APs
     unsigned clients, aps;
-    bool discover;
-    const uint8_t *pinned;
-    unsigned pinned_count;
+    bool discover; // v4 inventory slots
+    bool automatic; // v5 observed BSSID
 } wifi_inventory_t;
 
+static inline bool wifi_unicast(const uint8_t *id) {
+    return !(id[0] & 1) && memcmp(id, (uint8_t[6]){0}, 6);
+}
+
 static inline unsigned inventory_index(const uint8_t *list, unsigned n, const uint8_t *id) {
-    if (!list || (id[0] & 1) || !memcmp(id, (uint8_t[6]){0}, 6)) return 0;
+    if (!list || !wifi_unicast(id)) return 0;
     unsigned left = 0;
     while (left < n) {
         unsigned mid = left + (n - left) / 2;
@@ -32,10 +35,26 @@ static inline unsigned inventory_index(const uint8_t *list, unsigned n, const ui
     return 0;
 }
 
+// Legacy v3/v4 requests expect a one-based slot in the supplied inventory.
+static inline unsigned wifi_ap_slot(const wifi_inventory_t *inv, const uint8_t *client,
+                                    const uint8_t *bssid) {
+    if (!inv->addresses || !inv->clients || !inv->aps) return 0;
+    const uint8_t *aps = inv->addresses + 6 * inv->clients;
+    unsigned slot = inventory_index(aps, inv->aps, bssid);
+    if (!slot) return 0;
+    if (inventory_index(inv->addresses, inv->clients, client)) return slot;
+    if (!inv->discover || !wifi_unicast(client) || inventory_index(aps, inv->aps, client)) return 0;
+    return slot;
+}
+
 #define WIFI_ROWS 80
 #define WIFI_DWELL_MS 400
 typedef struct {
-    uint8_t mac[6], role, approved_ap, ssid_len, ssid[WIFI_SSID_MAX];
+    uint8_t mac[6], role, ap_slot, ssid_len;
+    union {
+        uint8_t ssid[WIFI_SSID_MAX]; // AP beacon
+        uint8_t bssid[6];           // client uplink in automatic mode
+    };
     uint16_t data, beacons, retries, last_ms;
 } wifi_stat_t;
 typedef struct {
@@ -84,17 +103,17 @@ static inline void count_wifi(wifi_counts_t *c, const uint8_t *h, size_t n, unsi
         wifi_beacon_name(r, h, n);
     } else {
         r->data++;
-        // Only match a managed station's own uplink against its enrolled
-        // radios. Store a one-based inventory slot, never an unknown peer.
-        const wifi_inventory_t *inv = &c->inventory;
-        if (role == 2 && inv->aps && inv->clients) {
-            // Discovery requires both the deployment's signed radio list and
-            // the active owner inventory. Never return a peer address.
-            unsigned slot = inventory_index(inv->addresses + 6 * inv->clients, inv->aps, h + 4);
-            bool managed = slot && inv->discover && inv->pinned_count &&
-                           inventory_index(inv->pinned, inv->pinned_count, h + 4);
-            r->approved_ap = slot && (managed || inventory_index(inv->addresses, inv->clients, r->mac))
-                             ? slot : 0;
+        if (role == 2) {
+            // To DS only: address 1 is the serving BSSID, address 2 the client.
+            const uint8_t *bssid = h + 4;
+            if (c->inventory.automatic) {
+                if (wifi_unicast(r->mac) && wifi_unicast(bssid) && memcmp(r->mac, bssid, 6))
+                    memcpy(r->bssid, bssid, 6);
+                else
+                    memset(r->bssid, 0, 6);
+            } else {
+                r->ap_slot = wifi_ap_slot(&c->inventory, r->mac, bssid);
+            }
         }
     }
     if (h[1] & 8) r->retries++;

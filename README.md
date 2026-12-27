@@ -36,7 +36,7 @@ For example, if a Zigbee sensor drops out every evening, select its channel and 
 
 ## Connect a receiver
 
-**Hardware status.** We cross-compiled this firmware for the ESP32-S3 and verified its signature and image checksums. All three host tests and eight OTA client tests passed. Flashing, live OTA, hardware rollback, power loss and RF performance remain untested on this revision. See the [firmware guide](firmware/README.md) for build and test instructions.
+**Hardware status.** Two ESP32-S3 receivers installed this firmware over the air and passed the live radio checks. All three host tests and nine OTA client tests passed. Hardware rollback, power loss and RF performance remain unverified. See the [firmware guide](firmware/README.md) for build and test instructions.
 
 For a Waveshare **ESP32-S3-POE-ETH** with 16 MiB flash and 8 MiB octal PSRAM, follow the [receiver guide](firmware/README.md) to build the firmware, generate your own signing key, install over USB and test signed updates with rollback. Our Ethernet receiver is based on [ESP-SDR](https://github.com/ESPARGOS/esp-sdr). This project provides source and build instructions only. Each installation generates and keeps its own update key. Connect Ethernet, find `sdr-poe` in your DHCP leases and use its address on TCP port 1234. Keep the receiver and its HTTP management port on a trusted network.
 
@@ -44,7 +44,7 @@ For a Waveshare **ESP32-S3-POE-ETH** with 16 MiB flash and 8 MiB octal PSRAM, fo
 | --- | --- |
 | Spectrum, history, channel occupancy and events | An `rtl_tcp` endpoint with an `RTL0` greeting, 250 kS/s unsigned 8-bit I/Q and tuning across 2400–2483.5 MHz |
 | 802.15.4 and BLE advertising counts | Airtrace phase capture extension with `phase_msps = 4` |
-| Wi-Fi activity | Airtrace Wi-Fi counters. Version 2 adds broadcast names, version 3 adds managed client links and version 4 supports optional discovery on provisioned APs. |
+| Wi-Fi activity | Airtrace Wi-Fi counters. Version 2 adds broadcast names, version 3 adds managed client links and version 5 adds automatic discovery with no AP or client list. |
 
 The optional extensions are specific to the companion firmware. Leave them disabled on a standard `rtl_tcp` source. Receiver support depends on tuning range and supported sample rates.
 
@@ -70,7 +70,7 @@ Stop any foreground collector first. The package may start the service during in
 sudo apt install build-essential rustc cargo dpkg-dev python3
 bash packaging/build.sh
 (cd dist && sha256sum -c SHA256SUMS)
-sudo apt install "./dist/airtrace_0.22.0_$(dpkg --print-architecture).deb"
+sudo apt install "./dist/airtrace_0.23.0_$(dpkg --print-architecture).deb"
 sudoedit /etc/airtrace/airtrace.toml
 sudo systemctl enable --now airtrace
 sudo systemctl restart airtrace
@@ -78,13 +78,13 @@ sudo systemctl restart airtrace
 
 The service runs as the `airtrace` user. Its default database is `/var/lib/airtrace/airtrace.sqlite3`. Check `systemctl status airtrace` and `journalctl -u airtrace` if a receiver stays offline. The Ethernet receiver accepts one client at a time.
 
-The installed documentation under `/usr/share/doc/airtrace/` includes the README, user guide and project licence. Links to the firmware, its Apache notice, example configuration, source directories and tests refer to the source tree. To follow them, open the README in the checkout or the extracted `dist/airtrace-0.22.0-source.tar.gz` archive.
+The installed documentation under `/usr/share/doc/airtrace/` includes the README, user guide and project licence. Links to the firmware, its Apache notice, example configuration, source directories and tests refer to the source tree. To follow them, open the README in the checkout or the extracted `dist/airtrace-0.23.0-source.tar.gz` archive.
 
 Removing or purging the Debian package leaves the database in place. When retiring a server, review the configured database path, SQLite side files and backups for saved device and network data.
 
 ## Privacy and access
 
-- **Keep the dashboard private.** Airtrace has no built-in login or TLS. It binds to loopback by default. For remote access, use a trusted tunnel or an authenticated HTTPS reverse proxy. Restrict receiver ports 80 and 1234 to trusted hosts. Anyone who can reach port 1234 can request radio samples and Wi-Fi reports containing sender addresses and broadcast network names.
+- **Keep the dashboard private.** Airtrace has no built-in login or TLS. It binds to loopback by default. For remote access, use a trusted tunnel or an authenticated HTTPS reverse proxy. Restrict receiver ports 80 and 1234 to trusted hosts. Anyone who can reach port 1234 can request radio samples and Wi-Fi reports containing sender addresses, broadcast network names and observed client–AP links.
 - The HTTP server accepts `localhost` and literal IP addresses by default. For a DNS name, add `allowed_hosts = ["airtrace.example.invalid"]` above the first TOML section, substituting your exact hostname without scheme, port or wildcard. Restart the server. Only add names you control. These checks limit DNS rebinding. They provide no authentication. Configure any reverse proxy to reject unexpected hostnames before forwarding requests, especially if it rewrites the Host header.
 - Monitor only equipment and networks you are authorised to observe. Optional sender summaries can contain radio addresses, broadcast names and timestamps. The application stores summaries without raw packet payloads or I/Q recordings.
 - Default sweep retention is 14 days. Sender summaries are kept for about a day. Cleanup runs at startup and hourly, even if all receivers are offline. Optional managed Wi-Fi tracking persists its inventory and most recent observations until stopped.
