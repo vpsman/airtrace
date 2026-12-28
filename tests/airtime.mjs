@@ -141,6 +141,28 @@ try {
     assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker|Garden Wi-Fi/i);
     assert.equal(await p.locator("#airRows button").count(), 0);
   }
+  // A saved label and broadcast name can encode the same accent differently.
+  await p.evaluate(() => {
+    labels["ap-02:00:00:00:00:01"] = "Upstairs CAFE\u0301";
+    const original = api;
+    api = async (path, options) => {
+      const result = await original(path, options);
+      if (path === "airtime")
+        result.senders.find(r => r.id === "02:00:00:00:00:01").ssid = "Café";
+      return result;
+    };
+  });
+  await p.click('[data-days="1"]');
+  await rows.first().waitFor();
+  await p.selectOption("#airBand", "wifi");
+  for (const metric of ["us", "count"]) {
+    await p.click('[data-metric="' + metric + '"]');
+    await p.focus(".airBars button");
+    assert.doesNotMatch((await p.innerHTML("#airtime")).normalize(), /Upstairs|Café/i);
+    await p.fill("#airSearch", "cafe\u0301");
+    assert.equal(await rows.count(), 0);
+    await p.fill("#airSearch", "");
+  }
   // A direct link has no live stream to supply the imported network's channel.
   await p.setViewportSize({ width: 1440, height: 900 });
   await p.addInitScript(() => localStorage.setItem("airtrace.networks.v1", JSON.stringify({
@@ -254,7 +276,7 @@ try {
   }), light), ["Short match", "Short match", null]);
   // A mixed time range can still have a Wi-Fi leader. Untimed frames
   // never dilute the per-frame estimate or extend its sample denominator.
-  const ssid = "Cafe <b> & patio".padEnd(32, "W");
+  const ssid = "Café <b> & patio".padEnd(31, "W");
   await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
     start: now - 7200000, now, size: 2, step: 3600000, networks: {}, wifi_dropped: 3, wifi_timing_errors: 2,
     coverage: [{ band: "wifi", channel: 1, ms: [3000, 2000], timed_ms: [0, 2000] }],
@@ -267,7 +289,10 @@ try {
   assert.equal(await p.innerText(".airWinner h2"), ssid);
   assert.equal(await rows.first().locator(".airIdentity b").innerText(), ssid);
   assert.equal(await p.locator(".airWinner h2 b").count(), 0);
-  assert.match(await p.innerText("#airLegend"), /Cafe <b> & patio/);
+  assert.match(await p.innerText("#airLegend"), /Café <b> & patio/);
+  await p.fill("#airSearch", "CAFE\u0301");
+  assert.equal(await rows.count(), 1);
+  await p.fill("#airSearch", "");
   for (const width of [390, 1440]) {
     await p.setViewportSize({ width, height: 900 });
     await p.locator(".airBars button").last().hover();

@@ -457,12 +457,15 @@ pub struct Cached {
     body: Bytes,
 }
 
-fn snapshot(db: &Connection) -> Result<(rusqlite::Transaction<'_>, u64)> {
+fn snapshot(
+    db: &Connection,
+    clock: impl FnOnce() -> u64,
+) -> Result<(rusqlite::Transaction<'_>, u64)> {
     let tx = db.unchecked_transaction()?;
     // BEGIN is deferred. Pin the read snapshot before dating the report so
     // cleanup cannot remove hidden beacons between the totals and name scans.
     tx.query_row("SELECT EXISTS(SELECT 1 FROM wifi)", [], |_| Ok(()))?;
-    Ok((tx, now()))
+    Ok((tx, clock()))
 }
 
 pub async fn report(
@@ -486,7 +489,7 @@ pub async fn report(
     let body = tokio::task::spawn_blocking(move || -> Result<Bytes> {
         let path = &a.cfg.database;
         let read = |db: &Connection| -> Result<_> {
-            let (tx, at) = snapshot(db)?;
+            let (tx, at) = snapshot(db, now)?;
             Ok((history(&tx, &a.cfg, at, p.days)?, at / 60_000))
         };
         let (value, minute) = if path == ":memory:" {
@@ -759,10 +762,17 @@ mod tests {
 
     #[test]
     fn cleanup_during_a_report_cannot_restore_a_hidden_name() {
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
         let dir =
             std::env::temp_dir().join(format!("airtrace-wal-{}-{}", std::process::id(), now()));
         std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("observations.sqlite3");
+        let dir = TempDir(dir);
+        let path = dir.0.join("observations.sqlite3");
         let mut cfg = example();
         cfg.wifi = Some(toml::from_str("channels=[1]\nbroadcast_names=true").unwrap());
         let writer = Store::open(path.to_str().unwrap()).unwrap();
@@ -777,16 +787,20 @@ mod tests {
             .unwrap();
             writer.save_wifi(&w).unwrap();
         }
-        let (tx, _) = snapshot(&reader).unwrap();
-        // The writer expires only the hidden window after the read begins.
-        assert_eq!(
-            writer
-                .0
-                .execute("DELETE FROM wifi WHERE t < ?", [cutoff + 250])
-                .unwrap(),
-            1
-        );
-        let at = cutoff + wifi::RETENTION_MS;
+        // Run cleanup just as the report takes its timestamp. If the clock
+        // runs before the snapshot is pinned, the reader loses the hidden row.
+        let (tx, at) = snapshot(&reader, || {
+            let at = cutoff + wifi::RETENTION_MS;
+            assert_eq!(
+                writer
+                    .0
+                    .execute("DELETE FROM wifi WHERE t < ?", [cutoff + 250])
+                    .unwrap(),
+                1
+            );
+            at
+        })
+        .unwrap();
         let report = history(&tx, &cfg, at, 7).unwrap();
         let ap = &report["senders"][0];
         assert_eq!(ap["count"], 2);
@@ -794,9 +808,6 @@ mod tests {
         drop(tx);
         let next = history(&reader, &cfg, at + 250, 7).unwrap();
         assert!(next["senders"][0].get("ssid").is_none());
-        drop(reader);
-        drop(writer);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

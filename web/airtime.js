@@ -117,6 +117,9 @@ function createAirtime() {
     draw();
   };
 
+  // Compare equivalent spellings without changing the broadcast text on screen.
+  const comparable = text => text.normalize("NFC").toLowerCase();
+
   function identify(r, pans) {
     if (r.audio) {
       r.name = r.audio === "tx" ? "Audio transmitter" : "Audio receiver";
@@ -127,7 +130,7 @@ function createAirtime() {
     }
     const label = lookup(r, pans, data);
     const ssid = r.wifi === "ap" && r.ssid;
-    const repeatsSSID = ssid && label?.name.toLowerCase().includes(ssid.toLowerCase());
+    const repeatsSSID = streamer && ssid && label && comparable(label.name).includes(comparable(ssid));
     r.name = streamer ? streamerTitle(r, repeatsSSID ? null : label)
       : label?.name || ssid || displayId(r);
     r.key = rowKey(r);
@@ -364,10 +367,10 @@ function createAirtime() {
   }
 
   function rows() {
-    const query = search.value.trim().toLowerCase();
+    const query = comparable(search.value.trim());
     const found = !query ? ranked : ranked.filter((r) =>
-      [r.name, r.subtitle, streamer ? "" : r.id, !streamer && r.wifi === "ap" ? r.ssid : ""]
-        .join(" ").toLowerCase().includes(query));
+      comparable([r.name, r.subtitle, streamer ? "" : r.id, !streamer && r.wifi === "ap" ? r.ssid : ""]
+        .join(" ")).includes(query));
     $("airCount").textContent = query ? found.length + " of " + ranked.length :
       senderCount > ranked.length ? ranked.length + " of " + number(senderCount) : number(senderCount);
     search.placeholder = senderCount > ranked.length ? "Search top " + ranked.length : "Find sender";
