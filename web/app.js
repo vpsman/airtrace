@@ -144,7 +144,10 @@ function streamName(value, fallback, address, nwk) {
     const separator = "[^\\p{L}\\p{N}]+";
     const pairs = compact.match(/../g).join(separator);
     const groups = compact.match(/..../g).join(separator);
-    clean = clean.replace(new RegExp("(?:0x)?(?:" + pairs + "|" + groups + ")", "giu"), "");
+    // A MAC can also be the prefix of an IEEE address. Leave a longer
+    // token intact for the complete address match below.
+    const end = "(?!(?:[:_.-][a-f\\d]{2}){2}(?![a-z\\d]))";
+    clean = clean.replace(new RegExp("(?:0x)?(?:" + pairs + end + "|" + groups + ")", "giu"), "");
   }
   // Match complete 6- or 8-octet tokens before the fallback for addresses
   // attached to text. Otherwise "Office-" contributes an extra "ce-" octet.
@@ -152,12 +155,17 @@ function streamName(value, fallback, address, nwk) {
     // Examine a complete run before splitting it. Otherwise a second MAC
     // or a two-digit suffix can make the match start halfway into the first.
     .replace(/(?<![a-z\d])(?:0x)?[a-f\d]{2}(?:[:_.\s-][a-f\d]{2}){5,}(?![a-z\d])/gi, token => {
-      const octets = token.split(/[:_.\s-]/).length;
-      // Mixed separators can also indicate a date and time. Only accept
-      // those as one or two addresses when there's a hex letter.
-      if ([6, 8, 12, 14, 16].includes(octets) && /[a-f]/i.test(token)) return "";
-      // Keep adjacent numbers outside a consistently formatted address.
-      return token.replace(/(?:0x)?[a-f\d]{2}([:_.\s-])(?:[a-f\d]{2}\1){4}(?:(?:[a-f\d]{2}\1){2})?[a-f\d]{2}/gi, "");
+      // Decimal runs with mixed separators can be dates and times.
+      if (!/[a-f]/i.test(token))
+        return token.replace(/(?:0x)?\d{2}([:_.\s-])(?:\d{2}\1){4}(?:(?:\d{2}\1){2})?\d{2}/gi, "");
+      // Addresses have an even number of octets. Preserve a separate
+      // two-character tag at one end when its position is unambiguous.
+      if (token.split(/[:_.\s-]/).length % 2) {
+        const first = token.match(/^([\da-f]{2})\s/i);
+        const last = token.match(/\s([\da-f]{2})$/i);
+        if (!first || !last) return first?.[1] || last?.[1] || "";
+      }
+      return "";
     })
     .replace(/(?:0x)?(?:[a-f\d]{2}[:_-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}/gi, "")
     .replace(/(?<![\p{L}\p{N}])(?:(?:PAN|NWK)[\s:=_-]+(?:0x)?|0x)[a-f\d]{4}(?![\p{L}\p{N}])/giu, "")
@@ -177,6 +185,7 @@ function streamName(value, fallback, address, nwk) {
       return /^[a-f]*\d+$/i.test(token) || /\d{12}/.test(token) ? token : "";
     });
   if (clean === name) return name || fallback;
+  if (/^[\s,/]*$/.test(clean)) return fallback;
   return clean.replace(/\([\s,]*\)|\[[\s,]*\]/g, "").replace(/\s+_+|\s{2,}/g, " ")
     .replace(/^[\s_.:·-]+|[\s_.:·-]+$/g, "") || fallback;
 }
