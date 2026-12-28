@@ -149,10 +149,16 @@ function streamName(value, fallback, address, nwk) {
   // Match complete 6- or 8-octet tokens before the fallback for addresses
   // attached to text. Otherwise "Office-" contributes an extra "ce-" octet.
   clean = clean
-    // Mixed separators are possible in pasted addresses. Require a hex
-    // letter for those, so "12.06.24 10.15.30" remains a timestamp.
-    .replace(/(?<![a-z\d])(?:0x)?[a-f\d]{2}(?:[:_.\s-][a-f\d]{2}){5}(?:(?:[:_.\s-][a-f\d]{2}){2})?(?![a-z\d]|[:_.\s-][a-f\d]{2}\b)/gi,
-      token => /[a-f]/i.test(token) || new Set(token.match(/[:_.\s-]/g)).size === 1 ? "" : token)
+    // Examine a complete run before splitting it. Otherwise a second MAC
+    // or a two-digit suffix can make the match start halfway into the first.
+    .replace(/(?<![a-z\d])(?:0x)?[a-f\d]{2}(?:[:_.\s-][a-f\d]{2}){5,}(?![a-z\d])/gi, token => {
+      const octets = token.split(/[:_.\s-]/).length;
+      // Mixed separators can also indicate a date and time. Only accept
+      // those as one or two addresses when there's a hex letter.
+      if ([6, 8, 12, 14, 16].includes(octets) && /[a-f]/i.test(token)) return "";
+      // Keep adjacent numbers outside a consistently formatted address.
+      return token.replace(/(?:0x)?[a-f\d]{2}([:_.\s-])(?:[a-f\d]{2}\1){4}(?:(?:[a-f\d]{2}\1){2})?[a-f\d]{2}/gi, "");
+    })
     .replace(/(?:0x)?(?:[a-f\d]{2}[:_-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}/gi, "")
     .replace(/(?<![\p{L}\p{N}])(?:(?:PAN|NWK)[\s:=_-]+(?:0x)?|0x)[a-f\d]{4}(?![\p{L}\p{N}])/giu, "")
     .replace(/(?<!\d)0x([a-f\d]{4})(?![a-f\d])/gi, (token, id) => id.toUpperCase() === short ? "" : token)

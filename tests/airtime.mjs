@@ -142,7 +142,8 @@ try {
   assert.equal(await rows.count(), 7);
   assert.match(await p.innerText(".airWinner"), /Est\./);
   assert.match(await p.innerText("#airTrendTitle"), /Captured airtime/);
-  await clients.locator("li").first().waitFor();
+  // The existing rows survive the redraw until the reopened AP receives its toggle event.
+  await clients.locator(".airClientHead b").filter({hasText:"Client airtime"}).waitFor();
   assert.match(await clients.innerText(), /Client airtime · 2/);
   assert.equal(await clients.locator(".airMeter i").first().evaluate(el => el.style.width), "100%");
   await p.selectOption("#airBand", "");
@@ -193,6 +194,11 @@ try {
     ["Desk ABCD/BEEF", "8273", "Desk"],
     ["Desk PAN 1920/1080", "8273", "Desk"],
     ["00:12 4B:00:01:02 plug", "8273", "plug"],
+    ["Bridge F0:9F:C2:1A:BB:4C F2:9F:C2:1A:BB:4D", "8273", "Bridge"],
+    ["AP F0-9F-C2-1A-BB-4C_F2-9F-C2-1A-BB-4D", "8273", "AP"],
+    ["Plug F0:9F:C2:1A:BB:4C 01", "8273", "Plug 01"],
+    ["Lamp 00:12:4b:00:01:02:03:04 12", "8273", "Lamp 12"],
+    ["Bridge 00:12 4B:00:01:02:03:04", "8273", "Bridge"],
     ["Office 12 DE:00:00:00:00:02", "8273", "Office 12"],
     ...["Coffee / Beef", "Cafe / Beef", "Coffee / Cafe area", "Decade / 2024", "Camera 12.06.24 10.15.30",
       "Screen 1920x1080", "TV 1920/1080", "Season 2024/2025", "Cafe / 2024",
