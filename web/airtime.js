@@ -381,6 +381,17 @@ function createAirtime() {
   // from an import, the client's current AP, a channel or a shared SSID.
   const clientAddresses = new WeakMap();
   function showClients(panel, ap, report) {
+    // Generate the masks only after release. Queuing rendered HTML would
+    // let an old reveal reappear after the click or the ten-second timeout.
+    cancelAnimationFrame(panel.pendingRender);
+    panel.pendingRender = null;
+    const pressed = panel.querySelector(".addressMask:active");
+    if (pressed && Object.hasOwn(report.clients, clientAddresses.get(pressed))) {
+      panel.pendingRender = requestAnimationFrame(() => {
+        if (panel.isConnected && panel.closest("details").open) showClients(panel, ap, report);
+      });
+      return;
+    }
     const clients = Object.entries(report.clients).map(([id, stats]) => ({
       ...stats, id, wifi: "client",
     })).sort((a, b) => b[metric] - a[metric] || b.count - a.count || b.last - a.last);
@@ -393,7 +404,7 @@ function createAirtime() {
     const heading = `<div class="airClientHead"><b>${title} · ${clients.length}</b>
       <span>${amount ? value(amount) + unit + " · " : ""}${number(timed)} of ${number(frames)} frames timed</span></div>`;
     const expiry = report.discover && !demo
-      ? " Discovered clients lose their history after 24 hours of inactivity or eviction at the 512-client limit." : "";
+      ? " Discovery history expires after 24 hours of inactivity across all APs or eviction at the 512-client limit." : "";
     if (!clients.length) {
       if (active && panel.contains(active.button)) setReveal(null);
       panel.textContent = "No client uploads recorded for this AP in this period." +
@@ -416,11 +427,22 @@ function createAirtime() {
           <small>${coverage}${air ? number(c.count) + " frames" : c.us ? duration(c.us) : "Untimed"}</small></span>
       </li>`;
     }).join("");
-    const scroll = panel.querySelector("ol")?.scrollTop || 0;
+    // Keep the scrollable list itself focused for PageDown. When a visible
+    // keyboard target changes rank, follow the same client instead of its slot.
+    let list = panel.querySelector("ol");
+    if (!list) {
+      panel.innerHTML = '<div></div><ol aria-label="Ranked clients" tabindex="0"></ol>';
+      list = panel.querySelector("ol");
+    }
+    const scroll = list.scrollTop;
+    const focused = list.querySelector("button:focus-visible");
+    const follow = focused && visibleInList(focused, list);
     const showing = active && panel.contains(active.button);
-    refreshMarkup(panel, heading + `<p>Uploads to this AP only · Shares exclude AP transmissions${report.discover ? "" : " · Saved pairs only"}.${expiry}</p>
-      <ol>${rows}</ol>`);
-    panel.querySelector("ol").scrollTop = scroll;
+    panel.firstElementChild.innerHTML = heading + `<p>Uploads to this AP only · Shares exclude AP transmissions${report.discover ? "" : " · Saved pairs only"}.${expiry}</p>`;
+    refreshMarkup(list, rows);
+    list.scrollTop = scroll;
+    if (follow && list.contains(document.activeElement))
+      document.activeElement.scrollIntoView({ block: "nearest", inline: "nearest" });
     panel.querySelectorAll(".addressMask").forEach((button, i) => clientAddresses.set(button, clients[i].id));
     if (showing) {
       const button = panel.querySelector('.addressMask[aria-pressed="true"]');
@@ -429,8 +451,14 @@ function createAirtime() {
     }
   }
 
+  function visibleInList(button, list) {
+    const row = button.getBoundingClientRect(), box = list.getBoundingClientRect();
+    return row.bottom > Math.max(0, box.top) && row.top < Math.min(innerHeight, box.bottom);
+  }
+
   const panels = new WeakMap();
   function clearClients(panel, text = "") {
+    cancelAnimationFrame(panel.pendingRender);
     if (active && panel.contains(active.button)) setReveal(null);
     panels.delete(panel);
     panel.textContent = text;
@@ -443,9 +471,11 @@ function createAirtime() {
     if (!panel) return;
     const list = panel.querySelector("ol");
     const scroll = list?.scrollTop;
+    const focused = list === document.activeElement;
     return details => {
       details.querySelector(".airClients").replaceWith(panel);
       if (list) list.scrollTop = scroll;
+      if (focused) list.focus({ preventScroll: true });
     };
   }
 
@@ -491,6 +521,15 @@ function createAirtime() {
         body: JSON.stringify({ action: "clients", session, ap: ap.id, days }),
         signal: AbortSignal.timeout(8000),
       });
+      if (!current()) return;
+      if ([401, 403, 404, 409].includes(response.status)) {
+        // A rejected session invalidates every open AP, including other
+        // panels with successful or pending requests.
+        resetRoamingOwner();
+        return;
+      }
+      if (!response.ok && response.status < 500 && response.status !== 429)
+        return clearClients(panel, "Client activity unavailable. Retrying on the next refresh.");
       if (!response.ok) throw Error();
       const report = await response.json();
       if (!current()) return;
@@ -508,17 +547,30 @@ function createAirtime() {
       correctingStart = undefined;
       state.request = null;
       state.report = report;
+      panel.querySelector('[role="status"]')?.remove();
       renderReport();
     } catch {
-      if (current()) clearClients(panel, "Client activity unavailable. Reopen this row to retry.");
+      if (!current()) return;
+      state.request = null;
+      if (!state.report || !panel.querySelector("ol"))
+        return clearClients(panel, "Client activity unavailable. Retrying on the next refresh.");
+      // A transient fetch failure need not discard an authorized list.
+      // Tracking changes and failed ownership checks still clear it at once.
+      if (!panel.querySelector('[role="status"]')) {
+        const note = document.createElement("p");
+        note.setAttribute("role", "status");
+        note.textContent = "Showing the last client report. Retrying on the next refresh.";
+        panel.append(note);
+      }
     }
   }
   $("airRows").addEventListener("toggle", e => loadClients(e.target), true);
   function refreshClients(removed) {
     for (const panel of $("airRows").querySelectorAll(".airClients")) {
       const state = panels.get(panel);
-      // An in-flight result could contain a newly revoked client.
-      if (removed && state?.report && !state.request &&
+      // Either the displayed list or a pending update could contain
+      // the revoked client. Skip only panels known to be unaffected.
+      if (removed && state?.report && !state.request && !panel.pendingRender &&
           !removed.some(id => Object.hasOwn(state.report.clients, id))) continue;
       clearClients(panel);
       if (panel.parentElement.open) loadClients(panel.parentElement);

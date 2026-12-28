@@ -438,7 +438,7 @@ try {
   assert.match(await clients.innerText(), /24.7 tracking|manages Wi-Fi/);
   const session = "1".repeat(32);
   const posts = [], guests = {};
-  let crossHour = false, release;
+  let crossHour = false, release, promote = false, failure = 0;
   const delayed = new Promise(resolve => { release = resolve; });
   let resolvePending;
   const pending = new Promise(resolve => { resolvePending = resolve; });
@@ -452,6 +452,7 @@ try {
     posts.push(body);
     if (body.ap.endsWith("02")) { resolvePending(route); return; }
     if (posts.length === 2) await delayed;
+    if (failure) return route.fulfill({ status: failure });
     if (crossHour) {
       crossHour = false;
       start += 3600000;
@@ -460,7 +461,8 @@ try {
     }
     return route.fulfill({ json: { discover:true, start, clients:{
       ...Object.fromEntries(Array.from({length:37}, (_, i) => [
-        "02:00:00:00:01:" + i.toString(16).padStart(2, "0"), { count:1, timed:0, us:0, last:now },
+        "02:00:00:00:01:" + i.toString(16).padStart(2, "0"),
+        { count:1, timed:promote && i === 36 ? 1 : 0, us:promote && i === 36 ? 5000 : 0, last:now },
       ])),
       "02:00:00:00:00:11": { count:40, timed:40, us:1000, last:now },
       "02:00:00:00:00:12": { count:20, timed:20, us:3000, last:now },
@@ -511,9 +513,22 @@ try {
   await advance(2);
   await background;
   assert.deepEqual(await position(), initial);
+  // A refresh between pointer down and up must not eat the conceal click.
+  await lastMask.click();
+  const held = await lastMask.elementHandle();
+  const box = await lastMask.boundingBox();
+  await p.mouse.move(box.x + 8, box.y + 8);
+  await p.mouse.down();
+  const delivered = p.waitForResponse(r => r.url().endsWith("/api/wifi/roaming") &&
+    r.request().postDataJSON().action === "clients");
   release();
-  await p.waitForLoadState("networkidle");
+  await (await delivered).finished();
+  await p.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert(await held.evaluate(button => button.isConnected));
+  await p.mouse.up();
+  await p.waitForFunction(() => !document.querySelector('.airClients [aria-pressed="true"]'));
   assert.deepEqual(await position(), initial);
+  assert.doesNotMatch(await p.innerHTML("#airtime"), /02:00:00:/);
   // When the client fetch rolls over into a new hour, reload the parent
   // and rank against the corrected window.
   crossHour = true;
@@ -523,6 +538,45 @@ try {
     dateTime(t).slice(0,-3)), now);
   await clients.locator("li").first().waitFor();
   assert.equal(posts.length, 4);
+  // A keyboard user can keep following a station that moved from last to first.
+  const masksByRank = clients.locator(".addressMask");
+  await masksByRank.nth(38).focus();
+  await p.keyboard.press("Tab");
+  const clientToken = await lastMask.getAttribute("data-reveal");
+  assert(await lastMask.evaluate(el => el.matches(":focus-visible")));
+  promote = true;
+  reportNow += 60000;
+  await advance(6);
+  await p.waitForFunction(token => {
+    const button = document.querySelector(".airClients li:first-child button");
+    return button?.dataset.reveal === token && button === document.activeElement;
+  }, clientToken);
+  assert(await masksByRank.first().evaluate(el => {
+    const box = el.getBoundingClientRect(), list = el.closest("ol").getBoundingClientRect();
+    return box.top >= list.top - 1 && box.bottom <= list.bottom + 1;
+  }));
+  // Keep the scroll container focused through a transient error and recovery.
+  const list = clients.locator("ol");
+  await list.focus();
+  await list.evaluate(el => el.scrollTop = 400);
+  failure = 500;
+  reportNow += 60000;
+  await advance(8);
+  await clients.locator('[role="status"]').waitFor();
+  assert.equal(await clients.locator("li").count(), 40);
+  assert(await list.evaluate(el => el === document.activeElement && el.scrollTop === 400));
+  failure = 0;
+  reportNow += 60000;
+  await advance(10);
+  await clients.locator('[role="status"]').waitFor({state:"hidden"});
+  assert(await list.evaluate(el => el === document.activeElement && el.scrollTop === 400));
+  failure = 409;
+  reportNow += 60000;
+  await advance(12);
+  await clients.locator("ol").waitFor({state:"hidden"});
+  failure = 0;
+  await p.evaluate(() => syncRoaming());
+  await clients.locator("li").first().waitFor();
   const fetchClients = p.waitForRequest(r => r.url().endsWith("/api/wifi/roaming") &&
     r.postDataJSON().ap?.endsWith("02"));
   await rows.nth(1).locator(".airChevron").click();
