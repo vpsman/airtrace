@@ -1,0 +1,42 @@
+name: Airtime checks
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/airtime.yml
+      - Cargo.*
+      - src/**
+      - firmware/main/poe/wifi*
+      - firmware/tests/**
+      - web/**
+      - tests/airtime.mjs
+      - tests/integration.py
+      - airtrace.example.toml
+
+permissions:
+  contents: read
+
+jobs:
+  airtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test receiver counters and the collector
+        run: |
+          python3 -m unittest discover -s firmware/tests
+          cargo fmt --check
+          cargo test --release --locked
+          cargo build --release --locked
+          TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 python3 tests/integration.py
+      - name: Test Airtime in Chromium
+        run: |
+          npm install --no-save --package-lock=false playwright@1.66.1
+          npx playwright install --with-deps chromium
+          target/release/airtrace airtrace.example.toml &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:8787/api/status -o /dev/null
+          node tests/airtime.mjs http://127.0.0.1:8787/
