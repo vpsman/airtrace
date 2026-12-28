@@ -376,7 +376,7 @@ try {
   assert.equal(await p.innerText(".airRing strong"), ">99.9%");
   assert.equal(await rows.first().locator(".airMeter b").innerText(), ">99.9%");
   // The server can indicate a broadcast without sending its name to the tab.
-  let reportNow = now, start = now - 3600000;
+  let reportNow = now, start = now - 3600000, ahead = 0;
   await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
     start, now:reportNow, size: 1, step: 3600000, networks: {},
     coverage: [{ band: "wifi", channel: 1, ms: [1000], timed_ms: [1000] }],
@@ -384,7 +384,11 @@ try {
       band: "wifi", wifi: "ap", id: "02:00:00:00:00:0" + i, channel: 1, timed_channel: 1,
       count: 1 + (reportNow - now) / 60000, timed: 1, us: 2000 / i, ms: 1000, timed_ms: 1000, last: reportNow,
       series: [[1, 2000 / i]], ...(i === 1 ? { ssid_masked: true } : {}),
-    })),
+    })).concat(Array.from({length:ahead}, (_, i) => ({
+      band:"wifi", wifi:"client", id:"02:00:00:00:02:" + i.toString(16).padStart(2,"0"),
+      channel:1, timed_channel:1, count:2, timed:2, us:4000, ms:1000, timed_ms:1000,
+      last:reportNow, series:[[2,4000]],
+    }))),
   } }));
   await p.evaluate(() => localStorage.setItem("airtrace.streamer", "on"));
   const request = p.waitForRequest(r => r.url().includes("/api/airtime?"));
@@ -439,6 +443,8 @@ try {
   const session = "1".repeat(32);
   const posts = [], guests = {};
   let crossHour = false, release, promote = false, failure = 0;
+  let resumeStatus, removeClient = false;
+  const checking = new Promise(resolve => { resumeStatus = resolve; });
   const delayed = new Promise(resolve => { release = resolve; });
   let resolvePending;
   const pending = new Promise(resolve => { resolvePending = resolve; });
@@ -446,6 +452,7 @@ try {
     const body = route.request().postDataJSON();
     assert.equal(body.session, session);
     assert.equal(route.request().headers()["x-airtrace-roaming"], "2");
+    if (body.action === "status" && failure === 409) await checking;
     if (body.action === "status") return route.fulfill({ json: {
       active:true, discover:true, guests, clients:[], aps:[], last:{}, names:{}, windows:1, sampled:now,
     } });
@@ -460,7 +467,7 @@ try {
       return route.fulfill({ json: { discover:true, start, clients:{} } });
     }
     return route.fulfill({ json: { discover:true, start, clients:{
-      ...Object.fromEntries(Array.from({length:37}, (_, i) => [
+      ...Object.fromEntries(Array.from({length:removeClient ? 36 : 37}, (_, i) => [
         "02:00:00:00:01:" + i.toString(16).padStart(2, "0"),
         { count:1, timed:promote && i === 36 ? 1 : 0, us:promote && i === 36 ? 5000 : 0, last:now },
       ])),
@@ -531,6 +538,9 @@ try {
   assert.doesNotMatch(await p.innerHTML("#airtime"), /02:00:00:/);
   // When the client fetch rolls over into a new hour, reload the parent
   // and rank against the corrected window.
+  const list = clients.locator("ol");
+  await list.focus();
+  await list.evaluate(el => el.scrollTop = 400);
   crossHour = true;
   reportNow += 60000;
   await advance(4);
@@ -538,6 +548,7 @@ try {
     dateTime(t).slice(0,-3)), now);
   await clients.locator("li").first().waitFor();
   assert.equal(posts.length, 4);
+  assert(await list.evaluate(el => el === document.activeElement && el.scrollTop === 400));
   // A keyboard user can keep following a station that moved from last to first.
   const masksByRank = clients.locator(".addressMask");
   await masksByRank.nth(38).focus();
@@ -555,27 +566,50 @@ try {
     const box = el.getBoundingClientRect(), list = el.closest("ol").getBoundingClientRect();
     return box.top >= list.top - 1 && box.bottom <= list.bottom + 1;
   }));
+  // If the station disappears, the keyboard stays in its client list.
+  removeClient = true;
+  reportNow += 60000;
+  await advance(8);
+  await p.waitForFunction(() => document.querySelectorAll(".airClients li").length === 39);
+  assert(await list.evaluate(el => el.matches(":focus-visible")));
+  // A focused list follows its AP down the parent ranking.
+  await list.evaluate(el => el.scrollIntoView({block:"center"}));
+  ahead = 19;
+  reportNow += 60000;
+  await advance(10);
+  await p.waitForSelector("#airRows details[open] summary .airRank:text-is('20')");
+  assert(await list.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return el === document.activeElement && box.top < innerHeight && box.bottom > 0;
+  }));
+  ahead = 0;
+  removeClient = false;
+  reportNow += 60000;
+  await advance(12);
+  await p.waitForFunction(() => document.querySelectorAll(".airClients li").length === 40);
   // Keep the scroll container focused through a transient error and recovery.
-  const list = clients.locator("ol");
-  await list.focus();
   await list.evaluate(el => el.scrollTop = 400);
   failure = 500;
   reportNow += 60000;
-  await advance(8);
+  await advance(14);
   await clients.locator('[role="status"]').waitFor();
   assert.equal(await clients.locator("li").count(), 40);
   assert(await list.evaluate(el => el === document.activeElement && el.scrollTop === 400));
   failure = 0;
   reportNow += 60000;
-  await advance(10);
+  await advance(16);
   await clients.locator('[role="status"]').waitFor({state:"hidden"});
   assert(await list.evaluate(el => el === document.activeElement && el.scrollTop === 400));
   failure = 409;
   reportNow += 60000;
-  await advance(12);
+  const accessCheck = p.waitForRequest(r => r.url().endsWith("/api/wifi/roaming") &&
+    r.postDataJSON().action === "status");
+  await advance(18);
   await clients.locator("ol").waitFor({state:"hidden"});
+  assert.match(await clients.innerText(), /Checking Wi-Fi tracking access/);
+  await accessCheck;
   failure = 0;
-  await p.evaluate(() => syncRoaming());
+  resumeStatus();
   await clients.locator("li").first().waitFor();
   const fetchClients = p.waitForRequest(r => r.url().endsWith("/api/wifi/roaming") &&
     r.postDataJSON().ap?.endsWith("02"));

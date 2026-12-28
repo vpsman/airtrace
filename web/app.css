@@ -2753,6 +2753,7 @@ details[open] .airChevron {transform:rotate(90deg)}
 .airClientHead {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px;justify-content:space-between}
 .airClientHead b {color:var(--fg);font-size:15px}
 .airClients p {margin:4px 0 10px}
+.airClients [role="status"]:not(:empty) {color:var(--amber);margin-bottom:8px}
 .airClients ol {margin:0;padding:0;max-height:330px;overflow:auto}
 .airClients li {
   display:grid;align-items:center;gap:16px;border-top:1px solid var(--line);

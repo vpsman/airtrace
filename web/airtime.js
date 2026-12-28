@@ -407,8 +407,8 @@ function createAirtime() {
       ? " Discovery history expires after 24 hours of inactivity across all APs or eviction at the 512-client limit." : "";
     if (!clients.length) {
       if (active && panel.contains(active.button)) setReveal(null);
-      panel.textContent = "No client uploads recorded for this AP in this period." +
-        (report.discover ? expiry : " Only saved pairs are tracked. Check discovery in Devices → Wi-Fi networks.");
+      clientMessage(panel, "No client uploads recorded for this AP in this period." +
+        (report.discover ? expiry : " Only saved pairs are tracked. Check discovery in Devices → Wi-Fi networks."));
       return;
     }
     const rows = clients.map((c, i) => {
@@ -431,16 +431,19 @@ function createAirtime() {
     // keyboard target changes rank, follow the same client instead of its slot.
     let list = panel.querySelector("ol");
     if (!list) {
-      panel.innerHTML = '<div></div><ol aria-label="Ranked clients" tabindex="0"></ol>';
+      panel.innerHTML = '<div></div><div role="status"></div><ol aria-label="Ranked clients" tabindex="0"></ol>';
       list = panel.querySelector("ol");
     }
-    const scroll = list.scrollTop;
+    const scroll = list.previousScroll ?? list.scrollTop;
     const focused = list.querySelector("button:focus-visible");
     const follow = focused && visibleInList(focused, list);
     const showing = active && panel.contains(active.button);
     panel.firstElementChild.innerHTML = heading + `<p>Uploads to this AP only · Shares exclude AP transmissions${report.discover ? "" : " · Saved pairs only"}.${expiry}</p>`;
     refreshMarkup(list, rows);
+    list.style.height = "";
+    delete list.previousScroll;
     list.scrollTop = scroll;
+    if (focused && document.activeElement === document.body) list.focus({ preventScroll: true });
     if (follow && list.contains(document.activeElement))
       document.activeElement.scrollIntoView({ block: "nearest", inline: "nearest" });
     panel.querySelectorAll(".addressMask").forEach((button, i) => clientAddresses.set(button, clients[i].id));
@@ -451,17 +454,32 @@ function createAirtime() {
     }
   }
 
-  function visibleInList(button, list) {
-    const row = button.getBoundingClientRect(), box = list.getBoundingClientRect();
+  function visibleInList(target, list = target) {
+    const row = target.getBoundingClientRect(), box = list.getBoundingClientRect();
     return row.bottom > Math.max(0, box.top) && row.top < Math.min(innerHeight, box.bottom);
   }
 
   const panels = new WeakMap();
-  function clearClients(panel, text = "") {
+  function clientMessage(panel, text) {
+    if (panel.contains(document.activeElement))
+      panel.parentElement.querySelector("summary").focus({ preventScroll: true });
+    panel.textContent = text;
+  }
+  function clearClients(panel, text = "", rollover = false) {
     cancelAnimationFrame(panel.pendingRender);
+    panel.pendingRender = null;
     if (active && panel.contains(active.button)) setReveal(null);
     panels.delete(panel);
-    panel.textContent = text;
+    const list = rollover && panel.querySelector("ol");
+    if (!list) return clientMessage(panel, text);
+    // Across an hour boundary retain only the scroll container. Remove
+    // previous totals immediately, even if the new request is slow.
+    list.previousScroll ??= list.scrollTop;
+    list.style.height = list.offsetHeight + "px";
+    if (list.contains(document.activeElement)) list.focus({ preventScroll: true });
+    list.replaceChildren();
+    panel.firstElementChild.replaceChildren();
+    panel.querySelector('[role="status"]').textContent = text;
   }
 
   // Move open panels with their AP during a redraw. Keep their existing
@@ -472,14 +490,16 @@ function createAirtime() {
     const list = panel.querySelector("ol");
     const scroll = list?.scrollTop;
     const focused = list === document.activeElement;
+    const follow = focused && list.matches(":focus-visible") && visibleInList(list);
     return details => {
       details.querySelector(".airClients").replaceWith(panel);
       if (list) list.scrollTop = scroll;
       if (focused) list.focus({ preventScroll: true });
+      if (follow) list.scrollIntoView({ block: "nearest", inline: "nearest" });
     };
   }
 
-  let correctingStart;
+  let correctingStart, nextAccessCheck = 0;
   async function loadClients(details) {
     const panel = details.querySelector(".airClients");
     if (!panel) return;
@@ -493,12 +513,16 @@ function createAirtime() {
     const session = ownerSession();
     if (!session || !remoteRoaming?.active || remoteRoaming.stale || session !== roamSession) {
       return clearClients(panel, remoteRoaming?.stale ? "Tracking status unavailable." :
+        session && session === roamSession ? "Checking Wi-Fi tracking access…" :
         info?.roaming ? "Open Airtime in the browser that manages Wi-Fi tracking to see client activity." :
         "To rank clients, start 24/7 tracking in Devices → Wi-Fi networks.");
     }
     let state = panels.get(panel);
     if (!state || state.session !== session || state.start !== data.start || state.days !== days) {
-      clearClients(panel, "Loading client uploads…");
+      // Either the parent or the clients response can cross the hour first.
+      const rollover = state ? state.session === session && state.days === days :
+        panel.querySelector("ol")?.previousScroll != null;
+      clearClients(panel, "Loading client uploads…", rollover);
       state = { session, start: data.start, days };
       panels.set(panel, state);
     }
@@ -526,6 +550,12 @@ function createAirtime() {
         // A rejected session invalidates every open AP, including other
         // panels with successful or pending requests.
         resetRoamingOwner();
+        // A concurrent inventory edit can reject an otherwise valid
+        // session. Check once now, then rely on the normal ten-second poll.
+        if (performance.now() >= nextAccessCheck) {
+          nextAccessCheck = performance.now() + 10000;
+          syncRoaming();
+        }
         return;
       }
       if (!response.ok && response.status < 500 && response.status !== 429)
@@ -536,7 +566,7 @@ function createAirtime() {
       if (report.start !== data.start) {
         // The hour rolled over between the two reads. Refresh the parent
         // once, even if several expanded rows notice the same boundary.
-        clearClients(panel, "Client period changed. Refreshing history…");
+        clearClients(panel, "Client period changed. Refreshing history…", true);
         if (correctingStart !== data.start && next !== Infinity) {
           correctingStart = data.start;
           next = 0;
@@ -547,7 +577,8 @@ function createAirtime() {
       correctingStart = undefined;
       state.request = null;
       state.report = report;
-      panel.querySelector('[role="status"]')?.remove();
+      const note = panel.querySelector('[role="status"]');
+      if (note) note.textContent = "";
       renderReport();
     } catch {
       if (!current()) return;
@@ -556,12 +587,8 @@ function createAirtime() {
         return clearClients(panel, "Client activity unavailable. Retrying on the next refresh.");
       // A transient fetch failure need not discard an authorized list.
       // Tracking changes and failed ownership checks still clear it at once.
-      if (!panel.querySelector('[role="status"]')) {
-        const note = document.createElement("p");
-        note.setAttribute("role", "status");
-        note.textContent = "Showing the last client report. Retrying on the next refresh.";
-        panel.append(note);
-      }
+      panel.querySelector('[role="status"]').textContent =
+        "Showing the last client report. Retrying on the next refresh.";
     }
   }
   $("airRows").addEventListener("toggle", e => loadClients(e.target), true);
