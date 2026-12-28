@@ -115,6 +115,12 @@ try {
   await p.selectOption("#range", "wifi6");
   assert(await p.isVisible("#wifiWidth"));
   assert(await p.isHidden("#wifiWindow"));
+  await p.click("[data-page=channels]");
+  await p.selectOption("#protocol", "Bluetooth LE");
+  assert(await p.isHidden("#wifiWidth"));
+  await p.selectOption("#protocol", "Wi-Fi");
+  assert(await p.isVisible("#wifiWidth"));
+  await p.click("[data-page=monitor]");
   releaseStatus();
   await p.waitForSelector("#wifiWindow");
   assert.match(await p.innerText("#wifiWindow"), /2427–2447 MHz/);
@@ -203,14 +209,15 @@ try {
   assert(await p.isHidden("#liveInterval"));
   const selectedWidth = () => p.getAttribute("#wifiWidth [aria-pressed=true]", "value");
   assert.equal(await selectedWidth(), "20");
-  // A healthy status poll must not dismiss a profile storage failure.
+  const initialProfile = await p.evaluate(() => localStorage.getItem(Profiles.key));
+  // A healthy status poll must not dismiss a storage failure.
   const failWidthSave = () => p.evaluate(() => {
-    const save = Profiles.save;
+    const save = Storage.prototype.setItem;
     try {
-      Profiles.save = () => { throw new DOMException("Full", "QuotaExceededError"); };
+      Storage.prototype.setItem = () => { throw new DOMException("Full", "QuotaExceededError"); };
       document.querySelector('#wifiWidth [value="10"]').click();
     } finally {
-      Profiles.save = save;
+      Storage.prototype.setItem = save;
     }
   });
   const widthError = p.getByText(/Unable to save Wi-Fi width/);
@@ -241,26 +248,23 @@ try {
   await p.evaluate(() => { window.beforeWidth = stream; });
   await p.click('#wifiWidth [value="5"]');
   assert(await p.evaluate(() => stream === window.beforeWidth));
-  assert.equal(await p.evaluate(() => Profiles.load().preferences.wifiWidth), "5");
+  // A 0.25.0 tab rejects unknown profile keys. Width must not touch its data.
+  assert.equal(await p.evaluate(() => localStorage.getItem(Profiles.key)), initialProfile);
   assert.deepEqual(await p.evaluate(() => span()), [690, 790]);
   assert.equal(await p.locator("#channelGuide .wifi button").count(), 1);
   assert.match(await p.innerText("#wifiWindow"), /2434\.5–2439\.5 MHz/);
   // A delayed storage event from another tab must not override the last write.
   await p.evaluate(() => {
-    const old = Profiles.load();
-    old.preferences.wifiWidth = "10";
     dispatchEvent(new StorageEvent("storage", {
-      key: Profiles.key, newValue: JSON.stringify(old), storageArea: localStorage,
+      key: wifiWidthKey, newValue: "10", storageArea: localStorage,
     }));
   });
   assert.equal(await selectedWidth(), "5");
   const other = await context.newPage();
   await other.goto(url, { waitUntil: "domcontentloaded" });
-  const setOtherWidth = (width) => other.evaluate((width) => {
-    const next = Profiles.load();
-    next.preferences.wifiWidth = width;
-    Profiles.save(next);
-  }, width);
+  await other.click("[data-page=channels]");
+  assert.equal(await other.getAttribute("#wifiWidth [aria-pressed=true]", "value"), "5");
+  const setOtherWidth = (width) => other.click(`#wifiWidth [value="${width}"]`);
   await p.focus("#channelGuide [data-range=wifi6]");
   await setOtherWidth("10");
   await p.waitForFunction(() => span()[0] === 640);
@@ -280,7 +284,7 @@ try {
   const point = await marker.boundingBox();
   await p.mouse.move(point.x + 75, point.y);
   await setOtherWidth("5");
-  await p.waitForFunction(() => profile.preferences.wifiWidth === "5");
+  await p.waitForFunction(() => wifiWidth === 5);
   await p.mouse.up();
   assert(await p.evaluate((x) => Profiles.load().map.positions[0][0] > x, beforeDrag));
   await other.close();
@@ -429,7 +433,6 @@ try {
   assert.match(await p.innerText("#wifiWindow"), /A 50%/);
   await p.click('#wifiWidth [value="20"]');
   assert.equal(await selectedWidth(), "20");
-  assert(await p.evaluate(() => !("wifiWidth" in JSON.parse(localStorage.getItem(Profiles.key)).preferences)));
   assert.deepEqual(await p.evaluate(() => span()), [540, 940]);
   assert.match(await p.innerText("#wifiWindow"), /A 25%/);
   assert.equal(await p.evaluate(() => paused && cur().t), recorded);
@@ -467,49 +470,18 @@ try {
   await p.click("#pause");
   assert(await p.isHidden("#spectrum"));
   assert(await p.isVisible("#senderSnapshot"));
-  // An unreadable profile disables width changes until a backup is restored.
+  // Width is independent of the profile. Ignore invalid saved widths.
   await p.evaluate(() => {
     localStorage.setItem(Profiles.key, "unreadable");
-    localStorage.setItem(Profiles.privacyKey, "on");
+    localStorage.setItem(wifiWidthKey, "40");
   });
   await p.reload({ waitUntil: "domcontentloaded" });
   await p.waitForSelector("#profileWarning");
-  assert.match(await p.innerText("#profileWarning"), /turn off streamer mode/i);
-  await p.click("[data-page=channels]");
-  await p.waitForSelector("#wifiWidth");
-  assert.equal(await p.locator("#wifiWidth button:disabled").count(), 3);
-  assert.equal(await p.getAttribute("#wifiWidth", "aria-describedby"), "profileWarning");
-  const disabled = p.locator('#wifiWidth [value="5"]');
-  const color = await disabled.evaluate((button) => getComputedStyle(button).color);
-  await disabled.hover();
-  assert.equal(await disabled.evaluate((button) => getComputedStyle(button).color), color);
-  await p.click("#settings");
-  assert(await p.isHidden("#backupImport"));
-  await Promise.all([p.waitForEvent("domcontentloaded"), p.click("#privacyToggle")]);
-  await p.waitForSelector("#profileWarning");
   await p.selectOption("#range", "wifi6");
-  assert.match(await p.getAttribute("#wifiWidth", "title"), /Open Settings to restore a backup/);
-  assert.equal(await p.locator("#wifiWidth button:disabled").count(), 3);
   assert.equal(await selectedWidth(), "20");
-  assert.equal(await p.evaluate(() => localStorage.getItem(Profiles.key)), "unreadable");
-  const recovery = await context.newPage();
-  await recovery.goto(url, { waitUntil: "domcontentloaded" });
-  await recovery.waitForSelector("#profileWarning");
-  await Promise.all([
-    p.waitForEvent("domcontentloaded"),
-    recovery.evaluate(() => {
-      const restored = Profiles.empty();
-      restored.preferences.wifiWidth = "10";
-      Profiles.save(restored);
-    }),
-  ]);
-  await recovery.close();
-  await p.click("[data-page=channels]");
-  await p.waitForSelector("#wifiWidth");
-  assert(await p.isHidden("#profileWarning"));
-  assert.equal(await selectedWidth(), "10");
   await p.click('#wifiWidth [value="5"]');
   assert.equal(await selectedWidth(), "5");
+  assert.equal(await p.evaluate(() => localStorage.getItem(Profiles.key)), "unreadable");
   await p.unrouteAll({ behavior: "wait" });
   assert.deepEqual(errors, []);
   console.log(

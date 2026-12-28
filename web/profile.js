@@ -1,6 +1,6 @@
 "use strict";
 // One versioned document for all persistently configured dashboard data.
-// Streamer mode belongs to the viewing browser and is deliberately independent.
+// Streamer mode and Wi-Fi analysis width stay local to the viewing browser.
 const Profiles = (() => {
   const key = "airtrace.profile.v1",
     privacyKey = "airtrace.streamer";
@@ -20,7 +20,7 @@ const Profiles = (() => {
     networks: {},
     overrides: {},
     map: { positions: [], image: null, ratio: 1.7 },
-    preferences: { liveInterval: "250", liveSort: "frames", liveSize: "12", wifiWidth: "20" },
+    preferences: { liveInterval: "250", liveSort: "frames", liveSize: "12" },
   });
   const record = (v) => !!v && typeof v === "object" && !Array.isArray(v);
   const text = (v) => typeof v === "string" && v.length <= 120;
@@ -207,9 +207,7 @@ const Profiles = (() => {
             map.image,
           )),
     );
-    fields(preferences, ["liveInterval", "liveSort", "liveSize", "wifiWidth"]);
-    if (preferences.wifiWidth === undefined) preferences.wifiWidth = "20";
-    check(["5", "10", "20"].includes(preferences.wifiWidth));
+    fields(preferences, ["liveInterval", "liveSort", "liveSize"]);
     if (preferences.liveSize === undefined) preferences.liveSize = "12";
     check(["8", "12", "16", "24", "40", "100"].includes(preferences.liveSize));
     check(
@@ -268,15 +266,9 @@ const Profiles = (() => {
       throw Error("Too many devices for this network.");
     return { ...net, devices };
   }
-  // Keep default-width profiles and backups readable by 0.25.0.
-  function serialize(p) {
-    const preferences = { ...p.preferences };
-    if (preferences.wifiWidth === "20") delete preferences.wifiWidth;
-    return JSON.stringify({ ...p, preferences });
-  }
   function save(p) {
     validate(p);
-    localStorage.setItem(key, serialize(p));
+    localStorage.setItem(key, JSON.stringify(p));
     for (const k of oldKeys) localStorage.removeItem("airtrace." + k);
     return p;
   }
@@ -291,7 +283,7 @@ const Profiles = (() => {
     p.map.positions = JSON.parse(get("positions.live") || "[]");
     p.map.image = get("plan");
     p.map.ratio = Number(get("ratio") || 1.7);
-    for (const k of ["liveInterval", "liveSort", "liveSize"])
+    for (const k in p.preferences)
       p.preferences[k] = get(k) || p.preferences[k];
     validate(p);
     for (const src of sources) {
@@ -304,7 +296,7 @@ const Profiles = (() => {
     } catch {}
     return p;
   }
-  return { key, privacyKey, sources, empty, validate, merge, load, save, serialize };
+  return { key, privacyKey, sources, empty, validate, merge, load, save };
 })();
 
 // Read a UniFi DHCP export or a client list locally. Discard IPs, lease

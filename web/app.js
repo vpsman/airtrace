@@ -55,22 +55,20 @@ window.addEventListener("pageshow", () => {
   if ((privacyStore.getItem(privacyKey) === "on") !== streamer) reloadClean();
 });
 let profile,
-  profileLoadMessage = "";
+  profileError = false;
 try {
   profile = demo ? simulation.profile : Profiles.load();
 } catch {
-  profileLoadMessage =
-    "Saved settings could not be loaded. Existing data has been preserved. " +
-    (streamer
-      ? "To restore a backup, stop sharing your screen and turn off streamer mode in Settings first."
-      : "Open Settings to restore a backup.");
+  profileError = true;
   profile = Profiles.empty();
 }
-const profileError = !!profileLoadMessage;
 let saved = profile.networks,
   labels = profile.overrides;
 function updateProfile(patch) {
-  if (profileError) throw Error(profileLoadMessage);
+  if (profileError)
+    throw Error(
+      "Existing settings could not be loaded. Restore a valid configuration first.",
+    );
   const next = { ...profile, ...patch };
   if (!demo) Profiles.save(next);
   profile = next;
@@ -98,13 +96,7 @@ $("privacyBadge").hidden = !streamer;
 $("privacyBadge").onclick = () => $("settings").click();
 $("backups").hidden = demo || streamer;
 $("backupExport").disabled = profileError;
-if (profileError) {
-  $("profileWarning").textContent = profileLoadMessage;
-  $("profileWarning").hidden = false;
-  $("wifiWidth").title = profileLoadMessage;
-  $("wifiWidth").setAttribute("aria-describedby", "profileWarning");
-  for (const button of $("wifiWidth").children) button.disabled = true;
-}
+$("profileWarning").hidden = !profileError;
 $("matchDevices").hidden = $("matchLive").hidden = demo || streamer;
 if (streamer) {
   document.body.classList.add("streamer");
@@ -397,7 +389,7 @@ $("backupExport").onclick = () => {
   if (demo || streamer || profileError) return;
   const a = document.createElement("a");
   a.href = URL.createObjectURL(
-    new Blob([Profiles.serialize(profile)], { type: "application/json" }),
+    new Blob([JSON.stringify(profile)], { type: "application/json" }),
   );
   a.download =
     "airtrace-config-" + new Date().toISOString().slice(0, 10) + ".json";
@@ -444,17 +436,10 @@ window.addEventListener("storage", (e) => {
   if (e.key === privacyKey && (e.newValue === "on") !== streamer)
     return reloadClean();
   if (demo || e.key !== Profiles.key) return;
-  // Another tab's queued event can predate a newer write in this tab.
-  if (e.newValue !== localStorage.getItem(Profiles.key)) return;
-  // Re-enable settings when another tab restores an unreadable profile.
-  if (!e.newValue || profileError) return reloadClean();
+  if (!e.newValue) return reloadClean();
   const next = Profiles.validate(JSON.parse(e.newValue));
   const changed =
     next.preferences.liveInterval !== profile.preferences.liveInterval;
-  const widthChanged = next.preferences.wifiWidth !== profile.preferences.wifiWidth;
-  const mapChanged = next.map.image !== profile.map.image ||
-    next.map.ratio !== profile.map.ratio ||
-    JSON.stringify(next.map.positions) !== JSON.stringify(profile.map.positions);
   const groupsChanged = JSON.stringify(next.apGroups) !== JSON.stringify(profile.apGroups);
   const descriptionsChanged =
     JSON.stringify(next.receiverDescriptions) !== JSON.stringify(profile.receiverDescriptions);
@@ -473,15 +458,14 @@ window.addEventListener("storage", (e) => {
     $("liveSize").value !== profile.preferences.liveSize
   )
     senderPage = 0;
-  for (const k of livePreferences) $(k).value = profile.preferences[k];
-  if (widthChanged) refreshWifiWidth();
+  for (const k in profile.preferences) $(k).value = profile.preferences[k];
   if (changed) {
     stream?.close();
     stream = null;
     syncStream();
   }
   if (info) {
-    if (mapChanged) initMap();
+    initMap();
     if (descriptionsChanged && !streamer) {
       refreshReceiverLabels();
       if ($("dialog").open) {
@@ -581,7 +565,26 @@ const channelPlans = {
 const channelNames = { wifi: "Wi-Fi", zigbee: "Zigbee", ble: "BLE" };
 const bleAt = new Map(channelPlans.ble.map(([ch, fc]) => [fc, ch]));
 const range = $("range");
-const wifiWidth = () => Number(profile.preferences.wifiWidth);
+// Older tabs reject unknown profile fields and can overwrite newer edits.
+// Keep this display preference independent of profile saves and restores.
+const wifiWidthKey = "airtrace.wifiWidth";
+let wifiWidth;
+function storedWifiWidth() {
+  try {
+    const value = localStorage.getItem(wifiWidthKey);
+    return value === "5" || value === "10" ? Number(value) : 20;
+  } catch {
+    return 20;
+  }
+}
+if (!demo) {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== wifiWidthKey && event.key !== null) return;
+    // Read the latest value in case a queued event predates our own write.
+    const width = storedWifiWidth();
+    if (width !== wifiWidth) refreshWifiWidth(width);
+  });
+}
 const wifiSelected = () => range.value.startsWith("wifi");
 const compactTools = matchMedia("(max-width: 910px)");
 function positionWifiWidth() {
@@ -593,9 +596,11 @@ function positionWifiWidth() {
   if (control.contains(focused)) focused.focus({ preventScroll: true });
 }
 compactTools.addEventListener("change", positionWifiWidth);
-function showWifiWidth(show) {
-  $("wifiWidth").hidden = !show;
-  if (!show) $("wifiWidthError").hidden = true;
+function updateWifiWidthVisibility() {
+  const visible = page === "monitor" ? wifiSelected() :
+    page === "channels" && $("protocol").value === "Wi-Fi";
+  $("wifiWidth").hidden = !visible;
+  $("wifiWidthError").hidden = true;
 }
 function dismissWifiWidthError() {
   if (document.activeElement === $("dismissWifiWidthError"))
@@ -605,11 +610,9 @@ function dismissWifiWidthError() {
 $("dismissWifiWidthError").onclick = dismissWifiWidthError;
 $("wifiWidth").onclick = (event) => {
   const button = event.target.closest("button");
-  if (!button || button.value === profile.preferences.wifiWidth) return;
+  if (!button || Number(button.value) === wifiWidth) return;
   try {
-    updateProfile({
-      preferences: { ...profile.preferences, wifiWidth: button.value },
-    });
+    if (!demo) localStorage.setItem(wifiWidthKey, button.value);
   } catch {
     $("wifiWidthError").hidden = false;
     $("wifiWidthMessage").textContent =
@@ -617,11 +620,12 @@ $("wifiWidth").onclick = (event) => {
     $("wifiWidthError").scrollIntoView({ block: "nearest" });
     return;
   }
-  refreshWifiWidth();
+  refreshWifiWidth(Number(button.value));
 };
-function refreshWifiWidth() {
+function refreshWifiWidth(width) {
+  wifiWidth = width;
   for (const button of $("wifiWidth").children)
-    button.setAttribute("aria-pressed", button.value === profile.preferences.wifiWidth);
+    button.setAttribute("aria-pressed", Number(button.value) === wifiWidth);
   dismissWifiWidthError();
   if (wifiSelected()) {
     const [lo, hi] = span();
@@ -634,7 +638,7 @@ function refreshWifiWidth() {
     if (page === "monitor") renderSpectrum();
   }
 }
-refreshWifiWidth();
+refreshWifiWidth(demo ? 20 : storedWifiWidth());
 for (const [band, plan] of Object.entries(channelPlans)) {
   const group = document.createElement("optgroup");
   group.label = {
@@ -662,7 +666,7 @@ function windowBins(fc, width) {
 }
 function span() {
   const fc = +range.selectedOptions[0]?.dataset.fc;
-  return fc ? windowBins(fc, wifiSelected() ? wifiWidth() : 10) : [0, 1670];
+  return fc ? windowBins(fc, wifiSelected() ? wifiWidth : 10) : [0, 1670];
 }
 function channelGuide() {
   const guide = $("channelGuide");
@@ -765,7 +769,7 @@ function changePage(p) {
   for (const k in titles) $(k).hidden = k !== page;
   $("range").hidden = page !== "monitor";
   positionWifiWidth();
-  showWifiWidth(false);
+  updateWifiWidthVisibility();
   $("title").textContent = titles[p];
   document.title = "Airtrace · " + titles[p];
   if (info) {
@@ -790,10 +794,14 @@ $("demo").onclick = () => location.assign("/?demo");
 $("range").onchange = () => {
   pin = null;
   hover = null;
+  updateWifiWidthVisibility();
   renderSpectrum();
 };
 $("layer").onchange = draw;
-$("protocol").onchange = channels;
+$("protocol").onchange = () => {
+  updateWifiWidthVisibility();
+  if (info) channels();
+};
 $("close").onclick = () => $("dialog").close();
 function showReceiverFields() {
   $("receiverMessage").textContent = "";
@@ -1261,8 +1269,7 @@ function pageOfSenders(list) {
   $("liveNext").disabled = last === total;
   return list.slice(first, last);
 }
-const livePreferences = ["liveInterval", "liveSort", "liveSize"];
-for (const id of livePreferences) {
+for (const id of ["liveInterval", "liveSort", "liveSize"]) {
   const select = $(id);
   select.value = profile.preferences[id];
   select.onchange = () => {
@@ -2694,11 +2701,10 @@ function displayId(r) {
 
 function renderSpectrum() {
   const wifi = wifiSelected();
-  showWifiWidth(wifi);
   $("wifiWindow").hidden = !wifi || !info;
   if (wifi && info) {
     const fc = +range.selectedOptions[0].dataset.fc;
-    const width = wifiWidth();
+    const width = wifiWidth;
     const values = info.receivers.map((r, i) => {
       const v = occupancy(fc, width, i);
       return box(i, letter(i) + " " + (v == null ? "—" : v + "%"));
@@ -3058,7 +3064,7 @@ function summary() {
           const center = channelPlans[band].find(([n]) => n === ch)?.[1];
           if (!center) return "";
           const vals = info.receivers
-            .map((_, i) => occupancy(center, band === "wifi" ? wifiWidth() : 2, i))
+            .map((_, i) => occupancy(center, band === "wifi" ? wifiWidth : 2, i))
             .filter((v) => v !== null);
           const v = vals.length ? Math.max(...vals) : null;
           return `<button class="quick ${band}" data-range="${band + ch}" data-fc="${center}" title="Inspect ${channelNames[band]} ${ch} · ${center} MHz"><span>${channelNames[band]} ${ch}</span><span class="line"><b style="width:${v || 0}%"></b></span><span>${v == null ? "—" : v + "%"}</span></button>`;
@@ -3066,14 +3072,13 @@ function summary() {
         return `<div>${entries.join("")}</div>`;
       })
       .join("") +
-    `<small>Highest occupancy across receivers · all signals · Wi-Fi ${wifiWidth()} MHz</small>`;
+    `<small>Highest occupancy across receivers · all signals · Wi-Fi ${wifiWidth} MHz</small>`;
   refreshButtons($("summary"), html);
 }
 function channels() {
   const wifi = $("protocol").value === "Wi-Fi",
     ble = $("protocol").value === "Bluetooth LE";
-  const width = wifi ? wifiWidth() : 2;
-  showWifiWidth(wifi);
+  const width = wifi ? wifiWidth : 2;
   $("channelHint").textContent =
     `Within each ${width} MHz ${wifi ? "Wi-Fi" : ble ? "Bluetooth LE" : "802.15.4"} window, occupancy is the share of sampled 50 kHz bins at least ${info.busy} dB above the receiver’s floor over up to 20 sweeps. Signals from any source count. Select Inspect to view the spectrum.`;
   const band = wifi ? "wifi" : ble ? "ble" : "zigbee";
@@ -3175,8 +3180,7 @@ document.addEventListener("click", async (e) => {
 let positions = [];
 function savePositions() {
   try {
-    // Keep the saved profile independent of the next in-progress drag.
-    updateProfile({ map: { ...profile.map, positions: structuredClone(positions) } });
+    updateProfile({ map: { ...profile.map, positions } });
   } catch {
     initMap();
     problem(Error("Unable to save positions."));

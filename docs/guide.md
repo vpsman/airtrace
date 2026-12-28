@@ -20,9 +20,9 @@ In **Channels**, select **Wi-Fi** and choose **5 MHz**, **10 MHz** or **20 MHz**
 
 For example, the 5 MHz window on channel 6 covers 2434.5–2439.5 MHz. A signal filling that window alone would occupy half of the 10 MHz window and a quarter of the 20 MHz window.
 
-The browser remembers the width in your profile. Switching widths reuses existing sweeps, including during history playback. It adds no listening time and leaves Wi-Fi packet reception unchanged. The ESP32-S3 Wi-Fi counters cannot decode 5 MHz or 10 MHz networks.
+Switching widths reuses existing sweeps, including during history playback. It adds no listening time and leaves Wi-Fi packet reception unchanged. The ESP32-S3 Wi-Fi counters cannot decode 5 MHz or 10 MHz networks.
 
-**Returning to 0.25.0.** Before downgrading, select **20 MHz** in **Channels → Wi-Fi** on the live dashboard in each browser profile. At 20 MHz, saved settings and JSON exports omit the width and work with 0.25.0. For a private backup, turn off streamer mode and use **Settings → Export JSON**. Close all Airtrace tabs before downgrading. If you left a profile at 5 or 10 MHz, 0.25.0 cannot load it. Return to 0.26.0 to reset the width or restore a compatible backup.
+The browser remembers the width for this site and shares it across live dashboard tabs. Like streamer mode, the width stays on this browser when you export or restore a JSON backup. Demo mode starts at 20 MHz and discards changes on reload. After upgrading, reload any open dashboard tabs to see the new controls. Version 0.25.0 ignores the width and can still use the same settings and backups.
 
 ### Measurement limits
 

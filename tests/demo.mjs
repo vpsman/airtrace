@@ -19,6 +19,7 @@ try {
   });
   await p.addInitScript(() => {
     localStorage.setItem("airtrace.profile.v1", "untouched");
+    localStorage.setItem("airtrace.wifiWidth", "10");
   });
   // Emulate a static project site under a subdirectory, with no backend.
   await p.route("https://example.test/**", (route) => {
@@ -195,6 +196,7 @@ try {
     assert.deepEqual(await p.evaluate(() => span()), [690, 790]);
     assert(await p.isVisible("#spectrum"));
     assert.equal(await p.evaluate(() => localStorage.getItem("airtrace.profile.v1")), "untouched");
+    assert.equal(await p.evaluate(() => localStorage.getItem("airtrace.wifiWidth")), "10");
     assert(await p.isHidden("#notice"));
     await p.reload();
     await p.waitForSelector(".rx");

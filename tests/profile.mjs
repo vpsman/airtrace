@@ -170,16 +170,6 @@ try {
   assert.match(await p.innerText("#liveRows"), /PrivateLabel/);
   assert.equal(await p.inputValue("#liveInterval"), "5000");
   assert.equal(await p.inputValue("#liveSort"), "recent");
-  assert.equal(await p.evaluate(() => {
-    const old = Profiles.empty();
-    delete old.preferences.wifiWidth;
-    return Profiles.validate(old).preferences.wifiWidth;
-  }), "20");
-  await assert.rejects(p.evaluate(() => {
-    const invalid = Profiles.empty();
-    invalid.preferences.wifiWidth = "40";
-    Profiles.validate(invalid);
-  }), /Invalid Airtrace configuration/);
   assert.equal(
     await p.evaluate(() => localStorage.getItem("airtrace.networks.v1")),
     null,
@@ -216,13 +206,15 @@ try {
     { id: "home", name: "IoT", aps: [ap] },
     { id: "1234567890abcdef", name: "Phones", aps: [ap] },
   ]), radio);
+  await p.selectOption("#range", "wifi6");
+  await p.click('#wifiWidth [value="5"]');
   await p.click("#settings");
   assert.equal(await p.isChecked("#privacyToggle"), false);
   const down = p.waitForEvent("download");
   await p.click("#backupExport");
   const bytes = await readFile(await (await down).path());
   const original = JSON.parse(bytes);
-  assert(!("wifiWidth" in original.preferences), "Default-width backups must load in 0.25.0");
+  assert(!("wifiWidth" in original.preferences), "Backups must remain readable by 0.25.0");
   assert.deepEqual(original.receiverDescriptions, { "Demo B": "Bedroom" });
   assert(!bytes.toString().includes("Living room"));
   assert.deepEqual(original.apGroups.map((g) => g.aps), [[radio], [radio]]);
@@ -262,6 +254,7 @@ try {
   assert(await p.isHidden("#restorePanel"));
   await p.click("#close");
   await p.selectOption("#liveInterval", "250");
+  await p.click('#wifiWidth [value="10"]');
   await p.click("#settings");
   await load(bytes);
   await p.click("#cancelRestore");
@@ -272,6 +265,7 @@ try {
     await p.waitForSelector(".rx");
   };
   await reload("#restoreBackup");
+  assert.equal(await p.getAttribute("#wifiWidth [aria-pressed=true]", "value"), "10");
   assert.equal(await p.inputValue("#liveInterval"), "5000");
   assert.deepEqual(await p.locator("#liveGroup optgroup option").allTextContents(),
     ["IoT", "Phones", "Ungrouped"]);
