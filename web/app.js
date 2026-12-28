@@ -122,20 +122,22 @@ function opaqueToken(identity) {
 }
 let revealed = null,
   hideTimer;
-function streamName(value, fallback) {
+function streamName(value, fallback, address) {
   // Some integrations use the MAC itself as the friendly name or a suffix.
   const name = String(value || "");
+  const compact = address?.replace(/[:.-]/g, "");
   const clean = name.replace(
-    /(?:0x)?(?:[a-f\d]{2}[:-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}|[a-f\d]{4}\/(?:[a-f\d]{16}|[a-f\d]{4})\b|(?:0x)?[a-f\d]{12,16}|(?:PAN\s+|0x)[a-f\d]{4}\b|(?:\d{1,3}\.){3}\d{1,3}/gi,
-    "",
+    /(?:0x)?(?:[a-f\d]{2}[:-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}|[a-f\d]{4}\/(?:[a-f\d]{16}|[a-f\d]{4})\b|(?:0x)?[a-f\d]{12,}|(?:PAN\s+|0x)[a-f\d]{4}\b/gi,
+    // A decimal serial number can look like a compact MAC or IEEE address.
+    token => /^\d+$/.test(token) && compact?.length >= 12 && !token.includes(compact) ? token : "",
   );
   if (clean === name) return name || fallback;
   return clean.replace(/\(\s*\)/g, "").replace(/^[\s_.:·-]+|[\s_.:·-]+$/g, "") || fallback;
 }
-function streamerTitle(r, label) {
+function streamerTitle(r, label, index) {
   const alias = senderAlias(r);
   return label && label.tag !== "Advertised name"
-    ? streamName(label.name, alias)
+    ? streamName(label.name, alias, label.device?.ieee || radioAddress(r, index))
     : alias;
 }
 function radioAddress(r, index = identities) {
@@ -1784,9 +1786,10 @@ $("roamToggle").onclick = () => {
   if (confirmTrackingStop()) return manageRoaming("stop");
 };
 $("roamApply").onclick = () => {
+  // Another tab may have added tracked devices since our last status poll.
   const discovery = remoteRoaming?.can_discover === false
     ? " This also clears discovered clients and their discovery upload totals." : "";
-  if (confirm("Apply this inventory? This deletes saved upload totals for removed clients and APs." + discovery))
+  if (confirm("Replace the server inventory with this selection? Any clients or APs left out will lose their saved upload totals." + discovery))
     return manageRoaming("set");
 };
 $("discoverToggle").onclick = () => {
@@ -4447,7 +4450,7 @@ function showInventory() {
   const q = $("deviceSearch").value.trim().toLowerCase();
   if (streamer)
     for (const d of devices) {
-      d.name = streamName(d.name, "Unnamed device");
+      d.name = streamName(d.name, "Unnamed device", d.mac || d.ieee || d.address);
     }
   if (!streamer)
     for (const d of devices) {

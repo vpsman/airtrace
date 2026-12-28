@@ -10,6 +10,8 @@ on:
       - firmware/tests/**
       - web/**
       - tests/airtime.mjs
+      - tests/unifi.mjs
+      - tests/wifi-links.mjs
       - tests/integration.py
       - airtrace.example.toml
 
@@ -32,7 +34,7 @@ jobs:
           cargo test --release --locked
           cargo build --release --locked
           TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 python3 tests/integration.py
-      - name: Test Airtime in Chromium
+      - name: Test Airtime and Wi-Fi tracking in Chromium
         run: |
           npm install --no-save --package-lock=false playwright@1.66.1
           npx playwright install --with-deps chromium
@@ -41,3 +43,5 @@ jobs:
           trap 'kill "$pid"' EXIT
           curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:8787/api/status -o /dev/null
           node tests/airtime.mjs http://127.0.0.1:8787/
+          node tests/unifi.mjs http://127.0.0.1:8787/
+          node tests/wifi-links.mjs http://127.0.0.1:8787/

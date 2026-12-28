@@ -130,7 +130,7 @@ function createAirtime() {
     // Only saved labels can name APs in streamer mode. Never fall back to an SSID or MAC.
     const label = lookup(r, pans, data);
     const ssid = !streamer && r.wifi === "ap" && r.ssid;
-    r.name = streamer ? streamerTitle(r, label)
+    r.name = streamer ? streamerTitle(r, label, data.identities)
       : label?.name || ssid || displayId(r);
     r.key = rowKey(r);
     r.subtitle = r.wifi ? (r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client") :
@@ -485,20 +485,30 @@ function createAirtime() {
 
   // Move open panels with their AP during a redraw. Keep their existing
   // buttons and scroll position while the next report is in flight.
-  function preserveClients(previous) {
+  function preserveClients(previous, reading) {
     const panel = previous.querySelector(".airClients");
     if (!panel) return;
     const list = panel.querySelector("ol");
     const scroll = list?.scrollTop;
     const focused = list === document.activeElement;
-    const top = focused && visibleInList(list)
-      ? list.getBoundingClientRect().top : null;
+    // Clicking plain text or tapping a header can leave focus on the body.
+    // In that case follow just the list with the most visible content.
+    const box = list?.getBoundingClientRect();
+    if (box && document.activeElement === document.body) {
+      const height = Math.min(innerHeight, box.bottom) - Math.max(0, box.top);
+      if (height > reading.height) {
+        reading.height = height;
+        reading.list = list;
+      }
+    }
+    const follow = focused && visibleInList(list);
     return details => {
       details.querySelector(".airClients").replaceWith(panel);
       if (list) list.scrollTop = scroll;
       if (focused) list.focus({ preventScroll: true });
       // Follow a moving AP without snapping a partly visible list into view.
-      if (top !== null) window.scrollBy(0, list.getBoundingClientRect().top - top);
+      if (follow || (list && reading.list === list))
+        window.scrollBy(0, list.getBoundingClientRect().top - box.top);
     };
   }
 
@@ -665,8 +675,10 @@ function createAirtime() {
     const index = found.findLastIndex(r => retained.has(r.key));
     if (index >= limit) limit = (Math.floor(index / batch) + 1) * batch;
     const previous = $("airRows").firstElementChild;
+    const reading = { height: 0 };
     refreshButtons($("airRows"), found.slice(0, limit).map(row).join("") ||
-      '<p class="hint">No matching senders.</p>', { restore: preserveClients, keepPosition: true });
+      '<p class="hint">No matching senders.</p>',
+      { restore: details => preserveClients(details, reading), keepPosition: true });
     if (active && !active.button.isConnected) setReveal(null);
     // Replaced rows receive native toggle events when reopened.
     if (previous === $("airRows").firstElementChild)
@@ -682,6 +694,8 @@ function createAirtime() {
     rows();
   };
   $("airRows").onclick = (e) => {
+    // Safari can dispatch a click without giving the button focus.
+    e.target.closest(".airClients .addressMask")?.focus({ preventScroll: true });
     const key = e.target.closest("button")?.dataset.sender;
     if (key && !streamer) {
       const sender = ranked.find((r) => r.key === key);

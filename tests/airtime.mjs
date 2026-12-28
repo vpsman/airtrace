@@ -440,6 +440,14 @@ try {
   assert.equal(await p.locator(".airWinner .airMasked").count(), 1);
   assert.match(await p.innerText(".airWinner h2"), /^Sender \d+$/);
   await p.evaluate(() => {
+    labels["ap-02:00:00:00:00:01"] = "Studio 192.168.1.12 (020000000001)";
+    labels["ap-02:00:00:00:00:02"] = "Coffee 123456789012 (02:00:00:00:00:02)";
+    airtime.draw();
+  });
+  assert.deepEqual(await rows.locator(".airIdentity b").allTextContents(),
+    ["Studio 192.168.1.12", "Coffee 123456789012"]);
+  assert.doesNotMatch(await p.innerHTML("#airtime"), /020000000001|02:00:00:/);
+  await p.evaluate(() => {
     labels["ap-02:00:00:00:00:01"] = "Workshop";
     labels["ap-02:00:00:00:00:02"] = "Office (west)";
     airtime.draw();
@@ -537,6 +545,9 @@ try {
   assert.doesNotMatch(await p.innerHTML("#airtime"), /02:00:00:/);
   assert.equal(posts.length, 1, "Re-sort the same client report when the metric changes");
   const lastMask = clients.locator(".addressMask").last();
+  // Simulate a browser that doesn't automatically focus clicked buttons.
+  await lastMask.evaluate(el =>
+    el.addEventListener("mousedown", e => e.preventDefault(), { once:true }));
   await lastMask.click();
   const position = () => clients.evaluate(panel => [
     panel.querySelector("ol")?.scrollTop, document.activeElement === panel.querySelector("li:last-child button"),
@@ -664,10 +675,13 @@ try {
   // across another batch boundary, without pulling focus back into the list.
   await clients.locator(".airClientHead").click();
   assert(await list.evaluate(el => !el.closest("details").matches(":focus-within")));
+  await list.evaluate(el => el.scrollIntoView({block:"center"}));
+  const readingTop = await listTop();
   ahead = 50;
   reportNow += 60000;
   await advance();
   await p.waitForSelector("#airRows details[open] summary .airRank:text-is('51')");
+  assert(Math.abs(await listTop() - readingTop) < 1);
   assert.equal(await clients.locator("li").count(), 39);
   assert(await list.evaluate(el => !el.closest("details").matches(":focus-within")));
   ahead = 0;

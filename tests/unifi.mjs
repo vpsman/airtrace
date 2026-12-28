@@ -494,7 +494,7 @@ try {
   await second.close();
   await p.waitForFunction(() => !syncing);
   assert(await p.evaluate(() => manageRoaming("status")));
-  await cancelChange(p.locator("#roamApply"), /upload totals for removed clients and APs/);
+  await cancelChange(p.locator("#roamApply"), /clients or APs left out will lose their saved upload totals/);
   assert.deepEqual(inventory, reduced);
   p.once("dialog", dialog => dialog.accept());
   await p.click("#roamApply");
