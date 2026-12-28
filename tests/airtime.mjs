@@ -190,8 +190,13 @@ try {
     ["Desk PAN=A132 NWK=8273", "8273", "Desk"],
     ["Desk (PAN A132, NWK 8273)", "8273", "Desk"],
     ["Lamp PAN A132/8273x", "8273", "Lamp x"],
+    ["Desk ABCD/BEEF", "8273", "Desk"],
+    ["Desk PAN 1920/1080", "8273", "Desk"],
+    ["00:12 4B:00:01:02 plug", "8273", "plug"],
+    ["Office 12 DE:00:00:00:00:02", "8273", "Office 12"],
     ...["Coffee / Beef", "Cafe / Beef", "Coffee / Cafe area", "Decade / 2024", "Camera 12.06.24 10.15.30",
-      "Screen 1920x1080"].map(name => [name, "8273", name]),
+      "Screen 1920x1080", "TV 1920/1080", "Season 2024/2025", "Cafe / 2024",
+      "2024 / Cafe", "Room 1201/1202"].map(name => [name, "8273", name]),
     ["Laptop_02_00_00_00_00_02", "02:00:00:00:00:02", "Laptop"],
     ["Bed [DE:00:00:00:00:02]", "1234", "Bed"],
     ...["DE0000000002", "ab1234567890", "BCDDC2123458", "ACDE48001122",
@@ -207,9 +212,15 @@ try {
   assert.deepEqual(await p.evaluate(examples => examples.map(([name, id]) =>
     streamName(name, "Hidden", id)), cases), cases.map(([, , expected]) => expected));
   for (const name of ["Desk 1234 / 8273", "DeskA132/8273", "Desk0x8273", "Desk0xA132/0x8273"]) {
-    assert.equal(await p.evaluate(name => streamerTitle(
-      {channel:15, id:"1234/8273"}, {name, device:{ieee:"00124B0001020304"}},
-    ), name), "Desk", name);
+    // The observed address can itself be the IEEE. In that case use the
+    // inventory's short address when stripping identifiers from the name.
+    assert.deepEqual(await p.evaluate(name => {
+      const ieee = "00124B0001020304";
+      return [
+        streamerTitle({channel:15, id:"1234/8273"}, {name, device:{ieee}}),
+        streamerTitle({channel:15, id:"1234/" + ieee}, {name, device:{ieee, nwk:"8273"}}),
+      ];
+    }, name), ["Desk", "Desk"], name);
   }
   await p.evaluate(() => {
     for (const key of ["15-A132/8273", "0-DE:00:00:00:00:01", "ap-02:00:00:00:00:01", "client-02:00:00:00:00:02"])

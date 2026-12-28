@@ -133,8 +133,7 @@ function streamName(value, fallback, address, nwk) {
       if (id.length === 16 || id.toUpperCase() === short) return "";
       if (/[\p{L}\p{N}]/u.test(name[offset - 1] || "") ||
           /[\p{L}\p{N}]/u.test(name[offset + pair.length] || "") ||
-          /^[a-f]{4}\s*\/\s*[a-f]{4}$/i.test(pair) ||
-          (/^\d{4}\s*\/\s*\d{4}$/.test(pair) && /\s/.test(pair))) return pair;
+          pair.split("/").every(part => /^(?:[A-F]?[a-f]+|\d+)$/.test(part.trim()))) return pair;
       return "";
     },
   );
@@ -150,7 +149,10 @@ function streamName(value, fallback, address, nwk) {
   // Match complete 6- or 8-octet tokens before the fallback for addresses
   // attached to text. Otherwise "Office-" contributes an extra "ce-" octet.
   clean = clean
-    .replace(/(?<![a-z\d])(?:0x)?[a-f\d]{2}([:_.\s-])(?:[a-f\d]{2}\1){4}(?:(?:[a-f\d]{2}\1){2})?[a-f\d]{2}(?![a-z\d])/gi, "")
+    // Mixed separators are possible in pasted addresses. Require a hex
+    // letter for those, so "12.06.24 10.15.30" remains a timestamp.
+    .replace(/(?<![a-z\d])(?:0x)?[a-f\d]{2}(?:[:_.\s-][a-f\d]{2}){5}(?:(?:[:_.\s-][a-f\d]{2}){2})?(?![a-z\d]|[:_.\s-][a-f\d]{2}\b)/gi,
+      token => /[a-f]/i.test(token) || new Set(token.match(/[:_.\s-]/g)).size === 1 ? "" : token)
     .replace(/(?:0x)?(?:[a-f\d]{2}[:_-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}/gi, "")
     .replace(/(?<![\p{L}\p{N}])(?:(?:PAN|NWK)[\s:=_-]+(?:0x)?|0x)[a-f\d]{4}(?![\p{L}\p{N}])/giu, "")
     .replace(/(?<!\d)0x([a-f\d]{4})(?![a-f\d])/gi, (token, id) => id.toUpperCase() === short ? "" : token)
@@ -176,7 +178,7 @@ function streamerTitle(r, label, index) {
   const alias = senderAlias(r);
   return label && label.tag !== "Advertised name"
     ? streamName(label.name, alias, label.device?.ieee || radioAddress(r, index),
-        r.id.split("/")[1] || label.device?.nwk)
+        radioId(r.id.split("/")[1], 4) || label.device?.nwk)
     : alias;
 }
 function radioAddress(r, index = identities) {
