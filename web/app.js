@@ -143,6 +143,14 @@ function streamName(value, fallback, address, nwk) {
       return "";
     },
   );
+  // A MAC written in octets has no four-digit group before the slash.
+  // Strip only this device's short suffix, leaving bare label text alone.
+  if (short.length === 4 && clean.includes("/")) {
+    clean = clean.replace(
+      /((?:[a-f\d]{2}[:_.\s-]){5,7}[a-f\d]{2})\s*\/\s*(?:NWK[\s:=_-]+)?(?:0x)?([a-f\d]{4})(?![a-f\d]|(?:[:_.\s-][a-f\d]{4}){2})/gi,
+      (pair, mac, id) => id.toUpperCase() === short ? mac + " " : pair,
+    );
+  }
   // Prefer an exact match, even if the sender's address touches its name.
   const compact = address?.replace(/[:.-]/g, "");
   const known = /^[a-f\d]{12}(?:[a-f\d]{4})?$/i.test(compact);
