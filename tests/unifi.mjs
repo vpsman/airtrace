@@ -440,6 +440,22 @@ try {
     Object.defineProperty(document, "hidden", { get: () => true });
   });
   await p.bringToFront();
+  const cancelChange = async (control, warning) => {
+    const changes = () => requests.filter(r => r.body.action !== "status").length;
+    const before = changes();
+    let message;
+    p.once("dialog", dialog => {
+      message = dialog.message();
+      return dialog.dismiss();
+    });
+    await control.click();
+    assert.match(message, warning);
+    assert.equal(changes(), before);
+    assert.equal(await p.evaluate(() => ownerSession()), restarted);
+  };
+  await cancelChange(p.locator("#discoverToggle"), /discovery upload totals/);
+  assert.equal(discovery, true);
+  p.once("dialog", dialog => dialog.accept());
   await p.click("#discoverToggle");
   await p.waitForFunction(() => !remoteRoaming.discover && !syncing);
   assert.equal(requests.findLast((r) => r.body.action === "discovery").body.discover, false);
@@ -473,10 +489,16 @@ try {
   assert.doesNotMatch(await second.textContent("#roamStatus"), /Applying changes clears/);
   canDiscover = false;
   assert(await second.evaluate(() => manageRoaming("status")));
-  assert.match(await second.textContent("#roamStatus"), /Applying changes clears/);
+  assert.match(await second.textContent("#roamStatus"), /Applying changes clears.*upload totals/);
   canDiscover = true;
   await second.close();
-  assert(await p.evaluate(() => manageRoaming("set")));
+  await p.waitForFunction(() => !syncing);
+  assert(await p.evaluate(() => manageRoaming("status")));
+  await cancelChange(p.locator("#roamApply"), /upload totals for removed clients and APs/);
+  assert.deepEqual(inventory, reduced);
+  p.once("dialog", dialog => dialog.accept());
+  await p.click("#roamApply");
+  await p.waitForFunction(() => !syncing && remoteRoaming.aps.length === 2);
   assert.deepEqual(inventory, originalInventory);
   assert(!(await p.locator("#discoveryList").isVisible()));
   assert.doesNotMatch(await p.textContent("#ranking"), /02:00:00:00:00:09/);
@@ -506,6 +528,12 @@ try {
       ).networks.UniFi.links["02:00:00:00:00:01"].previous.endsWith(":02"),
     ),
   );
+  // Cancelling must preserve both the server session and local connections.
+  for (const control of [unifiClear, p.locator("#linkClear"), p.locator("#roamToggle")]) {
+    await cancelChange(control, /deletes all private client upload history/);
+    assert(await p.evaluate(() => !!saved.UniFi.links["02:00:00:00:00:01"]));
+  }
+  p.once("dialog", dialog => dialog.accept());
   await p.click("#roamToggle");
   await p.waitForFunction(() => !roamSession);
   await p.click("[data-page=monitor]");

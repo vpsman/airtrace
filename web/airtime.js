@@ -428,15 +428,15 @@ function createAirtime() {
           <small>${coverage}${air ? number(c.count) + " frames" : c.us ? duration(c.us) : "Untimed"}</small></span>
       </li>`;
     }).join("");
-    // Keep the scrollable list itself focused for PageDown. When a visible
-    // keyboard target changes rank, follow the same client instead of its slot.
+    // Keep list focus for PageDown. Follow a visible, focused client through
+    // a rank change whether it was selected by pointer or keyboard.
     let list = panel.querySelector("ol");
     if (!list) {
       panel.innerHTML = '<div></div><div role="status"></div><ol aria-label="Ranked clients" tabindex="0"></ol>';
       list = panel.querySelector("ol");
     }
     const scroll = list.previousScroll ?? list.scrollTop;
-    const focused = list.querySelector("button:focus-visible");
+    const focused = list.querySelector("button:focus");
     const follow = focused && visibleInList(focused, list);
     const showing = active && panel.contains(active.button);
     panel.firstElementChild.innerHTML = heading + `<p>Uploads to this AP only · Shares exclude AP transmissions${report.discover ? "" : " · Saved pairs only"}.${expiry}</p>`;
@@ -656,13 +656,14 @@ function createAirtime() {
     $("airCount").textContent = query ? found.length + " of " + ranked.length :
       senderCount > ranked.length ? ranked.length + " of " + number(senderCount) : number(senderCount);
     search.placeholder = senderCount > ranked.length ? "Search top " + ranked.length : "Find sender";
-    // Keep a focused sender in the rendered batch when it slips down the
-    // ranking. Search and period changes still reset the list normally.
-    const focused = document.activeElement.closest("#airRows details")?.querySelector("summary");
-    if (focused) {
-      const index = found.findIndex(r => r.key === focused.dataset.section);
-      if (index >= limit) limit = (Math.floor(index / batch) + 1) * batch;
-    }
+    // Reading an open panel doesn't require keeping a control focused.
+    // Extend the rendered rows, without moving focus or changing the filter.
+    const retained = new Set(Array.from(
+      $("airRows").querySelectorAll("details:is([open], :focus-within) > summary"),
+      summary => summary.dataset.section,
+    ));
+    const index = found.findLastIndex(r => retained.has(r.key));
+    if (index >= limit) limit = (Math.floor(index / batch) + 1) * batch;
     const previous = $("airRows").firstElementChild;
     refreshButtons($("airRows"), found.slice(0, limit).map(row).join("") ||
       '<p class="hint">No matching senders.</p>', { restore: preserveClients, keepPosition: true });

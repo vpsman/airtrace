@@ -1576,7 +1576,7 @@ function roamStatus() {
         "Unsaved changes · " + count(clients.length, "client") + " · " + count(aps.length, "AP"),
       );
     if (changed && remote.can_discover === false)
-      parts.push("No discovery receivers configured. Applying changes clears any saved discovery preference and discovered clients.");
+      parts.push("No discovery receivers configured. Applying changes clears discovery settings, discovered clients and their discovery upload totals.");
   } else {
     parts.push(
       roamSession
@@ -1767,15 +1767,32 @@ function syncRoaming() {
     roamSession = ownerSession();
   if (roamSession) return manageRoaming("status");
 }
-async function stopRoaming() {
+function confirmTrackingStop(action = "Stop Wi-Fi tracking") {
+  return !roamSession || !remoteRoaming?.active ||
+    confirm(action + "? This deletes all private client upload history.");
+}
+async function stopRoaming(action) {
   if (syncing || startPending())
     throw Error("Wait for tracking ownership to be confirmed before clearing connections.");
+  if (!confirmTrackingStop(action)) return false;
   if (roamSession && !(await manageRoaming("stop")))
     throw Error(roamError?.message || "Could not confirm stop. Retry before clearing connections.");
+  return true;
 }
-$("roamToggle").onclick = () => manageRoaming(roamSession ? "stop" : "start");
-$("roamApply").onclick = () => manageRoaming("set");
-$("discoverToggle").onclick = () => manageRoaming("discovery");
+$("roamToggle").onclick = () => {
+  if (!roamSession) return manageRoaming("start");
+  if (confirmTrackingStop()) return manageRoaming("stop");
+};
+$("roamApply").onclick = () => {
+  const discovery = remoteRoaming?.can_discover === false
+    ? " This also clears discovered clients and their discovery upload totals." : "";
+  if (confirm("Apply this inventory? This deletes saved upload totals for removed clients and APs." + discovery))
+    return manageRoaming("set");
+};
+$("discoverToggle").onclick = () => {
+  if (!remoteRoaming?.discover || confirm("Turn off discovery? This deletes discovered clients and their discovery upload totals."))
+    return manageRoaming("discovery");
+};
 setInterval(syncRoaming, 10000);
 document.addEventListener("visibilitychange", syncRoaming);
 window.addEventListener("storage", (e) => {
@@ -2192,7 +2209,7 @@ $("linkFile").onchange = async (e) => {
 $("linkClear").onclick = async () => {
   if (demo || streamer || !saved.UniFi) return;
   try {
-    await stopRoaming();
+    if (!(await stopRoaming("Clear saved connections and stop Wi-Fi tracking"))) return;
     commitNetworks({ ...saved, UniFi: { devices: saved.UniFi.devices } });
     $("linkMessage").textContent =
       "Connection history cleared. Device names kept.";
@@ -4040,7 +4057,8 @@ function commitNetworks(next) {
 }
 async function saveNetwork(src, data, suffix = "") {
   try {
-    if (src === "UniFi" && !data) await stopRoaming();
+    if (src === "UniFi" && !data &&
+        !(await stopRoaming("Clear the UniFi import and stop Wi-Fi tracking"))) return;
     commitNetworks({ ...saved, [src]: data });
     if ($("panSettings").open) loadPanFields(true);
     $("importStatus").textContent = data?.devices?.length

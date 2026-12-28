@@ -550,16 +550,17 @@ try {
   assert.deepEqual(await position(), initial);
   assert.equal(posts.length, 1);
   await p.keyboard.press("Escape");
-  const advance = async minutes => p.evaluate(async minutes => {
+  let elapsed = 0;
+  const advance = () => p.evaluate(async minutes => {
     const clock = Date.now;
     Date.now = () => clock() + minutes * 60000;
     try { await airtime.refresh(); } finally { Date.now = clock; }
-  }, minutes);
+  }, elapsed += 2);
   const nextClients = () => p.waitForRequest(r => r.url().endsWith("/api/wifi/roaming") &&
     r.postDataJSON().action === "clients");
   reportNow += 60000;
   const background = nextClients();
-  await advance(2);
+  await advance();
   await background;
   assert.deepEqual(await position(), initial);
   // A refresh between pointer down and up must not eat the conceal click.
@@ -585,7 +586,7 @@ try {
   await list.evaluate(el => el.scrollTop = 400);
   crossHour = true;
   reportNow += 60000;
-  await advance(4);
+  await advance();
   await p.waitForFunction(t => document.getElementById("airDates").textContent.startsWith(
     dateTime(t).slice(0,-3)), now);
   await clients.locator("li").first().waitFor();
@@ -599,7 +600,7 @@ try {
   assert(await lastMask.evaluate(el => el.matches(":focus-visible")));
   promote = true;
   reportNow += 60000;
-  await advance(6);
+  await advance();
   await p.waitForFunction(token => {
     const button = document.querySelector(".airClients li:first-child button");
     return button?.dataset.reveal === token && button === document.activeElement;
@@ -608,10 +609,26 @@ try {
     const box = el.getBoundingClientRect(), list = el.closest("ol").getBoundingClientRect();
     return box.top >= list.top - 1 && box.bottom <= list.bottom + 1;
   }));
+  // Follow the same client back down after a pointer click, too.
+  await list.focus();
+  await masksByRank.first().click();
+  assert(await masksByRank.first().evaluate(el => el.matches(":focus:not(:focus-visible)")));
+  promote = false;
+  reportNow += 60000;
+  await advance();
+  await p.waitForFunction(token => {
+    const button = document.querySelector(".airClients li:last-child button");
+    return button?.dataset.reveal === token && button === document.activeElement;
+  }, clientToken);
+  assert(await lastMask.evaluate(el => {
+    const box = el.getBoundingClientRect(), list = el.closest("ol").getBoundingClientRect();
+    return box.top >= list.top - 1 && box.bottom <= list.bottom + 1;
+  }));
+  await p.keyboard.press("Escape");
   // If the station disappears, the keyboard stays in its client list.
   removeClient = true;
   reportNow += 60000;
-  await advance(8);
+  await advance();
   await p.waitForFunction(() => document.querySelectorAll(".airClients li").length === 39);
   assert(await list.evaluate(el => el.matches(":focus-visible")));
   // A focused list follows its AP past the first 25 rows, even when the
@@ -621,7 +638,7 @@ try {
   const beforeRerank = await listTop();
   ahead = 25;
   reportNow += 60000;
-  await advance(10);
+  await advance();
   await p.waitForSelector("#airRows details[open] summary .airRank:text-is('26')");
   assert.equal(await rows.count(), 27);
   assert(await p.isHidden("#airMore"));
@@ -639,33 +656,44 @@ try {
   assert(beforeRefresh < 0 && beforeRefresh > -100);
   const refreshed = nextClients();
   reportNow += 60000;
-  await advance(11);
+  await advance();
   await refreshed;
   assert(Math.abs(await listTop() - beforeRefresh) < 1);
   await p.setViewportSize(viewport);
+  // Other browsers may leave focus outside an open AP. Keep it expanded
+  // across another batch boundary, without pulling focus back into the list.
+  await clients.locator(".airClientHead").click();
+  assert(await list.evaluate(el => !el.closest("details").matches(":focus-within")));
+  ahead = 50;
+  reportNow += 60000;
+  await advance();
+  await p.waitForSelector("#airRows details[open] summary .airRank:text-is('51')");
+  assert.equal(await clients.locator("li").count(), 39);
+  assert(await list.evaluate(el => !el.closest("details").matches(":focus-within")));
   ahead = 0;
   removeClient = false;
   reportNow += 60000;
-  await advance(12);
+  await advance();
   await p.waitForFunction(() => document.querySelectorAll(".airClients li").length === 40);
   // Keep the scroll container focused through a transient error and recovery.
+  await list.focus();
   await list.evaluate(el => el.scrollTop = 400);
   failure = 500;
   reportNow += 60000;
-  await advance(14);
+  await advance();
   await clients.locator('[role="status"]').waitFor();
   assert.equal(await clients.locator("li").count(), 40);
   assert(await list.evaluate(el => el === document.activeElement && el.scrollTop === 400));
   failure = 0;
   reportNow += 60000;
-  await advance(16);
+  await advance();
   await clients.locator('[role="status"]').waitFor({state:"hidden"});
   assert(await list.evaluate(el => el === document.activeElement && el.scrollTop === 400));
   failure = 409;
   reportNow += 60000;
   const accessCheck = p.waitForRequest(r => r.url().endsWith("/api/wifi/roaming") &&
     r.postDataJSON().action === "status");
-  await advance(18);
+  await advance();
   await clients.locator("ol").waitFor({state:"hidden"});
   assert.match(await clients.innerText(), /Checking Wi-Fi tracking access/);
   await accessCheck;
@@ -720,7 +748,7 @@ try {
   await p.waitForSelector('.airWinner .airMasked:has-text("Loading")');
   swapLeader = true;
   reportNow += 60000;
-  await advance(20);
+  await advance();
   assert.notEqual(await winner.getAttribute("data-reveal"), oldToken);
   await (await lateReveal.promise).fulfill({ json: "Old name" });
   await p.waitForLoadState("networkidle");
