@@ -584,6 +584,10 @@ function positionWifiWidth() {
   if (control.contains(focused)) focused.focus({ preventScroll: true });
 }
 compactTools.addEventListener("change", positionWifiWidth);
+$("dismissWifiWidthError").onclick = () => {
+  $("wifiWidthError").hidden = true;
+  $("wifiWidth").querySelector('[aria-pressed="true"]').focus();
+};
 $("wifiWidth").onclick = (event) => {
   const button = event.target.closest("button");
   if (!button || button.value === profile.preferences.wifiWidth) return;
@@ -592,13 +596,13 @@ $("wifiWidth").onclick = (event) => {
       preferences: { ...profile.preferences, wifiWidth: button.value },
     });
   } catch {
-    $("notice").textContent = "Unable to save Wi-Fi width. Check your browser profile and storage.";
-    $("notice").hidden = false;
+    $("wifiWidthError").hidden = false;
     return;
   }
   refreshWifiWidth();
 };
 function refreshWifiWidth() {
+  $("wifiWidthError").hidden = true;
   for (const button of $("wifiWidth").children)
     button.setAttribute("aria-pressed", button.value === profile.preferences.wifiWidth);
   if (wifiSelected()) {

@@ -192,7 +192,28 @@ try {
   assert(await p.isHidden("#liveInterval"));
   const selectedWidth = () => p.getAttribute("#wifiWidth [aria-pressed=true]", "value");
   assert.equal(await selectedWidth(), "20");
+  // A healthy status poll must not dismiss a profile storage failure.
+  const failWidthSave = () => p.evaluate(() => {
+    const save = Profiles.save;
+    try {
+      Profiles.save = () => { throw new DOMException("Full", "QuotaExceededError"); };
+      document.querySelector('#wifiWidth [value="10"]').click();
+    } finally {
+      Profiles.save = save;
+    }
+  });
+  const widthError = p.getByText(/Unable to save Wi-Fi width/);
+  await failWidthSave();
+  await p.waitForResponse(r => r.url().includes("/api/status?") && r.ok());
+  await p.waitForFunction(() => !busy);
+  assert(await widthError.isVisible());
+  assert.equal(await selectedWidth(), "20");
+  await p.click("#dismissWifiWidthError");
+  assert(await widthError.isHidden());
+  await failWidthSave();
+  assert(await widthError.isVisible());
   await p.click('#wifiWidth [value="10"]');
+  assert(await widthError.isHidden());
   await p.click("#channelsList [data-range=wifi6]");
   assert.deepEqual(await p.evaluate(() => span()), [640, 840]);
   assert.equal(await p.locator("#channelGuide .wifi button").count(), 3);
