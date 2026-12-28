@@ -72,6 +72,13 @@ test("Wi-Fi storage failure, dismissal and retry", async (t) => {
   assert.equal(await selectedWidth(p), "10");
   assert.match(await p.innerText("#channelHint"), /10 MHz Wi-Fi/);
   assert.equal(await p.evaluate(() => storedWifiWidth()), 20);
+  // Restoring from cache must preserve a tab-only choice and its warning.
+  await p.evaluate(() => {
+    dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    dispatchEvent(new StorageEvent("storage", { key: wifiWidthKey, newValue: "20" }));
+  });
+  assert.equal(await selectedWidth(p), "10");
+  assert(await widthError.isVisible());
   await p.locator("#dismissWifiWidthError").press("Enter");
   assert(await widthError.isHidden());
   assert(await p.evaluate(() => document.activeElement.matches("#wifiWidth [aria-pressed=true]")));
@@ -88,6 +95,39 @@ test("Wi-Fi storage failure, dismissal and retry", async (t) => {
   await p.click('#wifiWidth [value="10"]');
   assert(await widthError.isHidden());
   assert.equal(await p.evaluate(() => storedWifiWidth()), 10);
+
+  // Once another tab saves the same choice, the warning is no longer true.
+  await p.click('#wifiWidth [value="20"]');
+  await failWidthSave();
+  assert(await widthError.isVisible());
+  const other = await p.context().newPage();
+  await other.goto(url);
+  await other.click("[data-page=channels]");
+  await other.click('#wifiWidth [value="10"]');
+  await widthError.waitFor({ state: "hidden" });
+  assert.equal(await selectedWidth(p), "10");
+  assert.equal(await p.evaluate(() => storedWifiWidth()), 10);
+});
+
+test("A cached Monitor picks up newer Wi-Fi settings before storage events arrive", async (t) => {
+  const p = await newPage(t);
+  await p.goto(url);
+  await p.waitForSelector(".rx");
+  await p.selectOption("#range", "wifi6");
+  // The server uses no-store, so simulate restoring a frozen page. Writing
+  // from this document changes storage without delivering a storage event.
+  await p.evaluate(() => {
+    localStorage.setItem(wifiWidthKey, "5");
+    dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+  assert.equal(await selectedWidth(p), "5");
+  assert.match(await p.innerText("#wifiWindow"), /2434\.5–2439\.5 MHz/);
+  // The browser can also restore the menu without changing the saved width.
+  await p.evaluate(() => {
+    range.value = "wifi1";
+    dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+  assert.match(await p.innerText("#wifiWindow"), /2409\.5–2414\.5 MHz/);
 });
 
 test("Wi-Fi windows, cross-tab focus and map dragging", async (t) => {

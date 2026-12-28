@@ -568,7 +568,7 @@ const range = $("range");
 // Older tabs reject unknown profile fields and can overwrite newer edits.
 // Keep this display preference independent of profile saves and restores.
 const wifiWidthKey = "airtrace.wifiWidth";
-let wifiWidth;
+let wifiWidth, savedWidthAtFailure;
 function storedWifiWidth() {
   try {
     const value = localStorage.getItem(wifiWidthKey);
@@ -577,11 +577,16 @@ function storedWifiWidth() {
     return 20;
   }
 }
+function syncStoredWifiWidth() {
+  // Keep a tab-only choice if storage hasn't changed since the failed write.
+  const stored = storedWifiWidth();
+  if (stored !== savedWidthAtFailure) refreshWifiWidth(stored);
+}
 if (!demo) {
   window.addEventListener("storage", (event) => {
     if (event.key !== wifiWidthKey && event.key !== null) return;
     // Read the latest value in case a queued event predates our own write.
-    refreshWifiWidth(storedWifiWidth());
+    syncStoredWifiWidth();
   });
 }
 const wifiSelected = () => range.value.startsWith("wifi");
@@ -599,12 +604,15 @@ function updateWifiWidthVisibility() {
   const visible = page === "monitor" ? wifiSelected() :
     page === "channels" && $("protocol").value === "Wi-Fi";
   $("wifiWidth").hidden = !visible;
-  $("wifiWidthError").hidden = true;
+  if (!visible) $("wifiWidthError").hidden = true;
 }
 // Back can restore the menu without firing change, after the demo has drawn.
-window.addEventListener("pageshow", () => {
+window.addEventListener("pageshow", (event) => {
   updateWifiWidthVisibility();
-  if (info && page === "monitor") renderSpectrum();
+  const previousWidth = wifiWidth;
+  if (event.persisted && !demo) syncStoredWifiWidth();
+  // A changed width already redrew the restored channel.
+  if (info && page === "monitor" && previousWidth === wifiWidth) renderSpectrum();
 });
 function dismissWifiWidthError() {
   if (document.activeElement === $("dismissWifiWidthError"))
@@ -619,10 +627,13 @@ $("wifiWidth").onclick = (event) => {
   // Apply locally even when the browser is out of storage. Clicking the
   // selected width again retries a failed save.
   refreshWifiWidth(width);
-  if (demo || width === storedWifiWidth()) return;
+  if (demo) return;
+  const stored = storedWifiWidth();
+  if (width === stored) return;
   try {
     localStorage.setItem(wifiWidthKey, button.value);
   } catch {
+    savedWidthAtFailure = stored;
     $("wifiWidthError").hidden = false;
     $("wifiWidthMessage").textContent =
       `Unable to save Wi-Fi width. ${width} MHz applies only in this tab. Check browser storage and select it again to retry.`;
@@ -630,6 +641,8 @@ $("wifiWidth").onclick = (event) => {
   }
 };
 function refreshWifiWidth(width) {
+  savedWidthAtFailure = undefined;
+  // A successful save in another tab can resolve our warning without a redraw.
   if (width === wifiWidth) return dismissWifiWidthError();
   wifiWidth = width;
   for (const button of $("wifiWidth").children)
