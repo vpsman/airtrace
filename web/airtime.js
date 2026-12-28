@@ -117,8 +117,9 @@ function createAirtime() {
     draw();
   };
 
-  // Compare equivalent spellings without changing the broadcast text on screen.
-  const comparable = text => text.normalize("NFC").toLowerCase();
+  // Compare compatibility spellings without rewriting display text. Uppercase
+  // after lowercasing unifies both Greek sigmas and expands both forms of ß.
+  const comparable = text => text.normalize("NFKD").toLowerCase().toUpperCase();
 
   function identify(r, pans) {
     if (r.audio) {
@@ -130,7 +131,8 @@ function createAirtime() {
     }
     const label = lookup(r, pans, data);
     const ssid = r.wifi === "ap" && r.ssid;
-    const repeatsSSID = streamer && ssid && label && comparable(label.name).includes(comparable(ssid));
+    const repeatsSSID = streamer && ssid && label &&
+      (label.name.includes(ssid) || comparable(label.name).includes(comparable(ssid)));
     r.name = streamer ? streamerTitle(r, repeatsSSID ? null : label)
       : label?.name || ssid || displayId(r);
     r.key = rowKey(r);
@@ -169,7 +171,8 @@ function createAirtime() {
         timed < frames ? " Untimed frames contribute counts only." : "") +
       (data.wifi_dropped ? " Receiver limits dropped " + number(data.wifi_dropped) + " more." : "") +
       (data.wifi_timing_errors ? " Ignored " + number(data.wifi_timing_errors) +
-        (data.wifi_timing_errors === 1 ? " invalid timing record." : " invalid timing records.") : "");
+        (data.wifi_timing_errors === 1 ? " invalid timing record." : " invalid timing records.") : "") +
+      " Wi-Fi 6 (802.11ax) and multi-stream frames are outside receiver coverage.";
     senderCount = candidates.length + sum(others.map((r) => r.senders));
     ranked = candidates.slice(0, data.limit);
     ranked.forEach((r, i) => {

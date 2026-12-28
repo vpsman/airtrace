@@ -16,6 +16,7 @@ try {
   assert.equal(await p.innerText("#airPeriod [aria-pressed=true]"), "7d");
   assert.equal(await rows.count(), 15);
   assert.match(await p.innerText("#airWifi"), /frames timed/);
+  assert.match(await p.innerText("#airWifi"), /Wi-Fi 6 .*multi-stream frames/);
   assert.match(await p.innerText("#airRows"), /Wi-Fi AP/);
   assert.match(await p.innerText("#airRows"), /Wi-Fi client/);
   assert.equal(await p.innerText(".airWinner h2"), "Desk lamp");
@@ -141,14 +142,19 @@ try {
     assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker|Garden Wi-Fi/i);
     assert.equal(await p.locator("#airRows button").count(), 0);
   }
-  // A saved label and broadcast name can encode the same accent differently.
+  // Accents, word-final sigma and compatibility spellings in saved AP labels.
   await p.evaluate(() => {
     labels["ap-02:00:00:00:00:01"] = "Upstairs CAFE\u0301";
+    labels["ap-02:00:00:00:00:03"] = "Upstairs ΦΩΣ.AP";
+    labels["ap-02:00:00:00:00:05"] = "Upstairs ＳＴＲＡＳＳＥ";
     const original = api;
     api = async (path, options) => {
       const result = await original(path, options);
-      if (path === "airtime")
+      if (path === "airtime") {
         result.senders.find(r => r.id === "02:00:00:00:00:01").ssid = "Café";
+        result.senders.find(r => r.id === "02:00:00:00:00:03").ssid = "ΦΩΣ";
+        result.senders.find(r => r.id === "02:00:00:00:00:05").ssid = "Straße";
+      }
       return result;
     };
   });
@@ -158,9 +164,12 @@ try {
   for (const metric of ["us", "count"]) {
     await p.click('[data-metric="' + metric + '"]');
     await p.focus(".airBars button");
-    assert.doesNotMatch((await p.innerHTML("#airtime")).normalize(), /Upstairs|Café/i);
-    await p.fill("#airSearch", "cafe\u0301");
-    assert.equal(await rows.count(), 0);
+    assert.equal(await rows.locator(".airMasked").count(), 3);
+    assert.doesNotMatch((await p.innerHTML("#airtime")).normalize("NFKC"), /Upstairs|Café|ΦΩΣ|Straße|Strasse/i);
+    for (const query of ["cafe\u0301", "φως", "strasse"]) {
+      await p.fill("#airSearch", query);
+      assert.equal(await rows.count(), 0);
+    }
     await p.fill("#airSearch", "");
   }
   // A direct link has no live stream to supply the imported network's channel.
