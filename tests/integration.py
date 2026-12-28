@@ -656,6 +656,8 @@ def run():
             assert upload["count"] > 0 and upload["count"] % 8 == 0
             assert upload["timed"] == (upload["count"] * 6 // 8 if os.getenv("TEST_WIFI_AIRTIME") else 0)
             assert upload["us"] == upload["timed"] * 400
+            assert sum(pair[0] for pair in upload["series"].values()) == upload["count"]
+            assert sum(pair[1] for pair in upload["series"].values()) == upload["us"]
             def visitors():
                 return track(action="clients",ap="02:00:00:00:00:99")["clients"]
             assert list(visitors()) == (["02:00:00:00:00:03"] if discovery else [])

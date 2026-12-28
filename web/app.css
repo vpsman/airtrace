@@ -2738,7 +2738,7 @@ button.airMasked:hover {color:var(--mint)}
 .airMeter b {min-width:6ch;text-align:right}
 .airAmount {font-size:14px}
 .airSpeed,.airFrames,.airChevron {color:#bcc8d8}
-summary .airPattern {height:28px;display:flex;align-items:end;gap:1px}
+summary .airPattern,.airClients .airPattern {--bar-height:28px;height:var(--bar-height);display:flex;align-items:end;gap:1px}
 .airPattern i {flex:1;background:var(--tone);border-radius:1px;opacity:.85}
 .airDetail {padding:8px 22px 16px 68px;gap:8px 22px}
 .airDetail span {overflow-wrap:anywhere}
@@ -2756,7 +2756,7 @@ details[open] .airChevron {transform:rotate(90deg)}
   .airOverview {grid-template-columns:minmax(335px,.9fr) minmax(0,1.55fr);gap:12px}
   #airLegend {gap:10px}
   #airBoard .airGrid {grid-template-columns:22px minmax(0,1.6fr) minmax(140px,2fr) 90px 108px 16px;padding-inline:14px;gap:10px}
-  #airBoard .airPattern,.airFrames {display:none}
+  #airBoard .airGrid .airPattern,.airFrames {display:none}
   .airExtra {display:block}
 }
 @media(max-width:840px) {
@@ -2819,7 +2819,7 @@ details[open] .airChevron {transform:rotate(90deg)}
 .airClients ol {margin:0;padding:0;max-height:330px;overflow:auto}
 .airClients li {
   display:grid;align-items:center;gap:16px;border-top:1px solid var(--line);
-  grid-template-columns:3ch minmax(0,1fr) minmax(130px,1.5fr) minmax(108px,auto);
+  grid-template-columns:3ch minmax(0,1fr) minmax(130px,1.3fr) minmax(108px,.7fr) minmax(120px,1fr);
   padding:10px 0;font:13px var(--mono);color:var(--fg);
 }
 .airClientName {font:600 14px Arial,sans-serif;overflow-wrap:anywhere}
@@ -2827,9 +2827,16 @@ details[open] .airChevron {transform:rotate(90deg)}
 .airClients .addressMask {max-width:100%;text-align:left;min-height:24px}
 .airClients .addressMask[aria-pressed=true] {white-space:normal;overflow-wrap:anywhere}
 .airClientValue {text-align:right;overflow-wrap:anywhere}
+.airClients .airPattern {box-shadow:inset 0 -1px var(--line)}
+/* Keep the whole interval hoverable, including empty and very short bars. */
+.airClients .airPattern i {position:relative}
+.airClients .airPattern i::after {content:"";position:absolute;inset:auto 0 0;height:var(--bar-height)}
+.airClients .airPattern i:hover::after {background:#ffffff26}
+.airClients .airPattern .untimed {height:100%;background:repeating-linear-gradient(-50deg,#ffffff45 0 2px,transparent 2px 5px)}
 @media(max-width:760px) {
   .airClients {margin:0 8px 12px;padding:12px}
   .airClients li {grid-template-columns:3ch minmax(0,1fr) minmax(0,42%);gap:6px 10px}
   .airClients .airMeter {grid-row:2;grid-column:2/-1;display:flex}
   .airClientValue {grid-row:1;grid-column:3}
+  .airClients .airPattern {grid-row:3;grid-column:2/-1}
 }

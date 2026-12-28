@@ -143,6 +143,7 @@
       <div id="workspace">
         <section>
           <div id="airtime" hidden>
+            <p id="airPeriodError" class="hint" role="alert" hidden>Couldn’t save the period in this browser. It applies only in this tab. Select it again to retry.</p>
             <div class="airContext">
               <span id="airScope"></span>
               <span id="airDates"></span>
@@ -183,7 +184,8 @@
             <details class="airHelp">
               <summary>How are senders ranked?</summary>
               <p>Airtime combines decoded 802.15.4 frames, Bluetooth LE advertisements and estimated Wi-Fi beacon and data durations. Share is each sender’s fraction of that total within the selected radio filter. The bars compare senders with the leader.</p>
-              <p>Expand a Wi-Fi AP to rank clients sending to that radio in the selected period. Client shares use tracked uploads only. Each 400 ms window uses the last AP heard from that client. Radios sharing an SSID stay separate. The server stores client totals from new samples. Only the browser managing Wi-Fi tracking can read them.</p>
+              <p>Expand a Wi-Fi AP to rank clients sending to that radio in the selected period. Client shares and graphs use tracked uploads only. Hover over a client’s bars to see interval starts and totals. In Airtime, stripes on a client graph mark uploads without timing. Switch to Frames to see their counts.</p>
+              <p>Each 400 ms window uses the last AP heard from that client. Radios sharing an SSID stay separate. The server stores client totals from new samples. Only the browser managing Wi-Fi tracking can read them.</p>
               <p>Wi-Fi estimates use frame lengths and radio rates. Aggregated frames omit shared overhead. The receiver misses Wi-Fi 6 (802.11ax) transmissions and frames using multiple spatial streams. It listens on a single 20 MHz channel and may miss 40 MHz frames. Busy devices can rank low even when every captured frame has timing. Only timed frames contribute airtime. The Wi-Fi airtime rate uses timing-enabled scans on channels with timed observations.</p>
               <p>Frames includes older and unsupported Wi-Fi observations and wireless audio. Audio counts primary packets and confirmed acknowledgements. Each receiver counts what it hears, so sampling can miss or repeat transmissions. Compare rates on the same channel when listening times differ.</p>
               <p>History starts with the first new sample after upgrading. Times follow your local clock, independent of sweep playback. Each period includes the current partial hour. For example, 24h covers 23 complete hours and the hour in progress. Chart labels mark interval starts. Stripes indicate intervals without samples for the selected metric.</p>
