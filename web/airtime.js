@@ -439,7 +439,9 @@ function createAirtime() {
       if (times && air && !v && r.series[i]?.[0])
         return `<i class="untimed" title="${times[i]} · Untimed"></i>`;
       const title = times ? ` title="${times[i]} · ${v ? amount(v) : "No recorded uploads"}"` : "";
-      return `<i style="height:${v ? 100 * v / peak : 0}%"${title}></i>`;
+      // Even a single upload after a busy interval must remain visible.
+      const style = v ? `height:${100 * v / peak}%;min-height:1px` : "height:0%";
+      return `<i style="${style}"${title}></i>`;
     }).join("");
     return { bars, peakLabel };
   }

@@ -790,10 +790,14 @@ try {
     return route.fulfill({ json: { discover:true, start, clients:{
       ...Object.fromEntries(Array.from({length:removeClient ? 36 : 37}, (_, i) => [
         "02:00:00:00:01:" + i.toString(16).padStart(2, "0"),
-        { count:1, timed:promote && i === 36 ? 1 : 0, us:promote && i === 36 ? 5000 : 0, last:now },
+        promote && i === 36
+          ? { count:50000, timed:50000, us:50000000, last:now, series:{3:[50000,50000000]} }
+          : { count:1, timed:0, us:0, last:now, series:{3:[1,0]} },
       ])),
-      "02:00:00:00:00:11": { count:40, timed:40, us:1000, last:now, series:{0:[32,200],3:[8,800]} },
-      "02:00:00:00:00:12": { count:20, timed:18, us:3000, last:now, series:{0:[2,0],1:[6,2000],3:[12,1000]} },
+      "02:00:00:00:00:11": { count:40001, timed:40001, us:10000100, last:now,
+        series:{0:[32000,2000000],1:[1,100],3:[8000,8000000]} },
+      "02:00:00:00:00:12": { count:20000, timed:18000, us:30000000, last:now,
+        series:{0:[2000,0],1:[6000,20000000],3:[12000,10000000]} },
       "02:00:00:00:00:13": { count:5, timed:0, us:0, last:now, series:{3:[5,0]} },
     } } });
   });
@@ -809,7 +813,10 @@ try {
   assert.equal(await clients.locator("bdi").first().textContent(), "Desk");
   const heights = rank => clients.locator("li").nth(rank - 1).locator(".airPattern i")
     .evaluateAll(bars => bars.map(b => b.style.height));
-  assert.deepEqual(await heights(1), ["100%", "0%", "0%", "25%"]);
+  // A single upload next to a blank interval must survive pixel rounding.
+  const deskHeights = () => clients.locator("li").filter({hasText:"Desk"}).locator(".airPattern i")
+    .evaluateAll(bars => bars.map(b => b.getBoundingClientRect().height));
+  assert.deepEqual(await deskHeights(), [28, 1, 0, 7]);
   assert.deepEqual(await heights(3), ["0%", "0%", "0%", "100%"]);
   await p.click('[data-metric="us"]');
   await clients.locator("bdi").first().filter({hasText:"Living room"}).waitFor();
@@ -817,8 +824,8 @@ try {
   assert.equal(await clients.locator(".airMeter b").first().textContent(), "75%");
   assert.deepEqual(await heights(1), ["", "100%", "0%", "50%"]);
   assert.match(await clientTrend.locator(".untimed").getAttribute("title"), /Untimed/);
-  assert.match(await clientTrend.locator("i").last().getAttribute("title"), /1 ms/);
-  assert.deepEqual(await heights(2), ["25%", "0%", "0%", "100%"]);
+  assert.match(await clientTrend.locator("i").last().getAttribute("title"), /10 s/);
+  assert.deepEqual(await deskHeights(), [7, 1, 0, 28]);
   assert.deepEqual(await heights(3), ["0%", "0%", "0%", ""]);
   const untimedTrend = clients.locator("li").nth(2).locator(".airPattern");
   assert.equal(await untimedTrend.getAttribute("aria-label"), "No timed uploads");
