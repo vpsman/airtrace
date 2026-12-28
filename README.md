@@ -97,7 +97,7 @@ Removing or purging the Debian package leaves the database in place. When retiri
 - The HTTP server accepts `localhost` and literal IP addresses by default. For a DNS name, add `allowed_hosts = ["airtrace.example.invalid"]` above the first TOML section, substituting your exact hostname without scheme, port or wildcard. Restart the server. Only add names you control. These checks limit DNS rebinding. They provide no authentication. Configure any reverse proxy to reject unexpected hostnames before forwarding requests, especially if it rewrites the Host header.
 - Monitor only equipment and networks you are authorised to observe. Optional sender summaries can contain radio addresses, broadcast names and timestamps. The application stores summaries without raw packet payloads or I/Q recordings.
 - Sweeps and hourly sender totals, including radio addresses, follow `retention_days` (14 days by default). Detailed listening windows are kept for about a day. Cleanup runs at startup and hourly, even if all receivers are offline. Optional managed Wi-Fi tracking persists its inventory and most recent observations until stopped.
-- Browser profiles can contain device names, saved Wi-Fi connections, SSIDs, timestamps and a floor plan. Backups are unencrypted. Streamer mode masks selected dashboard details while leaving saved names visible. Review screenshots, logs and exports before sharing them.
+- Browser profiles can contain device names, saved Wi-Fi connections, SSIDs, timestamps and a floor plan. Backups are unencrypted. Streamer mode hides AP names in Airtime and Frames. Other views can still show saved names. Review screenshots, logs and exports before sharing them.
 
 ## Development
 

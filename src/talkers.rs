@@ -361,9 +361,9 @@ pub async fn report(State(a): State<Shared>, Query(p): Query<QueryOptions>) -> W
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| fail(e.into()))?;
         let wifi = wifi::summarize(
-            windows.iter().filter(|w| cfg.channels.contains(&w.ch)),
+            windows.iter(),
             read_at,
-            wifi::Period::History(after),
+            wifi::Period::History(after, cfg),
             result["senders"].as_array_mut().unwrap(),
         );
         result["wifi"] = wifi;

@@ -97,6 +97,14 @@ struct Entry {
 }
 
 impl Window {
+    // Dropping a channel from the plan must not bring an old SSID back.
+    // Retain only hidden markers from that channel for name resolution.
+    fn report_rows(&self, selected: bool) -> impl Iterator<Item = &Entry> {
+        self.rows
+            .iter()
+            .filter(move |r| selected || r.ssid.as_deref() == Some(""))
+    }
+
     pub fn record_history(&self, db: &rusqlite::Connection) -> Result<()> {
         let sample = airtime::Sample::wifi(
             db,
@@ -470,10 +478,7 @@ pub fn broadcast_names<'a>(
     let mut rows = stmt.query([from.saturating_sub(u64::from(DWELL_MS - 1)), now])?;
     while let Some(row) = rows.next()? {
         let w: Window = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
-        if !cfg.channels.contains(&w.ch) {
-            continue;
-        }
-        for r in &w.rows {
+        for r in w.report_rows(cfg.channels.contains(&w.ch)) {
             if let Some(name) = latest.get_mut(r.id.as_str()) {
                 name.observe(&w, r);
             }
@@ -501,41 +506,52 @@ struct Totals {
     older_channels: BTreeMap<u8, u64>,
     history: BTreeMap<u64, u64>,
 }
-pub enum Period {
-    Live(u64),    // Earliest retained window after queue eviction.
-    History(u64), // Start of the requested interval.
+pub enum Period<'a> {
+    Live(u64),                  // Earliest retained window after queue eviction.
+    History(u64, &'a Settings), // Start of the requested interval and current plan.
 }
 
 pub fn summarize<'a>(
     windows: impl Iterator<Item = &'a Window>,
     t: u64,
-    period: Period,
+    period: Period<'_>,
     out: &mut Vec<Value>,
 ) -> Value {
-    let (live, from) = match period {
+    let (plan, from) = match period {
         Period::Live(cutoff) => (
-            true,
+            None,
             safe_start(cutoff.max(t.saturating_sub(live::SENDER_MS - 1))),
         ),
-        Period::History(start) => (false, safe_start(start.max(t.saturating_sub(RETENTION_MS)))),
+        Period::History(start, cfg) => (
+            Some(cfg),
+            safe_start(start.max(t.saturating_sub(RETENTION_MS))),
+        ),
     };
+    let live = plan.is_none();
+    let names = plan.is_none_or(|cfg| cfg.broadcast_names);
     let mut coverage = BTreeMap::<u8, u64>::new();
     let mut dropped = 0u64;
     let mut totals = BTreeMap::<(bool, &str), Totals>::new();
     for w in windows {
+        let selected = plan.is_none_or(|cfg| cfg.channels.contains(&w.ch));
         let active = !live || t.saturating_sub(w.at) < live::ACTIVITY_MS;
-        if active {
+        if selected && active {
             *coverage.entry(w.ch).or_default() += w.ms as u64;
             dropped += w.dropped as u64;
         }
-        for r in &w.rows {
+        for r in w.report_rows(selected) {
             let last = w.at + r.offset as u64;
             if live && t.saturating_sub(last) >= live::SENDER_MS {
                 continue;
             }
             let v = totals.entry((r.ap, &r.id)).or_default();
+            if names {
+                v.name.observe(w, r);
+            }
+            if !selected {
+                continue;
+            }
             v.last = v.last.max(last);
-            v.name.observe(w, r);
             let count = r.data as u64 + r.beacons as u64;
             if !active {
                 *v.older_channels.entry(w.ch).or_default() += count;
@@ -558,7 +574,9 @@ pub fn summarize<'a>(
         } else {
             &v.channels
         };
-        let ch = *channels.iter().max_by_key(|(_, n)| *n).unwrap().0;
+        let Some((&ch, _)) = channels.iter().max_by_key(|(_, n)| *n) else {
+            continue; // Only hidden markers from disabled channels.
+        };
         // One identity across tunings. Include quiet windows on every channel
         // where this transmitter was actually heard.
         let ms: u64 = v.channels.keys().map(|k| coverage[k]).sum();
@@ -660,7 +678,8 @@ mod tests {
         assert_eq!(out[0]["count"], 8);
         // A recently evicted hidden window might still overlap this report.
         w.at = 400;
-        for period in [Period::Live(2), Period::History(2)] {
+        let cfg = toml::from_str("channels=[6]\nbroadcast_names=true").unwrap();
+        for period in [Period::Live(2), Period::History(2, &cfg)] {
             out.clear();
             summarize([&w].into_iter(), 900, period, &mut out);
             assert!(out[0]["ssid"].is_null());
@@ -676,7 +695,7 @@ mod tests {
         summarize(
             [&w].into_iter(),
             RETENTION_MS + 250,
-            Period::History(0),
+            Period::History(0, &cfg),
             &mut out,
         );
         assert!(out[0]["ssid"].is_null());
@@ -684,6 +703,50 @@ mod tests {
         let old = serde_json::to_string(&missing).unwrap();
         assert!(!old.contains("ssid"));
         assert!(serde_json::from_str::<Window>(&old).is_ok());
+    }
+
+    #[test]
+    fn changing_channels_keeps_hidden_markers_but_excludes_disabled_activity() {
+        let window = |at: u64, ch: u8, ssid: &str| -> Window {
+            serde_json::from_value(json!({
+                "at":at, "rx":0, "ch":ch, "ms":400, "dropped":2,
+                "rows":[{"id":"02:00:00:00:00:01","ap":true,"data":0,
+                    "beacons":1,"retries":0,"offset":10,"ssid":ssid}]
+            }))
+            .unwrap()
+        };
+        let public = window(1000, 1, "Public");
+        let hidden = window(2000, 6, "");
+        let other = window(3000, 6, "Off plan");
+        let mut cfg: Settings = toml::from_str("channels=[1]\nbroadcast_names=true").unwrap();
+        let mut out = vec![];
+        let coverage = summarize(
+            [&other, &hidden, &public].into_iter(),
+            4000,
+            Period::History(0, &cfg),
+            &mut out,
+        );
+        assert_eq!(coverage, json!({"coverage":{"1":400},"dropped":2}));
+        assert_eq!(out[0]["ssid"], "");
+        assert_eq!(out[0]["count"], 1);
+        assert_eq!(out[0]["last"], 1010);
+        out.clear();
+        summarize(
+            [&hidden].into_iter(),
+            4000,
+            Period::History(0, &cfg),
+            &mut out,
+        );
+        assert!(out.is_empty());
+        cfg.broadcast_names = false;
+        summarize(
+            [&public].into_iter(),
+            4000,
+            Period::History(0, &cfg),
+            &mut out,
+        );
+        assert!(out[0]["ssid"].is_null());
+        assert_eq!(out[0]["count"], 1);
     }
 
     #[test]
@@ -745,7 +808,13 @@ mod tests {
         out.clear();
         summarize([&w].into_iter(), 301_300, Period::Live(0), &mut out);
         assert!(out.is_empty());
-        summarize([&w].into_iter(), 301_300, Period::History(0), &mut out);
+        let cfg = toml::from_str("channels=[1]").unwrap();
+        summarize(
+            [&w].into_iter(),
+            301_300,
+            Period::History(0, &cfg),
+            &mut out,
+        );
         assert_eq!(out[1]["count"], 7);
 
         // One frame on a later tuning should not determine a quiet AP's channel.

@@ -910,6 +910,20 @@ mod tests {
         assert_eq!(report()[0]["ssid"], "Renamed");
         save(now - 1000, 6, true, Some(""));
         assert!(report()[0].get("ssid").is_none());
+
+        // Restart with channel 6 removed. Its hidden beacon still clears the
+        // name, but only channel 1 contributes frames and listening time.
+        cfg.wifi.as_mut().unwrap().channels = vec![1];
+        let narrowed = history(&db.0, &cfg, now, 7).unwrap();
+        let ap = &narrowed["senders"][0];
+        assert!(ap.get("ssid").is_none());
+        assert_eq!(ap["count"], 6);
+        assert_eq!(ap["ms"], 1600);
+        save(now - 500, 1, true, Some("Back"));
+        assert_eq!(
+            history(&db.0, &cfg, now, 7).unwrap()["senders"][0]["ssid"],
+            "Back"
+        );
     }
 
     #[test]
