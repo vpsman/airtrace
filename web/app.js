@@ -183,7 +183,9 @@ function refreshButtons(el, html) {
   // Replacing a pressed button cancels its native click on release.
   // Never delay concealing a revealed address.
   const visible = el.querySelector('[data-reveal][aria-pressed="true"]');
-  if ((!visible || visible.dataset.reveal === revealed) && el.querySelector("button:active, summary:active")) {
+  // Space on a nested mask can leave its summary :active in Chromium
+  // even after keyup. Only the focused summary can be held by the keyboard.
+  if ((!visible || visible.dataset.reveal === revealed) && el.querySelector("button:active, summary:active:focus")) {
     el.pendingRender = requestAnimationFrame(() => refreshButtons(el, html));
     return;
   }
@@ -564,6 +566,7 @@ function changePage(p) {
   }
   if (p === "airtime") window.scrollTo(0, 0);
   page = p;
+  if (p !== "airtime") airtime.refreshClients();
   $("topControls").hidden = p !== "topology";
   $("airControls").hidden = p !== "airtime";
   syncStream();
@@ -1408,9 +1411,17 @@ function resolvedWifiLinks() {
   linkView = { profile, report, links };
   return links;
 }
+let trackingScope;
 function paintDiscovery() {
   linkView = null;
   const r = remoteRoaming;
+  // Invalidate open private rankings on loss of ownership or tracking changes.
+  const scope = r && !r.stale && JSON.stringify([r.discover, r.clients, r.aps,
+    Object.entries(r.guests || {}).map(([id, g]) => [id, g.since])]);
+  if (scope !== trackingScope) {
+    trackingScope = scope;
+    airtime.refreshClients();
+  }
   const panel = $("discoveryPanel");
   panel.hidden = streamer || !r?.can_discover;
   const entries =

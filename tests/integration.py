@@ -462,8 +462,10 @@ def run():
             with urlopen(url + api, timeout=4) as r:
                 return json.load(r)
 
-        def track(session="1", action="status", version="2", discover=None, client="02:00:00:00:00:02"):
+        def track(session="1", action="status", version="2", discover=None, client="02:00:00:00:00:02", ap="02:00:00:00:00:01", days=7):
             body = dict(session=session * 32, action=action)
+            if action == "clients":
+                body.update(ap=ap, days=days)
             if action in ("start", "set"):
                 body.update(clients=[client] if client else [], aps=["02:00:00:00:00:01"] if client else [])
             if discover is not None:
@@ -637,6 +639,26 @@ def run():
             assert matched["names"]["0"][1] == "Test"
             assert matched["last"]["0"][1] == 0
             assert matched["discover"] == discovery
+            try:
+                track(session="2", action="clients")
+                raise AssertionError("Another browser could read AP history")
+            except HTTPError as e:
+                assert e.code == 409
+            for days in [0, 15]:
+                try:
+                    track(action="clients", days=days)
+                    raise AssertionError("Invalid client period accepted")
+                except HTTPError as e:
+                    assert e.code == 400
+            uplinks = track(action="clients")["clients"]
+            assert list(uplinks) == ["02:00:00:00:00:02"], uplinks
+            upload = next(iter(uplinks.values()))
+            assert upload["count"] > 0 and upload["count"] % 8 == 0
+            assert upload["timed"] == (upload["count"] * 6 // 8 if os.getenv("TEST_WIFI_AIRTIME") else 0)
+            assert upload["us"] == upload["timed"] * 400
+            def visitors():
+                return track(action="clients",ap="02:00:00:00:00:99")["clients"]
+            assert list(visitors()) == (["02:00:00:00:00:03"] if discovery else [])
             if discovery:
                 assert matched["guests"]["02:00:00:00:00:03"]["ap"] == "02:00:00:00:00:99"
                 assert "02:00:00:00:00:99" not in json.dumps([snapshots, radio_counts, matched["aps"]])
@@ -674,18 +696,21 @@ def run():
                 time.sleep(8)
                 after = track()
                 assert after["active"] and after["discover"] == discovery
+                assert track(action="clients")["clients"]["02:00:00:00:00:02"]["count"] >= upload["count"]
                 assert after["windows"] > matched["windows"]
                 assert after["last"]["0"][0] > matched["last"]["0"][0]
                 assert after["last"]["0"][1] == 0 and after["names"]["0"][1]=="Test"
             if discovery:
                 disabled=track(action="discovery",discover=False)
                 assert not disabled["guests"] and not disabled["discover"]
+                assert not visitors()
+                assert track(action="clients")["clients"]
                 assert not track(action="set")["discover"]
                 assert disabled["last"]["0"][1]==0
                 assert disabled["windows"] >= matched["windows"]
                 assert disabled["clients"] == matched["clients"] and disabled["aps"] == matched["aps"]
             assert not track(action="stop")["active"]
-            for stale_action in ("set", "discovery"):
+            for stale_action in ("set", "discovery", "clients"):
                 try:
                     track(action=stale_action, discover=False if stale_action == "discovery" else None)
                     raise AssertionError("Stale change restarted stopped tracking")

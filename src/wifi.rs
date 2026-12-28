@@ -330,7 +330,7 @@ pub fn collect_channels(
     for (index, &ch) in channels.iter().enumerate() {
         let first = r.wifi_batch && index == 0 && channels.len() > 1;
         state.lock().unwrap().tuning = Some(2407 + 5 * ch as u16);
-        let sample = |s: &mut TcpStream, prefix: bool| -> Result<Window> {
+        let sample = |s: &mut TcpStream, prefix: bool| -> Result<_> {
             // Tracking may have stopped or changed while a failed batch was in flight.
             let scope = roaming::current(a);
             let discover = cfg.discover_receivers.contains(&r.name)
@@ -354,13 +354,8 @@ pub fn collect_channels(
             }
             s.write_all(&request)?;
             let mut w = decode_report(s, i, ch, scope.as_deref(), discover, r.wifi_airtime)?;
-            if let Some(scope) = scope {
-                roaming::record(a, &scope, &w);
-                for row in &mut w.rows {
-                    row.bssid = None;
-                }
-            }
-            Ok(w)
+            let links = scope.and_then(|scope| roaming::record(a, scope, &mut w));
+            Ok((w, links))
         };
         let result = (|| {
             if first || stream.is_some() {
@@ -380,7 +375,7 @@ pub fn collect_channels(
             sample(&mut connect(r.address)?, false)
         })();
         state.lock().unwrap().finish_window(result.is_ok());
-        let w = result.map_err(|e| {
+        let (w, links) = result.map_err(|e| {
             // Older firmware closes after the header. Unread inventory bytes
             // can turn that close into a reset instead of an orderly EOF.
             use std::io::ErrorKind::{ConnectionReset, UnexpectedEof};
@@ -407,7 +402,7 @@ pub fn collect_channels(
         }
         live.wifi.push_back(Arc::new(w.clone()));
         drop(live);
-        submit(tx, Recording::Wifi(w));
+        submit(tx, Recording::Wifi(w, links));
     }
     Ok(())
 }

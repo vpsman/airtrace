@@ -91,6 +91,11 @@ try {
   assert.deepEqual(await rows.locator(".airIdentity b").allTextContents(), ["Studio AP", "Loft AP"]);
   await p.fill("#airSearch", "");
   await rows.first().click();
+  const clients = p.locator("#airRows details[open] .airClients");
+  await clients.locator("li").first().waitFor();
+  assert.deepEqual(await clients.locator("bdi").allTextContents(), ["Work laptop", "Phone"]);
+  assert.match(await clients.innerText(), /Client frames · 2/);
+  assert.doesNotMatch(await clients.innerText(), /Tablet|Guest laptop/);
   await p.click("#airRows button[data-sender]");
   await p.fill("#newName", "Lab <radio>");
   await p.click("#labelForm .primary");
@@ -102,6 +107,9 @@ try {
   assert.equal(await rows.count(), 7);
   assert.match(await p.innerText(".airWinner"), /Est\./);
   assert.match(await p.innerText("#airTrendTitle"), /Captured airtime/);
+  await clients.locator("li").first().waitFor();
+  assert.match(await clients.innerText(), /Client airtime · 2/);
+  assert.equal(await clients.locator(".airMeter i").first().evaluate(el => el.style.width), "100%");
   await p.selectOption("#airBand", "");
   for (const width of [1440, 1160, 986, 768, 390, 320]) {
     await p.mouse.move(1, 1);
@@ -158,14 +166,23 @@ try {
     await rowMask.click();
     assert.equal(await rowMask.textContent(), "");
     await rowMask.focus();
-    await p.keyboard.press("Enter");
+    await p.keyboard.press(metric === "us" ? "Space" : "Enter");
     assert.equal(await rowMask.textContent(), "Garden Wi-Fi");
     await p.keyboard.press("Escape");
     assert.equal(await rowMask.textContent(), "");
+    await p.fill("#airSearch", "Phone");
+    assert.equal(await rows.count(), 1);
+    await p.fill("#airSearch", "");
     await rows.first().locator(".airChevron").click();
-    const address = p.locator("#airRows details[open] .addressMask");
+    const address = p.locator("#airRows details[open] .airDetail .addressMask");
+    const clientMask = clients.locator(".addressMask").first();
+    await clientMask.click();
+    assert.equal(await clientMask.textContent(), "02:00:00:00:00:02");
+    assert.equal(await address.textContent(), "");
+    assert.match(await clients.innerText(), /Work laptop/);
     await address.click();
     assert.equal(await address.textContent(), "02:00:00:00:00:01");
+    assert.equal(await clientMask.textContent(), "");
     await p.evaluate(() => window.dispatchEvent(new Event("blur")));
     assert.equal(await address.textContent(), "");
     assert.doesNotMatch(await p.innerHTML("#airtime"), /02:00:00:|Garden Wi-Fi/i);
@@ -412,6 +429,58 @@ try {
   await p.waitForSelector('.airMasked[aria-pressed=true]', { state: "hidden", timeout: 11500 });
   assert.equal(await mask.textContent(), "");
   assert.doesNotMatch(await p.innerHTML("#airtime"), /Old name|Café|02:00:00:/);
+  // The owner-only ranking is independent of the public top 300. Simulate
+  // two clients with different frame and airtime leaders plus an untimed one.
+  await rows.first().locator(".airChevron").click();
+  await clients.filter({ hasText: /24.7 tracking|manages Wi-Fi/ }).waitFor();
+  assert.match(await clients.innerText(), /24.7 tracking|manages Wi-Fi/);
+  const session = "1".repeat(32);
+  const posts = [];
+  let resolvePending;
+  const pending = new Promise(resolve => { resolvePending = resolve; });
+  await p.route("**/api/wifi/roaming", async route => {
+    const body = route.request().postDataJSON();
+    assert.equal(body.session, session);
+    assert.equal(route.request().headers()["x-airtrace-roaming"], "2");
+    if (body.action === "status") return route.fulfill({ json: {
+      active:true, discover:true, guests:{}, clients:[], aps:[], last:{}, names:{}, windows:1, sampled:now,
+    } });
+    posts.push(body);
+    if (body.ap.endsWith("02")) { resolvePending(route); return; }
+    return route.fulfill({ json: { discover:true, clients:{
+      "02:00:00:00:00:11": { count:40, timed:40, us:1000, last:now },
+      "02:00:00:00:00:12": { count:20, timed:20, us:3000, last:now },
+      "02:00:00:00:00:13": { count:5, timed:0, us:0, last:now },
+    } } });
+  });
+  await p.evaluate(session => {
+    labels["client-02:00:00:00:00:12"] = "Living room";
+    labels["client-02:00:00:00:00:11"] = "Desk";
+    localStorage.setItem(roamKey, session);
+    roamSession = session;
+    return syncRoaming();
+  }, session);
+  await clients.locator("li").first().waitFor();
+  assert.deepEqual(posts[0], {action:"clients", session, ap:"02:00:00:00:00:01", days:7});
+  assert.equal(await clients.locator("bdi").first().textContent(), "Desk");
+  await p.click('[data-metric="us"]');
+  await clients.locator("li").first().waitFor();
+  assert.equal(await clients.locator("bdi").first().textContent(), "Living room");
+  assert.equal(await clients.locator(".airMeter b").first().textContent(), "75%");
+  assert.match(await clients.innerText(), /Untimed/);
+  assert.doesNotMatch(await p.innerHTML("#airtime"), /02:00:00:/);
+  const fetchClients = p.waitForRequest(r => r.url().endsWith("/api/wifi/roaming") &&
+    r.postDataJSON().ap?.endsWith("02"));
+  await rows.nth(1).locator(".airChevron").click();
+  await fetchClients;
+  await p.waitForSelector(".airClients:has-text('Loading')");
+  await p.evaluate(() => {
+    localStorage.removeItem(roamKey);
+    dispatchEvent(new StorageEvent("storage",{key:roamKey}));
+  });
+  await (await pending).fulfill({ json: { clients:{"02:00:00:00:00:11":{count:20, timed:20, us:3000}} } });
+  await p.waitForLoadState("networkidle");
+  assert.equal(await p.locator(".airClients li").count(), 0);
   assert.deepEqual(errors, []);
   console.log("PASS airtime ranking, trends, periods, search, labels, navigation and privacy");
 } finally {

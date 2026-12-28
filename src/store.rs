@@ -16,6 +16,7 @@ impl Store {
       CREATE INDEX IF NOT EXISTS by_time ON events(t);",
         )?;
         c.execute_batch(airtime::SCHEMA)?;
+        c.execute_batch(wifi::roaming::SCHEMA)?;
         Ok(Self(c))
     }
     pub fn roaming(&self) -> Result<Option<String>> {
@@ -26,8 +27,10 @@ impl Store {
     }
     pub fn save_roaming(&self, data: Option<&str>) -> Result<()> {
         if let Some(data) = data {
-            self.0
-                .execute("INSERT OR REPLACE INTO roaming VALUES(1, ?)", [data])?;
+            self.0.execute(
+                "INSERT INTO roaming VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+                [data],
+            )?;
         } else {
             self.0.execute("DELETE FROM roaming WHERE id=1", [])?;
         }
@@ -54,17 +57,29 @@ impl Store {
             [cutoff.max(now().saturating_sub(wifi::RETENTION_MS))],
         )?;
         self.0.execute("DELETE FROM airtime WHERE t<?", [cutoff])?;
+        self.0.execute("DELETE FROM uplinks WHERE t<?", [cutoff])?;
         self.0.execute("DELETE FROM events WHERE t<?", [cutoff])?;
         self.0.execute("DELETE FROM frames WHERE t<?", [cutoff])?;
         Ok(())
     }
+    #[cfg(test)]
     pub fn save_wifi(&self, w: &wifi::Window) -> Result<()> {
+        self.save_tracked_wifi(w, None)
+    }
+    pub fn save_tracked_wifi(
+        &self,
+        w: &wifi::Window,
+        links: Option<&wifi::roaming::Uplinks>,
+    ) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO wifi VALUES(?,?,?)",
             params![w.at, w.rx, serde_json::to_string(w)?],
         )?;
         w.record_history(&tx)?;
+        if let Some(links) = links {
+            links.save(&tx, w)?;
+        }
         tx.commit()?;
         Ok(())
     }

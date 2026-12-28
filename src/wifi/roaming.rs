@@ -1,4 +1,4 @@
-//! The service owns the inventory and the last two observed APs per client.
+//! Private tracking inventory, recent APs and hourly client upload totals.
 //! No links in shared SSE events, general sender reports or application logs.
 use super::*;
 use axum::http::HeaderMap;
@@ -85,6 +85,8 @@ const DISCOVERY_TTL: u64 = 86_400_000;
 const DISCOVERY_LIMIT: usize = 512;
 #[derive(Serialize, Deserialize, Clone)]
 struct Guest {
+    #[serde(default)]
+    since: u64,
     at: u64,
     ap: String,
     previous: Option<String>,
@@ -99,6 +101,7 @@ struct Observations {
     #[serde(default)]
     guests: BTreeMap<String, Guest>,
 }
+#[derive(Clone)]
 pub struct Watch {
     scope: Arc<Scope>,
     data: Observations,
@@ -198,6 +201,7 @@ impl Watch {
                 guests.insert(
                     row.id.clone(),
                     Guest {
+                        since: at,
                         at,
                         ap: ap.clone(),
                         previous: last.and_then(|(_, slot)| self.scope.ids.aps.get(slot).cloned()),
@@ -253,14 +257,15 @@ pub fn expire_guests(db: &Store, state: &Mutex<Option<Watch>>, t: u64) -> Result
         };
         &mut suspended
     };
-    if watch.data.guests.values().any(|g| g.at < cutoff) {
-        // Persist the filtered snapshot before dropping in-memory entries so
-        // that a failed write can be retried on the next cleanup.
-        let mut data = watch.data.clone();
-        data.guests.retain(|_, g| g.at >= cutoff);
-        db.save_roaming(Some(&serde_json::to_string(&(&watch.scope.ids, &data))?))?;
-        watch.data = data;
-    }
+    // Sweep private totals even if the radio has already evicted the guest.
+    // Only drop in-memory entries once the transaction succeeds.
+    let mut data = watch.data.clone();
+    data.guests.retain(|_, g| g.at >= cutoff);
+    replace_snapshot(
+        db,
+        Some(&serde_json::to_string(&(&watch.scope.ids, &data))?),
+    )?;
+    watch.data = data;
     Ok(())
 }
 pub(super) fn current(a: &App) -> Option<Arc<Scope>> {
@@ -270,12 +275,170 @@ pub(super) fn current(a: &App) -> Option<Arc<Scope>> {
         .as_ref()
         .map(|w| Arc::clone(&w.scope))
 }
-pub(super) fn record(a: &App, scope: &Arc<Scope>, w: &Window) {
+// Keep AP associations out of public reports. The two counts for a client
+// that roams in different dwells belong to different radios, even on one SSID.
+// guest=0 denotes an enrolled pair. A discovery's first observation separates
+// visits across expiry or eviction, even if the address reappears in one hour.
+pub const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS uplinks(
+        ap TEXT, t INTEGER, client TEXT, ch INTEGER, guest INTEGER,
+        frames INTEGER, timed INTEGER, us INTEGER, last INTEGER,
+        PRIMARY KEY(ap,t,client,ch,guest)
+    ) WITHOUT ROWID;
+    CREATE TRIGGER IF NOT EXISTS stop_uplinks AFTER DELETE ON roaming
+    BEGIN DELETE FROM uplinks; END;";
+
+pub struct Uplinks {
+    scope: Arc<Scope>,
+    pairs: Vec<(usize, String, u64)>,
+}
+impl Uplinks {
+    // The recorder holds the DB lock through this check and the transaction.
+    pub fn current(&self, a: &App) -> bool {
+        current(a).is_some_and(|s| Arc::ptr_eq(&self.scope, &s))
+    }
+    pub fn save(&self, db: &rusqlite::Connection, w: &Window) -> Result<()> {
+        let hour = w.at / airtime::HOUR * airtime::HOUR;
+        let mut stmt = db.prepare_cached(
+            "INSERT INTO uplinks VALUES(?,?,?,?,?,?,?,?,?)
+             ON CONFLICT DO UPDATE SET frames=frames+excluded.frames,timed=timed+excluded.timed,
+             us=us+excluded.us,last=max(last,excluded.last)",
+        )?;
+        for (i, ap, guest) in &self.pairs {
+            let r = &w.rows[*i];
+            stmt.execute(rusqlite::params![
+                ap,
+                hour,
+                r.id,
+                w.ch,
+                guest,
+                r.data,
+                r.timed,
+                r.us,
+                w.at + u64::from(r.offset)
+            ])?;
+        }
+        Ok(())
+    }
+}
+
+impl Watch {
+    fn take_links(&self, w: &mut Window) -> Option<Uplinks> {
+        let ids = &self.scope.ids;
+        let mut pairs = Vec::new();
+        for (i, row) in w.rows.iter_mut().enumerate() {
+            let Some(ap) = row.bssid.take() else { continue };
+            let guest = if ids.clients.binary_search(&row.id).is_ok()
+                && ids.aps.binary_search(&ap).is_ok()
+            {
+                0
+            } else if let Some(g) = self.data.guests.get(&row.id) {
+                g.since.max(1)
+            } else {
+                continue;
+            };
+            pairs.push((i, ap, guest));
+        }
+        (!pairs.is_empty()).then(|| Uplinks {
+            scope: self.scope.clone(),
+            pairs,
+        })
+    }
+}
+
+pub(super) fn record(a: &App, scope: Arc<Scope>, w: &mut Window) -> Option<Uplinks> {
     if let Some(watch) = a.roaming.lock().unwrap().as_mut() {
-        if Arc::ptr_eq(scope, &watch.scope) {
+        if Arc::ptr_eq(&scope, &watch.scope) {
             watch.observe(w);
+            return watch.take_links(w);
         }
     }
+    for row in &mut w.rows {
+        row.bssid = None;
+    }
+    None
+}
+
+// On inventory edits and hourly cleanup, discard removed pairs and expired
+// discoveries in the same transaction as the private tracking snapshot.
+fn replace_snapshot(db: &Store, raw: Option<&str>) -> Result<()> {
+    let tx = db.0.unchecked_transaction()?;
+    db.save_roaming(raw)?;
+    if let Some(raw) = raw {
+        tx.execute(
+            "DELETE FROM uplinks WHERE guest=0 AND (
+                client NOT IN (SELECT value FROM json_each(?1,'$[0].clients')) OR
+                ap NOT IN (SELECT value FROM json_each(?1,'$[0].aps')))",
+            [raw],
+        )?;
+        tx.execute(
+            "DELETE FROM uplinks WHERE guest<>0 AND (client,guest) NOT IN
+                (SELECT key,max(1,coalesce(json_extract(value,'$.since'),0))
+                 FROM json_each(?1,'$[1].guests'))",
+            [raw],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[derive(Default, Serialize)]
+struct Client {
+    count: u64,
+    timed: u64,
+    us: u64,
+    last: u64,
+}
+
+fn clients(
+    db: &rusqlite::Connection,
+    watch: &Watch,
+    cfg: &Settings,
+    ap: &str,
+    days: u64,
+    at: u64,
+) -> Result<Json<Value>> {
+    let start = airtime::period_start(at, days);
+    let discover = !cfg.discover_receivers.is_empty() && watch.scope.discovery_enabled();
+    let mut totals = BTreeMap::<String, Client>::new();
+    let mut stmt = db.prepare(
+        "SELECT client,ch,guest,sum(frames),sum(timed),sum(us),max(last)
+         FROM uplinks WHERE ap=? AND t BETWEEN ? AND ? GROUP BY client,ch,guest",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![ap, start, at])?;
+    while let Some(r) = rows.next()? {
+        if !cfg.channels.contains(&r.get(1)?) {
+            continue;
+        }
+        let id: String = r.get(0)?;
+        let guest: u64 = r.get(2)?;
+        if guest != 0 {
+            if !discover
+                || !watch.data.guests.get(&id).is_some_and(|g| {
+                    g.since.max(1) == guest && g.at >= at.saturating_sub(DISCOVERY_TTL)
+                })
+            {
+                continue;
+            }
+        } else if watch.scope.ids.clients.binary_search(&id).is_err()
+            || watch
+                .scope
+                .ids
+                .aps
+                .binary_search_by(|a| a.as_str().cmp(ap))
+                .is_err()
+        {
+            continue;
+        }
+        let client = totals.entry(id).or_default();
+        client.count += r.get::<_, u64>(3)?;
+        client.timed += r.get::<_, u64>(4)?;
+        client.us += r.get::<_, u64>(5)?;
+        client.last = client.last.max(r.get(6)?);
+    }
+    Ok(Json(
+        json!({"clients":totals,"start":start,"discover":discover}),
+    ))
 }
 // All persistence takes the database lock first. A queued report can never
 // resurrect an inventory that has subsequently been stopped or replaced.
@@ -308,6 +471,11 @@ pub enum Request {
     Discovery {
         session: String,
         discover: bool,
+    },
+    Clients {
+        session: String,
+        ap: String,
+        days: u64,
     },
     Status {
         session: String,
@@ -352,6 +520,7 @@ pub async fn manage(
         Request::Start { session, .. }
         | Request::Set { session, .. }
         | Request::Discovery { session, .. }
+        | Request::Clients { session, .. }
         | Request::Status { session }
         | Request::Stop { session } => session,
     };
@@ -380,6 +549,39 @@ pub async fn manage(
         let state = a.roaming.lock().unwrap();
         authorized(&state)?;
         return Ok(report(state.as_ref(), available));
+    }
+    if let Request::Clients { ap, days, .. } = &request {
+        if !(1..=a.cfg.retention_days).contains(days) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        // A long history must not hold the receiver lock or block the recorder.
+        let watch = {
+            let state = a.roaming.lock().unwrap();
+            authorized(&state)?;
+            state.clone().ok_or(StatusCode::CONFLICT)?
+        };
+        let (ap, days) = (ap.clone(), *days);
+        return tokio::task::spawn_blocking(move || {
+            let cfg = a.cfg.wifi.as_ref().unwrap();
+            let path = &a.cfg.database;
+            let read = |db: &rusqlite::Connection| clients(db, &watch, cfg, &ap, days, now());
+            let result = if path == ":memory:" {
+                read(&a.db.lock().unwrap().0)
+            } else {
+                rusqlite::Connection::open_with_flags(
+                    path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .map_err(anyhow::Error::from)
+                .and_then(|db| read(&db))
+            };
+            if !current(&a).is_some_and(|scope| Arc::ptr_eq(&watch.scope, &scope)) {
+                return Err(StatusCode::CONFLICT);
+            }
+            result.map_err(fail)
+        })
+        .await
+        .map_err(|err| fail(err.into()))?;
     }
     let db = a.db.lock().unwrap();
     let mut next = {
@@ -423,7 +625,7 @@ pub async fn manage(
             }
             Request::Stop { .. } => None,
             Request::Start { .. } => return Err(StatusCode::CONFLICT),
-            Request::Status { .. } => unreachable!(),
+            Request::Status { .. } | Request::Clients { .. } => unreachable!(),
         };
         if let Some(ids) = ids {
             if state.as_ref().is_some_and(|w| w.scope.ids == ids) {
@@ -443,7 +645,7 @@ pub async fn manage(
         }
     };
     let raw = next.as_ref().map(Watch::encode).transpose().map_err(fail)?;
-    db.save_roaming(raw.as_deref()).map_err(fail)?;
+    replace_snapshot(&db, raw.as_deref()).map_err(fail)?;
     let mut state = a.roaming.lock().unwrap();
     if let (Some(old), Some(new)) = (state.as_ref(), next.as_mut()) {
         // Include observations that arrived while SQLite committed the change.
@@ -456,6 +658,65 @@ pub async fn manage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tracked_uploads_follow_the_radio_and_respect_the_period_and_plan() -> Result<()> {
+        let db = Store::open(":memory:")?;
+        let client = "02:00:00:00:00:01";
+        let ap = "02:00:00:00:00:02";
+        let other = "02:00:00:00:00:03";
+        let mut watch = Watch::new(Arc::new(Scope::new(Enrollment {
+            session: String::new(),
+            discover: Some(true),
+            clients: vec![client.into()],
+            aps: vec![ap.into()],
+        })?));
+        let cfg: Settings = toml::from_str("channels=[1,6]\ndiscover_receivers=['rx']")?;
+        let at = 100 * airtime::HOUR + 1000;
+        let mut record = |t: u64, ch: u8, id: &str, count: u16| -> Result<()> {
+            let mut w: Window = serde_json::from_value(json!({
+            "at":t,"rx":0,"ch":ch,"ms":400,"dropped":0,"rows":[
+              {"id":client,"ap":false,"data":count,"beacons":0,"offset":10,"retries":0}
+            ]}))?;
+            w.rows[0].bssid = Some(id.into());
+            w.timing = true;
+            w.rows[0].timed = count - 1;
+            w.rows[0].us = u32::from(count - 1) * 400;
+            watch.observe(&w);
+            let links = watch.take_links(&mut w);
+            assert!(w.rows[0].bssid.is_none());
+            db.save_tracked_wifi(&w, links.as_ref())
+        };
+        record(at - 24 * airtime::HOUR, 1, ap, 12)?;
+        record(at - 800, 1, ap, 3)?;
+        record(at - 700, 1, ap, 4)?;
+        record(at - 600, 6, ap, 5)?;
+        record(at - 500, 11, ap, 100)?;
+        record(at - 400, 6, other, 7)?;
+        let read = |watch: &Watch, id, days, t| -> Result<Value> {
+            Ok(clients(&db.0, watch, &cfg, id, days, t)?.0["clients"][client].clone())
+        };
+        let recent = read(&watch, ap, 1, at)?;
+        assert_eq!(
+            recent,
+            json!({"count":12,"timed":9,"us":3600,"last":at-590})
+        );
+        assert_eq!(read(&watch, ap, 7, at)?["count"], 24);
+        assert_eq!(read(&watch, other, 7, at)?["count"], 7);
+        assert!(read(&watch, other, 7, at + DISCOVERY_TTL)?.is_null());
+        replace_snapshot(&db, Some(&watch.encode()?))?;
+        let mut restored = restore(&db)?.unwrap();
+        assert_eq!(read(&restored, other, 7, at)?["count"], 7);
+        // Rediscovery after eviction must not show a guest's earlier visit.
+        restored.data.guests.get_mut(client).unwrap().since = at;
+        assert!(read(&restored, other, 7, at)?.is_null());
+        replace_snapshot(&db, Some(&restored.encode()?))?;
+        assert!(read(&watch, other, 7, at)?.is_null());
+        assert_eq!(read(&watch, ap, 7, at)?["count"], 24);
+        replace_snapshot(&db, None)?;
+        assert!(read(&watch, ap, 7, at)?.is_null());
+        Ok(())
+    }
+
     #[test]
     fn enrollment_and_roams_are_scoped_and_ordered() {
         let scope = Scope::new(Enrollment {
@@ -570,6 +831,7 @@ mod tests {
             watch.data.guests.insert(
                 id.into(),
                 Guest {
+                    since: at,
                     at,
                     ap: "02:00:00:00:00:02".into(),
                     previous: None,
@@ -609,6 +871,7 @@ mod tests {
             live.data.guests.insert(
                 id(i),
                 Guest {
+                    since: at,
                     at: at + i as u64,
                     ap: "02:00:00:00:00:02".into(),
                     previous: None,
@@ -621,6 +884,7 @@ mod tests {
         live.data.guests.insert(
             id(DISCOVERY_LIMIT),
             Guest {
+                since: at,
                 at: at + 1000,
                 ap: "02:00:00:00:00:02".into(),
                 previous: None,

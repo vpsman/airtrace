@@ -233,7 +233,7 @@ type Shared = Arc<App>;
 enum Recording {
     Sweep(usize, Signal, Option<audio::Snapshot>),
     Listen(talkers::Window),
-    Wifi(wifi::Window),
+    Wifi(wifi::Window, Option<wifi::roaming::Uplinks>),
 }
 type Recorder = std::sync::mpsc::SyncSender<Recording>;
 fn submit(tx: &Recorder, item: Recording) {
@@ -444,13 +444,13 @@ fn collect(a: Shared) -> Result<()> {
             }) {
                 let t = now();
                 let result = match item {
-                    Recording::Wifi(w) => {
+                    Recording::Wifi(w, links) => {
                         // Only the recorder writes observations. Keep SQLite off the radio threads.
                         let db = a.db.lock().unwrap();
                         if let Err(e) = wifi::roaming::checkpoint(&a, &db) {
                             eprintln!("Roaming checkpoint failed: {e}");
                         }
-                        db.save_wifi(&w)
+                        db.save_tracked_wifi(&w, links.filter(|l| l.current(&a)).as_ref())
                     }
                     Recording::Listen(w) => a.db.lock().unwrap().save_listen(&w),
                     Recording::Sweep(i, row, audio) => {

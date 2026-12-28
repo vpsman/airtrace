@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use rusqlite::{params, Connection, OpenFlags};
 use std::collections::BTreeMap;
 
-const HOUR: u64 = 3_600_000;
+pub(crate) const HOUR: u64 = 3_600_000;
 pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS airtime(
         t INTEGER, band TEXT, ch INTEGER, role TEXT, id TEXT,
@@ -241,10 +241,14 @@ impl Coverage {
     }
 }
 
+pub(crate) fn period_start(now: u64, days: u64) -> u64 {
+    (now / HOUR).saturating_sub(days * 24 - 1) * HOUR
+}
+
 fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> {
     // Align bins to UTC boundaries, keeping both partial edges of the rolling window.
     let hours = days * 24;
-    let start = (now / HOUR).saturating_sub(hours - 1) * HOUR;
+    let start = period_start(now, days);
     let step = HOUR
         * [1, 2, 3, 4, 6, 8, 12, 24]
             .into_iter()

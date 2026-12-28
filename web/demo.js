@@ -262,6 +262,12 @@ function createDemo() {
       if (!frameUs) r.us = null;
       senders.push(r);
     });
+    // The simulated clients stay on their assigned radio for this history.
+    for (const radio of senders.filter(r => r.wifi === "ap")) {
+      radio.clients = Object.fromEntries(senders
+        .filter(c => c.wifi === "client" && profile.networks.UniFi.links[c.id].bssid === radio.id)
+        .map(c => [c.id, c]));
+    }
     return { start, origin, now, step, size, coverage, senders };
   }
   function read(path, { days, before = Date.now(), after = 0, minutes = 60 }) {
