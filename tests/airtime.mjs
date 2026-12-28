@@ -5,6 +5,33 @@ import { pathToFileURL } from "node:url";
 
 const browser = await chromium.launch();
 try {
+  // Touch sends pointerleave before click. A second tap on a focused bar
+  // won't fire focusin again, and rotation invalidates the old position.
+  const phone = await browser.newPage({ hasTouch:true, viewport:{width:375, height:667} });
+  await phone.goto(pathToFileURL("web/index.html").href + "#airtime");
+  const interval = phone.locator(".airBars button").nth(21);
+  const popup = phone.locator("#airTip");
+  for (const [width, height] of [[375, 667], [375, 500], [320, 480]]) {
+    await phone.setViewportSize({width, height});
+    await interval.evaluate(el => el.scrollIntoView({block:"center"}));
+    for (let i = 0; i < 3; i++) {
+      await interval.tap();
+      const b = await interval.boundingBox(), tip = await popup.boundingBox();
+      assert(tip && tip.y >= 0 && tip.y + tip.height <= height &&
+        (tip.y >= b.y + b.height || tip.y + tip.height <= b.y), JSON.stringify({width, height, i, b, tip}));
+    }
+    await phone.setViewportSize({width:height, height:width});
+    await popup.waitFor({state:"hidden", timeout:3000});
+  }
+  await phone.setViewportSize({width:390, height:844});
+  await interval.evaluate(el => el.scrollIntoView({block:"center"}));
+  await interval.tap();
+  assert(await popup.isVisible());
+  await phone.locator("#airRows summary").nth(5).evaluate(el => el.scrollIntoView({block:"start"}));
+  assert(await interval.evaluate(el => el === document.activeElement && el.getBoundingClientRect().bottom < 0));
+  await phone.evaluate(() => airtime.draw());
+  assert(await popup.isHidden(), "Refreshing an off-screen bar must not put its tooltip over the rankings");
+  await phone.close();
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const p = await context.newPage();
   const errors = [];
@@ -263,6 +290,7 @@ try {
     ["Garage AABB0C-1DEE4F", "8273", "Garage"],
     ["Garage 020000-000001", "02:00:00:00:00:01", "Garage"],
     ["Bridge F09F-C21A-BB4C F29F-C21A-BB4D", "F0:9F:C2:1A:BB:4C", "Bridge"],
+    ["Desk 94:D1:5D:33:85:4D 7C_CC_1D_96_42_B6", "94:D1:5D:33:85:4D", "Desk"],
     ["Office 1234-5678-9012", "8273", "Office 1234-5678-9012"],
     ["F0:9F:C2:1A:BB:4C / F2:9F:C2:1A:BB:4D", "8273", "Hidden"],
     ["Office 12 DE:00:00:00:00:02", "8273", "Office 12"],

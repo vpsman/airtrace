@@ -152,7 +152,7 @@ function streamName(value, fallback, address, nwk) {
     // Consume the full IEEE address when it starts with this MAC. Avoid
     // taking just the first two octets of another address that follows.
     const tail = compact.length === 12
-      ? "(?:(?:(?:[:_.\\s-]+[a-f\\d]{2}){2}|(?<=[a-f\\d]{4})[:_.\\s-][a-f\\d]{4}|\\.[a-f\\d]{4})(?![a-z\\d]|[:_.\\s-]+[a-f\\d]{2}(?:[a-f\\d]{2})?\\b))?"
+      ? "(?:(?:(?:[:_.\\s-]+[a-f\\d]{2}){2}|(?<=[a-f\\d]{4})[:_.\\s-][a-f\\d]{4}|\\.[a-f\\d]{4})(?![a-z\\d]|[:_.\\s-]+[a-f\\d]{2}(?:[a-f\\d]{2})?(?![a-z\\d])))?"
       : "";
     const match = new RegExp("(?:0x)?(?:" + pairs + "|" + groups + ")" + tail + "([:_.-]?)", "giu");
     clean = clean.replace(match, (_, separator, at, text) =>

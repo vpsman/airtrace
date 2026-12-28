@@ -309,6 +309,8 @@ function createAirtime() {
     inspect(e.target);
   });
   plot.addEventListener("focusout", () => (tip.hidden = true));
+  plot.addEventListener("click", (e) => inspect(e.target.closest("button")));
+  window.addEventListener("resize", () => (tip.hidden = true));
   function chart(groups) {
     const { start, origin = start, step, size, now } = data;
     const coverage = data.coverage.filter(matches);
@@ -343,14 +345,15 @@ function createAirtime() {
       `<span style="--tone:${g.color}"><i></i>${esc(g.name)}</span>`).join("");
     inspect = (b) => {
       const column = b && columns[(Number(b.dataset.bucket) - origin) / step];
-      if (!column) {
+      // A touched bar can keep focus long after the user scrolls past it.
+      const bar = b?.getBoundingClientRect();
+      if (!column || bar.bottom <= 0 || bar.top >= innerHeight) {
         tip.hidden = true;
         return;
       }
       tip.innerHTML = column.html;
       tip.hidden = false;
       const panel = $("airTrend").getBoundingClientRect();
-      const bar = b.getBoundingClientRect();
       const right = bar.right - panel.left + 8, left = bar.left - panel.left - tip.offsetWidth - 8;
       const room = panel.width - tip.offsetWidth;
       const x = right <= room - 6 ? right : left;
