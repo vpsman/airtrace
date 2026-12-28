@@ -140,16 +140,55 @@ function createAirtime() {
     r.icon = r.wifi ? (r.wifi === "ap" ? "wifi" : "client") : r.channel ? "mesh" : "bluetooth";
   }
 
-  function network(r) {
+  function network(r, scope) {
     if (r.wifi !== "ap" || !(r.ssid || (streamer && r.ssid_masked))) return "";
-    // Blur a constant placeholder. The broadcast name never enters the masked DOM.
-    if (streamer) return '<bdi class="airMasked" role="img" aria-label="SSID concealed"></bdi>';
+    if (streamer) {
+      const token = opaqueToken("ssid|" + scope + "|" + r.key);
+      return `<button type="button" class="airMasked" data-reveal="${token}" data-ap="${esc(r.key)}"
+        aria-pressed="false" aria-label="Reveal SSID for 10 seconds" dir="auto"></button>`;
+    }
     const text = r.name === r.ssid ? displayId(r) : r.ssid;
     return `<bdi class="airNetwork">${esc(text)}</bdi>`;
   }
 
+  // Keep the value only on the clicked button, never in chart data or search.
+  // A fresh object per click invalidates late responses even on the same AP.
+  let active;
+  async function reveal(button) {
+    if (active) {
+      active.button.textContent = "";
+      active.button.setAttribute("aria-pressed", "false");
+      active.button.setAttribute("aria-label", active.label);
+      active = null;
+    }
+    if (!button || !$("airtime").contains(button)) return;
+    const key = button.dataset.ap || button.closest("details").querySelector("summary").dataset.section;
+    const r = ranked.find(row => row.key === key);
+    if (!r) return;
+    const request = { button, label: button.getAttribute("aria-label") };
+    active = request;
+    button.setAttribute("aria-pressed", "true");
+    if (!button.dataset.ap) {
+      button.textContent = radioAddress(r, data.identities);
+      button.setAttribute("aria-label", "Hide address " + button.textContent);
+      return;
+    }
+    button.setAttribute("aria-label", "Cancel SSID reveal");
+    button.textContent = "Loading…";
+    let name;
+    try {
+      name = r.ssid || await api("airtime", { days, mask_ssids: true }, { "X-Airtrace-Reveal-AP": r.id });
+    } catch {
+      // A failed request must never fall back to a different name.
+    }
+    if (request !== active) return;
+    button.textContent = typeof name === "string" && name ? name : "SSID unavailable";
+    button.setAttribute("aria-label", "Hide SSID " + button.textContent);
+  }
+
   let ranked = [], total, senderCount;
   function draw() {
+    if (active) setReveal(null);
     if (!data) return;
     const pans = observedPans(data);
     const candidates = data.senders.filter((r) => matches(r) && r[metric] > 0)
@@ -240,7 +279,7 @@ function createAirtime() {
       <div class="airWinner">
         <div class="kicker">#1 SENDER</div>
         <h2>${esc(first.name)}</h2>
-        ${network(first)}
+        ${network(first, "leader")}
         <span>${svg(first.icon)}${esc(first.subtitle)}</span>
         <b>${value(first[metric])}${metric === "count" ? " frames" : ""}</b>
         <small>${comparison}</small>
@@ -349,7 +388,7 @@ function createAirtime() {
     return `<details style="--tone:${color}">
       <summary class="airGrid" data-section="${esc(r.key)}">
         <span class="airRank">${String(r.rank).padStart(2, "0")}</span>
-        <span class="airIdentity">${svg(r.icon)}<span><b>${esc(r.name)}</b>${network(r)}<small>${esc(r.subtitle)}</small></span></span>
+        <span class="airIdentity">${svg(r.icon)}<span><b>${esc(r.name)}</b>${network(r, "row")}<small>${esc(r.subtitle)}</small></span></span>
         <span class="airMeter"><span><i style="width:${100 * amount / ranked[0][metric]}%"></i></span>
           <b>${share(amount / total)}</b></span>
         <b class="airAmount">${value(amount)}</b>
@@ -358,7 +397,8 @@ function createAirtime() {
         <span class="airPattern" aria-hidden="true">${pattern}</span>
         <i class="airChevron">${svg("forward")}</i>
       </summary>
-      <div class="airDetail">${detail.map((d) => `<span>${esc(d)}</span>`).join("")}
+      <div class="airDetail">${streamer && !r.audio ? maskButton("air", r.key, radioAddress(r, data.identities)) : ""}
+        ${detail.map((d) => `<span>${esc(d)}</span>`).join("")}
         <span class="airExtra">${number(r.count)} frames · ${+perSecond.toPrecision(3)} ${air ? "ms" : "frames"} / sampled s</span>
         ${streamer || r.audio ? "" : `<button class="link" data-sender="${esc(r.key)}">Name sender ${svg("arrow")}</button>`}
       </div></details>`;
@@ -367,6 +407,7 @@ function createAirtime() {
   // Normalize spellings for search without changing displayed labels.
   const comparableName = text => text.normalize("NFKD").toLowerCase().toUpperCase();
   function rows() {
+    if (active) setReveal(null);
     const query = comparableName(search.value.trim());
     const found = !query ? ranked : ranked.filter((r) =>
       comparableName([r.name, r.subtitle, streamer ? "" : r.id, !streamer && r.wifi === "ap" ? r.ssid : ""]
@@ -393,5 +434,5 @@ function createAirtime() {
       if (sender) openSender({ ...sender, channel: displayChannel(sender) }, data);
     }
   };
-  return { refresh, draw };
+  return { refresh, draw, reveal };
 }

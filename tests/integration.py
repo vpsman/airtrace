@@ -602,6 +602,12 @@ def run():
                 masked = fetch(f'airtime?days={days}&mask_ssids=true')
                 assert all('ssid' not in row for row in masked['senders'])
                 assert [row['wifi'] for row in masked['senders'] if row.get('ssid_masked')] == ['ap']
+                for sender in (row for row in masked['senders'] if row.get('wifi')):
+                    request = Request(url + f'airtime?days={days}&mask_ssids=true',
+                                      headers={"X-Airtrace-Reveal-AP": sender['id']})
+                    with urlopen(request, timeout=4) as reply:
+                        assert json.load(reply) == ('Test' if sender['wifi'] == 'ap' else None)
+                assert all('ssid' not in row for row in fetch(f'airtime?days={days}&mask_ssids=true')['senders'])
                 normal = fetch(f'airtime?days={days}')
                 assert all('ssid_masked' not in row for row in normal['senders'])
                 assert [row['ssid'] for row in normal['senders'] if 'ssid' in row] == ['Test']

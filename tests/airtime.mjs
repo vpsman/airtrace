@@ -146,9 +146,31 @@ try {
         return [el.textContent, style.content, style.filter];
       }));
     assert.deepEqual(masks, Array(4).fill(["", '"••••••••••••"', "blur(3px)"]));
-    await rows.first().click();
+    const leaderMask = p.locator(".airWinner .airMasked");
+    const rowMask = rows.first().locator(".airMasked");
+    await leaderMask.click();
+    assert.equal(await leaderMask.textContent(), "Garden Wi-Fi");
+    assert.equal(await rowMask.textContent(), "");
+    await rowMask.click();
+    assert.equal(await leaderMask.textContent(), "");
+    assert.equal(await rowMask.textContent(), "Garden Wi-Fi");
+    assert.equal(await p.locator("#airRows details[open]").count(), 0);
+    await rowMask.click();
+    assert.equal(await rowMask.textContent(), "");
+    await rowMask.focus();
+    await p.keyboard.press("Enter");
+    assert.equal(await rowMask.textContent(), "Garden Wi-Fi");
+    await p.keyboard.press("Escape");
+    assert.equal(await rowMask.textContent(), "");
+    await rows.first().locator(".airChevron").click();
+    const address = p.locator("#airRows details[open] .addressMask");
+    await address.click();
+    assert.equal(await address.textContent(), "02:00:00:00:00:01");
+    await p.evaluate(() => window.dispatchEvent(new Event("blur")));
+    assert.equal(await address.textContent(), "");
     assert.doesNotMatch(await p.innerHTML("#airtime"), /02:00:00:|Garden Wi-Fi/i);
-    assert.equal(await p.locator("#airRows button").count(), 0);
+    assert.equal(await p.locator("#airRows [data-sender]").count(), 0);
+    await rows.first().locator(".airChevron").click();
     for (const [query, count] of [["garden studio", 1], ["Loft AP", 2], ["garden wi-fi", 0], ["02:00:", 0]]) {
       await p.fill("#airSearch", query);
       assert.equal(await rows.count(), count);
@@ -366,6 +388,30 @@ try {
     assert.equal(await rows.filter({ hasText: "Workshop" }).locator(".airMasked").count(), 1);
     assert.doesNotMatch(await p.innerHTML("#airtime"), /02:00:00:/);
   }
+  // Only the selected AP's SSID is requested. A slow old response must not
+  // re-open a cancelled reveal, even after clicking the same button again.
+  const replies = [];
+  await p.route("**/api/airtime?*", r => {
+    if (!r.request().headers()["x-airtrace-reveal-ap"]) return r.fallback();
+    replies.push(r);
+  });
+  const mask = rows.filter({ hasText: "Workshop" }).locator(".airMasked");
+  await mask.click();
+  await p.waitForSelector('.airMasked:has-text("Loading")');
+  await p.keyboard.press("Escape");
+  await mask.click();
+  for (let i = 0; i < 100 && replies.length < 2; i++) await p.waitForTimeout(20);
+  assert.equal(replies.length, 2);
+  assert(replies.every(r => r.request().headers()["x-airtrace-reveal-ap"] === "02:00:00:00:00:01"));
+  await replies[1].fulfill({ json: ssid });
+  await p.waitForSelector('.airMasked:has-text("Café")');
+  await replies[0].fulfill({ json: "Old name" });
+  await p.waitForLoadState("networkidle");
+  assert.equal(await mask.textContent(), ssid);
+  assert.equal(await mask.locator("b").count(), 0);
+  await p.waitForSelector('.airMasked[aria-pressed=true]', { state: "hidden", timeout: 11500 });
+  assert.equal(await mask.textContent(), "");
+  assert.doesNotMatch(await p.innerHTML("#airtime"), /Old name|Café|02:00:00:/);
   assert.deepEqual(errors, []);
   console.log("PASS airtime ranking, trends, periods, search, labels, navigation and privacy");
 } finally {

@@ -458,6 +458,7 @@ pub struct Cached {
     minute: u64,
     body: Bytes,
     masked: Bytes,
+    ssids: BTreeMap<String, Bytes>,
 }
 
 impl Cached {
@@ -465,32 +466,43 @@ impl Cached {
     // a named response for a masked request or force a second history scan.
     fn new(days: u64, minute: u64, mut report: Value) -> Result<Self> {
         let body = Bytes::from(serde_json::to_vec(&report)?);
-        let mut changed = false;
+        let mut ssids = BTreeMap::new();
         for row in report["senders"]
             .as_array_mut()
             .context("Missing senders")?
         {
             let fields = row.as_object_mut().context("Invalid sender")?;
-            if fields.remove("ssid").is_some() {
+            if let Some(name) = fields.remove("ssid") {
+                let id = fields
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .context("Missing AP address")?;
+                ssids.insert(id.to_owned(), Bytes::from(serde_json::to_vec(&name)?));
                 fields.insert("ssid_masked".into(), Value::Bool(true));
-                changed = true;
             }
         }
-        let masked = if changed {
-            Bytes::from(serde_json::to_vec(&report)?)
-        } else {
+        let masked = if ssids.is_empty() {
             body.clone()
+        } else {
+            Bytes::from(serde_json::to_vec(&report)?)
         };
         Ok(Self {
             days,
             minute,
             body,
             masked,
+            ssids,
         })
     }
 
-    fn response(&self, mask_ssids: bool) -> Bytes {
-        if mask_ssids {
+    fn response(&self, mask_ssids: bool, reveal: Option<&str>) -> Bytes {
+        if let Some(id) = reveal {
+            // Only the selected AP, using the same hidden-name and expiry rules.
+            self.ssids
+                .get(id)
+                .cloned()
+                .unwrap_or(Bytes::from_static(b"null"))
+        } else if mask_ssids {
             self.masked.clone()
         } else {
             self.body.clone()
@@ -512,11 +524,18 @@ fn snapshot(
 pub async fn report(
     State(a): State<Shared>,
     Query(p): Query<Period>,
+    request: axum::http::HeaderMap,
 ) -> std::result::Result<impl axum::response::IntoResponse, StatusCode> {
     // The simulator builds this report entirely in the browser.
     if p.demo || !(1..=a.cfg.retention_days).contains(&p.days) {
         return Err(StatusCode::BAD_REQUEST);
     }
+    // Keep the address out of URLs and normal request logs.
+    let reveal = request
+        .get("x-airtrace-reveal-ap")
+        .map(|v| v.to_str().map(str::to_owned))
+        .transpose()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
     // Wait asynchronously. The scan owns the guard even if the client disconnects.
     let mut cache = a.airtime.clone().lock_owned().await;
     let minute = now() / 60_000;
@@ -525,7 +544,7 @@ pub async fn report(
         .as_ref()
         .filter(|c| c.days == p.days && c.minute == minute)
     {
-        return Ok((headers, hit.response(p.mask_ssids)));
+        return Ok((headers, hit.response(p.mask_ssids, reveal.as_deref())));
     }
     let body = tokio::task::spawn_blocking(move || -> Result<Bytes> {
         let path = &a.cfg.database;
@@ -540,7 +559,7 @@ pub async fn report(
             read(&db)?
         };
         let report = Cached::new(p.days, minute, value)?;
-        let body = report.response(p.mask_ssids);
+        let body = report.response(p.mask_ssids, reveal.as_deref());
         *cache = Some(report);
         Ok(body)
     })
@@ -557,20 +576,22 @@ mod tests {
     #[test]
     fn cached_reports_only_mark_aps_with_public_names() {
         let report = json!({"senders":[
-            {"wifi":"ap","ssid":"Garden"},
-            {"wifi":"ap"},
+            {"wifi":"ap","id":"first","ssid":"Garden"},
+            {"wifi":"ap","id":"second"},
             {"wifi":"client"},
             {"band":"ble"}
         ]});
         let cache = Cached::new(7, 1, report.clone()).unwrap();
         let mut masked = report.clone();
-        masked["senders"][0] = json!({"wifi":"ap","ssid_masked":true});
+        masked["senders"][0] = json!({"wifi":"ap","id":"first","ssid_masked":true});
         for hide in [true, false, true] {
-            let body: Value = serde_json::from_slice(&cache.response(hide)).unwrap();
+            let body: Value = serde_json::from_slice(&cache.response(hide, None)).unwrap();
             assert_eq!(&body, if hide { &masked } else { &report });
+            assert_eq!(cache.response(true, Some("first")), r#""Garden""#);
+            assert_eq!(cache.response(true, Some("second")), "null");
         }
         let empty = Cached::new(7, 1, json!({"senders":[]})).unwrap();
-        assert_eq!(empty.response(true), empty.response(false));
+        assert_eq!(empty.response(true, None), empty.response(false, None));
     }
 
     #[test]

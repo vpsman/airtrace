@@ -2664,8 +2664,13 @@ body:has(#airtime:not([hidden])) .heading {flex-wrap:wrap}
 .airIdentity small {font-size:12px;color:var(--muted);margin-top:2px}
 .airNetwork,.airMasked {display:block;font-size:13px;color:#c4d8ef;margin-top:2px}
 .airNetwork {white-space:pre-wrap;overflow-wrap:anywhere}
-.airMasked {width:min(7em,100%);overflow:hidden}
-.airMasked::before {content:"••••••••••••";display:block;filter:blur(3px)}
+button.airMasked {
+  background:none;border:0;padding:0;min-height:24px;max-width:100%;
+  line-height:1.4;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;
+}
+button.airMasked:hover {color:var(--mint)}
+.airMasked[aria-pressed=false] {width:min(7em,100%);overflow:hidden;white-space:nowrap}
+.airMasked[aria-pressed=false]::before {content:"••••••••••••";display:block;filter:blur(3px)}
 .airMeter > span {flex:1;height:9px;background:#232c3b;border-radius:3px}
 .airMeter i {display:block;height:100%;background:linear-gradient(90deg,color-mix(in srgb,var(--tone) 72%,#0b0e14),var(--tone));border-radius:3px}
 .airMeter b {min-width:6ch;text-align:right}
@@ -2676,6 +2681,8 @@ summary .airPattern {height:28px;display:flex;align-items:end;gap:1px}
 .airDetail {padding:8px 22px 16px 68px;gap:8px 22px}
 .airDetail span {overflow-wrap:anywhere}
 .airDetail button {margin-left:auto;min-height:26px}
+.airDetail .addressMask {margin:0;min-width:6em;text-align:left}
+.airDetail .addressMask[aria-pressed=true] {font-size:13px;white-space:normal;overflow-wrap:anywhere;max-width:100%}
 details[open] .airChevron {transform:rotate(90deg)}
 #airMore {margin:5px auto}
 .airHelp {margin:16px 0}

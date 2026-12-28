@@ -138,13 +138,13 @@ function streamerTitle(r, label) {
     ? streamName(label.name, alias)
     : alias;
 }
-function radioAddress(r) {
+function radioAddress(r, index = identities) {
   if (r.wifi || !r.channel) return r.id;
   const short = r.id.split("/")[1];
   return (
     radioId(short, 16) ||
     radioId(r.meta, 16) ||
-    identities.get(senderKey(r)) ||
+    index.get(senderKey(r)) ||
     short
   );
 }
@@ -167,10 +167,11 @@ function maskButton(scope, key, address) {
 function maskedTitle(name, scope, key, address) {
   return `<span class="senderTitle"><b>${esc(name)}</b>${maskButton(scope, key, address)}</span>`;
 }
-function setReveal(token) {
+function setReveal(token, button) {
   clearTimeout(hideTimer);
   revealed = token;
   if (token) hideTimer = setTimeout(() => setReveal(null), 10000);
+  if (page === "airtime") airtime.reveal(token ? button : null);
   if (progress) paintSenders(progress);
   if (counts) drawTalkers();
   else if (page === "devices") showInventory();
@@ -221,9 +222,10 @@ if (streamer) {
   document.addEventListener(
     "click",
     (e) => {
-      const token = e.target.closest("[data-reveal]")?.dataset.reveal;
+      const button = e.target.closest("[data-reveal]");
+      const token = button?.dataset.reveal;
       if (token || revealed)
-        setReveal(token && token !== revealed ? token : null);
+        setReveal(token && token !== revealed ? token : null, button);
     },
     true,
   );
@@ -523,14 +525,14 @@ $("channelGuide").onclick = (e) => {
     .querySelector(`[data-range="${key}"]`)
     ?.focus({ preventScroll: true });
 };
-async function api(path, o = {}) {
+async function api(path, o = {}, headers) {
   let data;
   if (demo) {
     data = simulation.read(path, o);
   } else {
     const r = await fetch(
       "/api/" + path + "?" + new URLSearchParams({ demo, ...o }),
-      { cache: "no-store", signal: AbortSignal.timeout(path === "airtime" ? 60000 : 8000) },
+      { cache: "no-store", headers, signal: AbortSignal.timeout(path === "airtime" ? 60000 : 8000) },
     );
     if (!r.ok) throw Error("HTTP " + r.status);
     data = await r.json();
