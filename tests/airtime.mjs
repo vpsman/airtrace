@@ -184,6 +184,35 @@ try {
     }
     await p.fill("#airSearch", "");
   }
+  // Lookalikes, visually blank symbols and an expired SSID must all keep
+  // the same AP numbers across both rankings.
+  const apNumbers = await p.evaluate(() => {
+    const ids = ["01", "03", "05"].map(n => "02:00:00:00:00:" + n);
+    const numbers = ids.map(id => senderAlias({ wifi: "ap", id }));
+    labels["ap-" + ids[0]] = "C\u0430fé"; // Cyrillic a
+    labels["ap-" + ids[1]] = "Φ\u2800ΩΣ";
+    labels["ap-" + ids[2]] = "Private office";
+    const original = api;
+    api = async (...args) => {
+      const result = await original(...args);
+      if (args[0] === "airtime") result.senders.find(r => r.id === ids[2]).ssid = null;
+      return result;
+    };
+    return numbers.sort();
+  });
+  await p.click('[data-days="7"]');
+  await rows.first().waitFor();
+  for (const metric of ["us", "count"]) {
+    await p.click('[data-metric="' + metric + '"]');
+    await p.focus(".airBars button");
+    assert.equal(await rows.locator(".airMasked").count(), 2);
+    const titles = rows.filter({ hasText: "Wi-Fi AP" }).locator(".airIdentity b");
+    assert.deepEqual((await titles.allTextContents()).sort(), apNumbers);
+    assert.doesNotMatch(await p.innerHTML("#airtime"), /C\u0430fé|Φ\u2800ΩΣ|Private office/);
+    await p.fill("#airSearch", "Private office");
+    assert.equal(await rows.count(), 0);
+    await p.fill("#airSearch", "");
+  }
   // A direct link has no live stream to supply the imported network's channel.
   await p.setViewportSize({ width: 1440, height: 900 });
   await p.addInitScript(() => localStorage.setItem("airtrace.networks.v1", JSON.stringify({

@@ -125,8 +125,9 @@ function createAirtime() {
       r.key = "audio-" + r.audio;
       return;
     }
-    const label = lookup(r, pans, data);
-    const ssid = r.wifi === "ap" && r.ssid;
+    // An AP label can reveal a network even after the broadcast name expires.
+    const label = streamer && r.wifi === "ap" ? null : lookup(r, pans, data);
+    const ssid = !streamer && r.wifi === "ap" && r.ssid;
     r.name = streamer ? streamerTitle(r, label)
       : label?.name || ssid || displayId(r);
     r.key = rowKey(r);
