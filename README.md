@@ -79,7 +79,7 @@ sudo apt install build-essential dpkg-dev python3
 sudo apt install -t trixie-backports rustc cargo
 bash packaging/build.sh
 (cd dist && sha256sum -c SHA256SUMS)
-sudo apt install "./dist/airtrace_0.24.0_$(dpkg --print-architecture).deb"
+sudo apt install "./dist/airtrace_0.25.0_$(dpkg --print-architecture).deb"
 sudoedit /etc/airtrace/airtrace.toml
 sudo systemctl enable --now airtrace
 sudo systemctl restart airtrace
@@ -87,7 +87,7 @@ sudo systemctl restart airtrace
 
 The service runs as the `airtrace` user. Its default database is `/var/lib/airtrace/airtrace.sqlite3`. Check `systemctl status airtrace` and `journalctl -u airtrace` if a receiver stays offline. The Ethernet receiver accepts one client at a time.
 
-The installed documentation under `/usr/share/doc/airtrace/` includes the README, user guide and project licence. Links to the firmware, its Apache notice, example configuration, source directories and tests refer to the source tree. To follow them, open the README in the checkout or the extracted `dist/airtrace-0.24.0-source.tar.gz` archive.
+The installed documentation under `/usr/share/doc/airtrace/` includes the README, user guide and project licence. Links to the firmware, its Apache notice, example configuration, source directories and tests refer to the source tree. To follow them, open the README in the checkout or the extracted `dist/airtrace-0.25.0-source.tar.gz` archive.
 
 Removing or purging the Debian package leaves the database in place. When retiring a server, review the configured database path, SQLite side files and backups for saved device and network data.
 
