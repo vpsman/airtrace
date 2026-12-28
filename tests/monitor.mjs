@@ -273,6 +273,10 @@ try {
     assert(Math.abs(range.y - refresh.y) < 2, "refresh alignment at " + width);
     assert(range.x + range.width <= refresh.x, "refresh overlap at " + width);
     assert(await p.isVisible("#wifiWidth"));
+    await p.focus(width <= 910 ? "#pause" : "#range");
+    await p.keyboard.press("Tab");
+    assert(await p.locator('#wifiWidth [value="5"]').evaluate((b) => b === document.activeElement),
+      "width buttons follow the visible toolbar order at " + width);
     if (process.env.MONITOR_SHOTS && [1440, 1080, 390].includes(width))
       await p.screenshot({
         path: "/tmp/airtrace-monitor-" + width + ".png",

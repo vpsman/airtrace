@@ -22,6 +22,8 @@ For example, the 5 MHz window on channel 6 covers 2434.5–2439.5 MHz. A signal 
 
 The browser remembers the width in your profile. Switching widths reuses existing sweeps, including during history playback. It adds no listening time and leaves Wi-Fi packet reception unchanged. The ESP32-S3 Wi-Fi counters cannot decode 5 MHz or 10 MHz networks.
 
+**Returning to 0.25.0.** Airtrace 0.26.0 adds `preferences.wifiWidth` to saved profiles and JSON exports, even at the default width. The 0.25.0 dashboard rejects that field and keeps the stored profile unreadable until you restore a compatible backup or upgrade again. Before downgrading, turn off streamer mode, use **Settings → Export JSON** in each browser profile and close all Airtrace tabs. Keep the original private. In a copy, remove only the `wifiWidth` entry from `preferences` using a local JSON editor. After downgrading, use **Settings → Import JSON** and **Replace and reload** with that copy.
+
 ### Measurement limits
 
 The boards have automatic gain and independent clocks. Power is approximate dBFS relative to digital full scale. The map is a search aid with no distance, bearing or precise coordinate estimate. Use stable signals and check both receivers side by side before comparing locations.

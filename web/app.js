@@ -574,6 +574,16 @@ const bleAt = new Map(channelPlans.ble.map(([ch, fc]) => [fc, ch]));
 const range = $("range");
 const wifiWidth = () => Number(profile.preferences.wifiWidth);
 const wifiSelected = () => range.value.startsWith("wifi");
+const compactTools = matchMedia("(max-width: 910px)");
+function positionWifiWidth() {
+  const control = $("wifiWidth");
+  const previous = page === "channels" ? $("protocol") : compactTools.matches ? $("pause") : range;
+  if (control.previousElementSibling === previous) return;
+  const focused = document.activeElement;
+  previous.after(control);
+  if (control.contains(focused)) focused.focus({ preventScroll: true });
+}
+compactTools.addEventListener("change", positionWifiWidth);
 $("wifiWidth").onclick = (event) => {
   const button = event.target.closest("button");
   if (!button || button.value === profile.preferences.wifiWidth) return;
@@ -731,7 +741,7 @@ function changePage(p) {
     .forEach((b) => b.classList.toggle("active", p === b.dataset.page));
   for (const k in titles) $(k).hidden = k !== page;
   $("range").hidden = page !== "monitor";
-  (p === "channels" ? $("protocol") : range).after($("wifiWidth"));
+  positionWifiWidth();
   $("wifiWidth").hidden = true;
   $("title").textContent = titles[p];
   document.title = "Airtrace · " + titles[p];
