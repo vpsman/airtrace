@@ -5,7 +5,8 @@ import { pathToFileURL } from "node:url";
 
 const browser = await chromium.launch();
 try {
-  const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const p = await context.newPage();
   const errors = [];
   p.on("pageerror", (err) => errors.push(err.message));
   p.setDefaultTimeout(4500);
@@ -375,12 +376,13 @@ try {
   assert.equal(await p.innerText(".airRing strong"), ">99.9%");
   assert.equal(await rows.first().locator(".airMeter b").innerText(), ">99.9%");
   // The server can indicate a broadcast without sending its name to the tab.
+  let reportNow = now, start = now - 3600000;
   await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
-    start: now - 3600000, now, size: 1, step: 3600000, networks: {},
+    start, now:reportNow, size: 1, step: 3600000, networks: {},
     coverage: [{ band: "wifi", channel: 1, ms: [1000], timed_ms: [1000] }],
     senders: [1, 2].map(i => ({
       band: "wifi", wifi: "ap", id: "02:00:00:00:00:0" + i, channel: 1, timed_channel: 1,
-      count: 1, timed: 1, us: 2000 / i, ms: 1000, timed_ms: 1000, last: now,
+      count: 1 + (reportNow - now) / 60000, timed: 1, us: 2000 / i, ms: 1000, timed_ms: 1000, last: reportNow,
       series: [[1, 2000 / i]], ...(i === 1 ? { ssid_masked: true } : {}),
     })),
   } }));
@@ -435,7 +437,9 @@ try {
   await clients.filter({ hasText: /24.7 tracking|manages Wi-Fi/ }).waitFor();
   assert.match(await clients.innerText(), /24.7 tracking|manages Wi-Fi/);
   const session = "1".repeat(32);
-  const posts = [];
+  const posts = [], guests = {};
+  let crossHour = false, release;
+  const delayed = new Promise(resolve => { release = resolve; });
   let resolvePending;
   const pending = new Promise(resolve => { resolvePending = resolve; });
   await p.route("**/api/wifi/roaming", async route => {
@@ -443,11 +447,21 @@ try {
     assert.equal(body.session, session);
     assert.equal(route.request().headers()["x-airtrace-roaming"], "2");
     if (body.action === "status") return route.fulfill({ json: {
-      active:true, discover:true, guests:{}, clients:[], aps:[], last:{}, names:{}, windows:1, sampled:now,
+      active:true, discover:true, guests, clients:[], aps:[], last:{}, names:{}, windows:1, sampled:now,
     } });
     posts.push(body);
     if (body.ap.endsWith("02")) { resolvePending(route); return; }
-    return route.fulfill({ json: { discover:true, clients:{
+    if (posts.length === 2) await delayed;
+    if (crossHour) {
+      crossHour = false;
+      start += 3600000;
+      reportNow += 3600000;
+      return route.fulfill({ json: { discover:true, start, clients:{} } });
+    }
+    return route.fulfill({ json: { discover:true, start, clients:{
+      ...Object.fromEntries(Array.from({length:37}, (_, i) => [
+        "02:00:00:00:01:" + i.toString(16).padStart(2, "0"), { count:1, timed:0, us:0, last:now },
+      ])),
       "02:00:00:00:00:11": { count:40, timed:40, us:1000, last:now },
       "02:00:00:00:00:12": { count:20, timed:20, us:3000, last:now },
       "02:00:00:00:00:13": { count:5, timed:0, us:0, last:now },
@@ -464,20 +478,62 @@ try {
   assert.deepEqual(posts[0], {action:"clients", session, ap:"02:00:00:00:00:01", days:7});
   assert.equal(await clients.locator("bdi").first().textContent(), "Desk");
   await p.click('[data-metric="us"]');
-  await clients.locator("li").first().waitFor();
+  await clients.locator("bdi").first().filter({hasText:"Living room"}).waitFor();
   assert.equal(await clients.locator("bdi").first().textContent(), "Living room");
   assert.equal(await clients.locator(".airMeter b").first().textContent(), "75%");
   assert.match(await clients.innerText(), /Untimed/);
+  assert.match(await clients.innerText(), /24 hours of inactivity/);
   assert.doesNotMatch(await p.innerHTML("#airtime"), /02:00:00:/);
+  assert.equal(posts.length, 1, "Re-sort the same client report when the metric changes");
+  const lastMask = clients.locator(".addressMask").last();
+  await lastMask.click();
+  const position = () => clients.evaluate(panel => [
+    panel.querySelector("ol")?.scrollTop, document.activeElement === panel.querySelector("li:last-child button"),
+    panel.querySelectorAll("li").length,
+  ]);
+  const initial = await position();
+  assert(initial[0] > 0 && initial[1] && initial[2] === 40);
+  guests["02:00:00:00:02:01"] = { since:now, at:now, ap:"02:00:00:00:00:02" };
+  await p.evaluate(() => syncRoaming());
+  assert.equal(await lastMask.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(await position(), initial);
+  assert.equal(posts.length, 1);
+  await p.keyboard.press("Escape");
+  const advance = async minutes => p.evaluate(async minutes => {
+    const clock = Date.now;
+    Date.now = () => clock() + minutes * 60000;
+    try { await airtime.refresh(); } finally { Date.now = clock; }
+  }, minutes);
+  const nextClients = () => p.waitForRequest(r => r.url().endsWith("/api/wifi/roaming") &&
+    r.postDataJSON().action === "clients");
+  reportNow += 60000;
+  const background = nextClients();
+  await advance(2);
+  await background;
+  assert.deepEqual(await position(), initial);
+  release();
+  await p.waitForLoadState("networkidle");
+  assert.deepEqual(await position(), initial);
+  // When the client fetch rolls over into a new hour, reload the parent
+  // and rank against the corrected window.
+  crossHour = true;
+  reportNow += 60000;
+  await advance(4);
+  await p.waitForFunction(t => document.getElementById("airDates").textContent.startsWith(
+    dateTime(t).slice(0,-3)), now);
+  await clients.locator("li").first().waitFor();
+  assert.equal(posts.length, 4);
   const fetchClients = p.waitForRequest(r => r.url().endsWith("/api/wifi/roaming") &&
     r.postDataJSON().ap?.endsWith("02"));
   await rows.nth(1).locator(".airChevron").click();
   await fetchClients;
   await p.waitForSelector(".airClients:has-text('Loading')");
-  await p.evaluate(() => {
-    localStorage.removeItem(roamKey);
-    dispatchEvent(new StorageEvent("storage",{key:roamKey}));
-  });
+  // Clearing all storage in a second tab dispatches a null storage key.
+  const otherTab = await context.newPage();
+  await otherTab.goto(new URL("/api/status", p.url()).href);
+  await otherTab.evaluate(() => localStorage.clear());
+  await p.waitForFunction(() => !roamSession && !remoteRoaming);
+  await otherTab.close();
   await (await pending).fulfill({ json: { clients:{"02:00:00:00:00:11":{count:20, timed:20, us:3000}} } });
   await p.waitForLoadState("networkidle");
   assert.equal(await p.locator(".airClients li").count(), 0);

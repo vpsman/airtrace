@@ -170,10 +170,10 @@ impl Watch {
             let client = self.scope.ids.clients.binary_search(&row.id).ok();
             let managed = client.zip(self.scope.ids.aps.binary_search(ap).ok());
             let last = client.and_then(|i| self.data.last.get(&i).copied());
-            if last.is_some_and(|(t, _)| t >= at) {
-                continue;
-            }
             if let Some((i, slot)) = managed {
+                if last.is_some_and(|(t, _)| t >= at) {
+                    continue;
+                }
                 if let Some((_, old)) = self.data.last.insert(i, (at, slot)) {
                     if old != slot {
                         self.data.previous.insert(i, old);
@@ -182,7 +182,9 @@ impl Watch {
             }
             // Keep automatically learned addresses out of the permanent
             // inventory and backups, even for a saved client roaming away.
-            if !self.scope.discovery_enabled() {
+            if !self.scope.discovery_enabled()
+                || at < self.data.sampled.saturating_sub(DISCOVERY_TTL)
+            {
                 continue;
             }
             let guests = &mut self.data.guests;
@@ -198,15 +200,22 @@ impl Watch {
                     let oldest = guests.iter().min_by_key(|(_, g)| g.at).unwrap().0.clone();
                     guests.remove(&oldest);
                 }
-                guests.insert(
-                    row.id.clone(),
-                    Guest {
-                        since: at,
-                        at,
-                        ap: ap.clone(),
-                        previous: last.and_then(|(_, slot)| self.scope.ids.aps.get(slot).cloned()),
-                    },
-                );
+                // Two receivers can finish out of order. Start the guest
+                // history even when we already saw a newer enrolled link.
+                // Keep that link current and attribute this dwell to its own AP.
+                let mut guest = Guest {
+                    since: at,
+                    at,
+                    ap: ap.clone(),
+                    previous: last.and_then(|(_, slot)| self.scope.ids.aps.get(slot).cloned()),
+                };
+                if let Some((latest, _)) = last.filter(|(t, _)| *t >= at) {
+                    if let Some(current) = guest.previous.replace(ap.clone()) {
+                        guest.ap = current;
+                        guest.at = latest;
+                    }
+                }
+                guests.insert(row.id.clone(), guest);
             }
         }
     }
@@ -691,7 +700,12 @@ mod tests {
         record(at - 700, 1, ap, 4)?;
         record(at - 600, 6, ap, 5)?;
         record(at - 500, 11, ap, 100)?;
-        record(at - 400, 6, other, 7)?;
+        // Receiver B returns the older, first discovery after A has
+        // already reported the client's return to the enrolled AP.
+        record(at - 650, 6, other, 7)?;
+        assert_eq!(watch.data.last[&0], (at - 490, 0));
+        assert_eq!(watch.data.guests[client].ap, ap);
+        assert_eq!(watch.data.guests[client].previous.as_deref(), Some(other));
         let read = |watch: &Watch, id, days, t| -> Result<Value> {
             Ok(clients(&db.0, watch, &cfg, id, days, t)?.0["clients"][client].clone())
         };

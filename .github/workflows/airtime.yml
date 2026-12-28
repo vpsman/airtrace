@@ -28,6 +28,7 @@ jobs:
         run: |
           python3 -m unittest discover -s firmware/tests
           cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
           cargo test --release --locked
           cargo build --release --locked
           TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 python3 tests/integration.py

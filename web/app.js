@@ -176,17 +176,23 @@ function setReveal(token, button) {
   if (counts) drawTalkers();
   else if (page === "devices") showInventory();
 }
+// Some browsers don't focus a summary during a pointer press. Chromium can
+// leave :active set on it after pressing Space on a nested button.
+let pressedSummary;
+document.addEventListener("pointerdown", e => { pressedSummary = e.target.closest?.("summary"); }, true);
+for (const event of ["pointerup", "pointercancel", "blur"])
+  window.addEventListener(event, () => { pressedSummary = null; });
+
 // Keep keyboard focus and expanded sections on the same items across polls.
-function refreshButtons(el, html) {
+function refreshButtons(el, html, restore) {
   cancelAnimationFrame(el.pendingRender);
   if (el.rendered === html) return;
   // Replacing a pressed button cancels its native click on release.
   // Never delay concealing a revealed address.
   const visible = el.querySelector('[data-reveal][aria-pressed="true"]');
-  // Space on a nested mask can leave its summary :active in Chromium
-  // even after keyup. Only the focused summary can be held by the keyboard.
-  if ((!visible || visible.dataset.reveal === revealed) && el.querySelector("button:active, summary:active:focus")) {
-    el.pendingRender = requestAnimationFrame(() => refreshButtons(el, html));
+  if ((!visible || visible.dataset.reveal === revealed) &&
+      (el.contains(pressedSummary || null) || el.querySelector("button:active, summary:active:focus"))) {
+    el.pendingRender = requestAnimationFrame(() => refreshButtons(el, html, restore));
     return;
   }
   const active = document.activeElement;
@@ -198,14 +204,19 @@ function refreshButtons(el, html) {
     const row = active.getBoundingClientRect(), panel = el.getBoundingClientRect();
     follow = row.bottom > Math.max(0, panel.top) && row.top < Math.min(innerHeight, panel.bottom);
   }
-  const expanded = new Set(
-    [...el.querySelectorAll("details[open] > summary[data-section]")].map(identity),
+  const expanded = new Map(
+    [...el.querySelectorAll("details[open] > summary[data-section]")].map(s =>
+      [identity(s), restore?.(s.parentElement)]),
   );
   el.innerHTML = html;
   el.rendered = html;
   if (expanded.size)
-    for (const summary of el.querySelectorAll("summary[data-section]"))
-      if (expanded.has(identity(summary))) summary.parentElement.open = true;
+    for (const summary of el.querySelectorAll("summary[data-section]")) {
+      const id = identity(summary);
+      if (!expanded.has(id)) continue;
+      summary.parentElement.open = true;
+      expanded.get(id)?.(summary.parentElement);
+    }
   if (!key) return;
   const next = [...el.querySelectorAll("button, summary")].find((b) => identity(b) === key);
   next?.focus({ preventScroll: true });
@@ -1411,17 +1422,23 @@ function resolvedWifiLinks() {
   linkView = { profile, report, links };
   return links;
 }
-let trackingScope;
+let trackingScope, trackedGuests = {};
 function paintDiscovery() {
   linkView = null;
   const r = remoteRoaming;
   // Invalidate open private rankings on loss of ownership or tracking changes.
-  const scope = r && !r.stale && JSON.stringify([r.discover, r.clients, r.aps,
-    Object.entries(r.guests || {}).map(([id, g]) => [id, g.since])]);
-  if (scope !== trackingScope) {
-    trackingScope = scope;
-    airtime.refreshClients();
+  const scope = r && !r.stale && JSON.stringify([r.discover, r.clients, r.aps]);
+  const guests = r?.guests || {};
+  // New discoveries can wait for the next report. Revoke removed or
+  // replaced guests immediately, without interrupting unrelated lists.
+  if (scope !== trackingScope) airtime.refreshClients();
+  else {
+    const removed = Object.keys(trackedGuests).filter(id =>
+      !guests[id] || guests[id].since !== trackedGuests[id].since);
+    if (removed.length) airtime.refreshClients(removed);
   }
+  trackingScope = scope;
+  trackedGuests = guests;
   const panel = $("discoveryPanel");
   panel.hidden = streamer || !r?.can_discover;
   const entries =
@@ -1726,8 +1743,17 @@ async function manageRoaming(action) {
     roamStatus();
   }
 }
+function resetRoamingOwner() {
+  roamSession = ownerSession();
+  remoteRoaming = null;
+  paintDiscovery();
+  roamStatus();
+}
 function syncRoaming() {
-  if (demo || syncing || document.hidden) return;
+  if (demo) return;
+  // Clearing storage in this document doesn't fire a storage event here.
+  if (roamSession && roamSession !== ownerSession()) resetRoamingOwner();
+  if (syncing || document.hidden) return;
   if (!roamSession && (info?.roaming || ownerValue()?.startsWith("pending:")))
     roamSession = ownerSession();
   if (roamSession) return manageRoaming("status");
@@ -1744,12 +1770,10 @@ $("discoverToggle").onclick = () => manageRoaming("discovery");
 setInterval(syncRoaming, 10000);
 document.addEventListener("visibilitychange", syncRoaming);
 window.addEventListener("storage", (e) => {
-  if (e.key !== roamKey || demo) return;
-  // Events may be queued behind a newer start or stop.
-  roamSession = ownerSession();
-  remoteRoaming = null;
-  paintDiscovery();
-  roamStatus();
+  if (demo || (e.key !== null && e.key !== roamKey)) return;
+  // A storage clear has no key. Read the latest owner in case another
+  // tab has started a new session while this event was queued.
+  resetRoamingOwner();
   if (roamSession && ownerValue() === roamSession) syncRoaming();
 });
 window.addEventListener("load", () => {

@@ -91,6 +91,7 @@ function createAirtime() {
     for (const b of $("airPeriod").children)
       b.setAttribute("aria-pressed", +b.dataset.days === days);
     data = null;
+    refreshClients();
     $("airReport").hidden = true;
     $("airDates").textContent = "";
     $("airWifi").hidden = true;
@@ -165,6 +166,11 @@ function createAirtime() {
     const key = button.dataset.ap || button.closest("details").querySelector("summary").dataset.section;
     const r = ranked.find(row => row.key === key);
     if (!r) return;
+    if (!demo && clientAddresses.has(button) && (!roamSession || roamSession !== ownerSession())) {
+      resetRoamingOwner();
+      setReveal(null);
+      return;
+    }
     const request = { button, label: button.getAttribute("aria-label") };
     active = request;
     button.setAttribute("aria-pressed", "true");
@@ -190,7 +196,7 @@ function createAirtime() {
 
   let ranked = [], total, senderCount;
   function draw() {
-    if (active) setReveal(null);
+    if (active && !clientAddresses.has(active.button)) setReveal(null);
     if (!data) return;
     const pans = observedPans(data);
     const candidates = data.senders.filter((r) => matches(r) && r[metric] > 0)
@@ -386,9 +392,12 @@ function createAirtime() {
     const unit = air ? "" : " frames";
     const heading = `<div class="airClientHead"><b>${title} · ${clients.length}</b>
       <span>${amount ? value(amount) + unit + " · " : ""}${number(timed)} of ${number(frames)} frames timed</span></div>`;
+    const expiry = report.discover && !demo
+      ? " Discovered clients lose their history after 24 hours of inactivity or eviction at the 512-client limit." : "";
     if (!clients.length) {
+      if (active && panel.contains(active.button)) setReveal(null);
       panel.textContent = "No client uploads recorded for this AP in this period." +
-        (report.discover ? "" : " Only saved pairs are tracked. Check discovery in Devices → Wi-Fi networks.");
+        (report.discover ? expiry : " Only saved pairs are tracked. Check discovery in Devices → Wi-Fi networks.");
       return;
     }
     const rows = clients.map((c, i) => {
@@ -407,34 +416,74 @@ function createAirtime() {
           <small>${coverage}${air ? number(c.count) + " frames" : c.us ? duration(c.us) : "Untimed"}</small></span>
       </li>`;
     }).join("");
-    panel.innerHTML = heading + `<p>Uploads to this AP only · Shares exclude AP transmissions${report.discover ? "" : " · Saved pairs only"}</p>
-      <ol>${rows}</ol>`;
+    const scroll = panel.querySelector("ol")?.scrollTop || 0;
+    const showing = active && panel.contains(active.button);
+    refreshMarkup(panel, heading + `<p>Uploads to this AP only · Shares exclude AP transmissions${report.discover ? "" : " · Saved pairs only"}.${expiry}</p>
+      <ol>${rows}</ol>`);
+    panel.querySelector("ol").scrollTop = scroll;
     panel.querySelectorAll(".addressMask").forEach((button, i) => clientAddresses.set(button, clients[i].id));
+    if (showing) {
+      const button = panel.querySelector('.addressMask[aria-pressed="true"]');
+      if (button) active.button = button;
+      else setReveal(null);
+    }
   }
 
+  const panels = new WeakMap();
+  function clearClients(panel, text = "") {
+    if (active && panel.contains(active.button)) setReveal(null);
+    panels.delete(panel);
+    panel.textContent = text;
+  }
+
+  // Move open panels with their AP during a redraw. Keep their existing
+  // buttons and scroll position while the next report is in flight.
+  function preserveClients(previous) {
+    const panel = previous.querySelector(".airClients");
+    if (!panel) return;
+    const list = panel.querySelector("ol");
+    const scroll = list?.scrollTop;
+    return details => {
+      details.querySelector(".airClients").replaceWith(panel);
+      if (list) list.scrollTop = scroll;
+    };
+  }
+
+  let correctingStart;
   async function loadClients(details) {
     const panel = details.querySelector(".airClients");
     if (!panel) return;
-    if (active && panel.contains(active.button)) setReveal(null);
-    const request = panel.request = {};
-    panel.replaceChildren();
-    if (!details.open || !data || page !== "airtime") return;
+    if (!details.open || !data || page !== "airtime") return clearClients(panel);
     const ap = ranked.find(r => r.key === details.querySelector("summary").dataset.section);
-    if (!ap) return;
+    if (!ap) return clearClients(panel);
     if (demo) {
       showClients(panel, ap, { discover: true, clients: ap.clients });
       return;
     }
     const session = ownerSession();
     if (!session || !remoteRoaming?.active || remoteRoaming.stale || session !== roamSession) {
-      panel.textContent = remoteRoaming?.stale ? "Tracking status unavailable." :
+      return clearClients(panel, remoteRoaming?.stale ? "Tracking status unavailable." :
         info?.roaming ? "Open Airtime in the browser that manages Wi-Fi tracking to see client activity." :
-        "To rank clients, start 24/7 tracking in Devices → Wi-Fi networks.";
-      return;
+        "To rank clients, start 24/7 tracking in Devices → Wi-Fi networks.");
     }
-    panel.textContent = "Loading client uploads…";
-    const current = () => panel.isConnected && panel.request === request && details.open &&
-      page === "airtime" && session === ownerSession();
+    let state = panels.get(panel);
+    if (!state || state.session !== session || state.start !== data.start || state.days !== days) {
+      clearClients(panel, "Loading client uploads…");
+      state = { session, start: data.start, days };
+      panels.set(panel, state);
+    }
+    function renderReport() {
+      showClients(panel, ap, state.report);
+      state.metric = metric;
+      state.profile = profile;
+    }
+    if (state.report && (state.metric !== metric || state.profile !== profile)) renderReport();
+    if (state.now === data.now) return;
+    state.now = data.now;
+    const request = state.request = {};
+    const current = () => panel.isConnected && state.request === request && panels.get(panel) === state &&
+      panel.closest("details").open && page === "airtime" && data?.start === state.start &&
+      days === state.days && session === ownerSession();
     try {
       const response = await fetch("/api/wifi/roaming", {
         method: "POST",
@@ -444,14 +493,36 @@ function createAirtime() {
       });
       if (!response.ok) throw Error();
       const report = await response.json();
-      if (current()) showClients(panel, ap, report);
+      if (!current()) return;
+      if (report.start !== data.start) {
+        // The hour rolled over between the two reads. Refresh the parent
+        // once, even if several expanded rows notice the same boundary.
+        clearClients(panel, "Client period changed. Refreshing history…");
+        if (correctingStart !== data.start && next !== Infinity) {
+          correctingStart = data.start;
+          next = 0;
+          refresh();
+        }
+        return;
+      }
+      correctingStart = undefined;
+      state.request = null;
+      state.report = report;
+      renderReport();
     } catch {
-      if (current()) panel.textContent = "Client activity unavailable. Reopen this row to retry.";
+      if (current()) clearClients(panel, "Client activity unavailable. Reopen this row to retry.");
     }
   }
   $("airRows").addEventListener("toggle", e => loadClients(e.target), true);
-  function refreshClients() {
-    for (const details of $("airRows").querySelectorAll("details[open]")) loadClients(details);
+  function refreshClients(removed) {
+    for (const panel of $("airRows").querySelectorAll(".airClients")) {
+      const state = panels.get(panel);
+      // An in-flight result could contain a newly revoked client.
+      if (removed && state?.report && !state.request &&
+          !removed.some(id => Object.hasOwn(state.report.clients, id))) continue;
+      clearClients(panel);
+      if (panel.parentElement.open) loadClients(panel.parentElement);
+    }
   }
 
   function row(r) {
@@ -487,13 +558,13 @@ function createAirtime() {
         <span class="airExtra">${number(r.count)} frames · ${+perSecond.toPrecision(3)} ${air ? "ms" : "frames"} / sampled s</span>
         ${streamer || r.audio ? "" : `<button class="link" data-sender="${esc(r.key)}">Name sender ${svg("arrow")}</button>`}
       </div>
-      ${r.wifi === "ap" ? '<section class="airClients" aria-live="polite"></section>' : ""}</details>`;
+      ${r.wifi === "ap" ? '<section class="airClients" aria-label="Client uploads"></section>' : ""}</details>`;
   }
 
   // Normalize spellings for search without changing displayed labels.
   const comparableName = text => text.normalize("NFKD").toLowerCase().toUpperCase();
   function rows() {
-    if (active) setReveal(null);
+    if (active && !clientAddresses.has(active.button)) setReveal(null);
     const query = comparableName(search.value.trim());
     const found = !query ? ranked : ranked.filter((r) =>
       comparableName([r.name, r.subtitle, streamer ? "" : r.id, !streamer && r.wifi === "ap" ? r.ssid : ""]
@@ -503,9 +574,11 @@ function createAirtime() {
     search.placeholder = senderCount > ranked.length ? "Search top " + ranked.length : "Find sender";
     const previous = $("airRows").firstElementChild;
     refreshButtons($("airRows"), found.slice(0, limit).map(row).join("") ||
-      '<p class="hint">No matching senders.</p>');
+      '<p class="hint">No matching senders.</p>', preserveClients);
+    if (active && !active.button.isConnected) setReveal(null);
     // Replaced rows receive native toggle events when reopened.
-    if (previous === $("airRows").firstElementChild) refreshClients();
+    if (previous === $("airRows").firstElementChild)
+      for (const details of $("airRows").querySelectorAll("details[open]")) loadClients(details);
     $("airMore").hidden = found.length <= limit;
   }
   search.oninput = () => {
