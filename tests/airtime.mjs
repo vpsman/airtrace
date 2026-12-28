@@ -16,6 +16,15 @@ try {
   assert.equal(await p.evaluate(() => scrollY), 0);
   assert.equal(await p.innerText("#airPeriod [aria-pressed=true]"), "7d");
   assert.equal(await rows.count(), 15);
+  const palette = await p.locator("#airLegend span").evaluateAll(items =>
+    items.map(el => el.style.getPropertyValue("--tone")));
+  assert.equal(palette.length, 9);
+  assert.equal(new Set(palette).size, 9);
+  assert.equal(await p.locator("#airLegend span").last().textContent(), "Others");
+  assert.deepEqual(await p.locator(".airRing circle").evaluateAll(arcs =>
+    arcs.slice(1).map(arc => arc.getAttribute("stroke"))), palette);
+  assert.deepEqual(await p.locator("#airRows details").evaluateAll(items =>
+    items.slice(0, 9).map(el => el.style.getPropertyValue("--tone"))), palette);
   assert.match(await p.innerText("#airWifi"), /frames timed/);
   assert.match(await p.innerText("#airWifi"), /Wi-Fi 6 .*multi-stream frames/);
   assert.match(await p.innerText("#airWifi"), /40 MHz frames may be missed/);
@@ -30,6 +39,8 @@ try {
   await p.keyboard.press("ArrowRight");
   assert(await p.isVisible("#airTip"));
   assert.match(await p.innerText("#airTip"), /Desk lamp/);
+  assert.deepEqual(await p.locator("#airTip span:not(.airTipTotal)").evaluateAll(items =>
+    items.map(el => el.style.getPropertyValue("--tone"))), palette);
   await p.evaluate(() => airtime.draw());
   assert(await p.isVisible("#airTip"));
   // Force the same DOM replacement as a refresh with new counts.
@@ -86,6 +97,8 @@ try {
   assert.equal(await rows.count(), 17);
   await p.selectOption("#airBand", "wifi");
   assert.equal(await rows.count(), 7);
+  assert.equal(await p.locator("#airLegend span").count(), 7);
+  assert.doesNotMatch(await p.innerText("#airLegend"), /Others/);
   assert.equal(await p.innerText(".airWinner .airNetwork"), "Garden Wi-Fi");
   await p.fill("#airSearch", "garden wi-fi");
   assert.equal(await rows.count(), 2);
@@ -217,6 +230,12 @@ try {
       .map(id => ["Plug " + id, "02:00:00:00:00:01", "Plug"]),
     ["F0:9F:C2:1A:BB:4C | F2:9F:C2:1A:BB:4D", "8273", "Hidden"],
     ["💡 F0:9F:C2:1A:BB:4C", "F0:9F:C2:1A:BB:4C", "💡"],
+    ["Plug F0 9F C2 1A BB 4C 01 02", "F0:9F:C2:1A:BB:4C", "Plug"],
+    ["Lamp, F0:9F:C2:1A:BB:4C", "F0:9F:C2:1A:BB:4C", "Lamp"],
+    ["Plug F0:9F:C2:1A:BB:4C:01", "F0:9F:C2:1A:BB:4C", "Plug 01"],
+    ["Studio f09f.c21a.bb4c / 2024", "F0:9F:C2:1A:BB:4C", "Studio / 2024"],
+    ["F09F.C21A.BB4C / F29F.C21A.BB4D", "F0:9F:C2:1A:BB:4C", "Hidden"],
+    ["Lamp 00124B0001020304/8273", "8273", "Lamp"],
     ["F0:9F:C2:1A:BB:4C / F2:9F:C2:1A:BB:4D", "8273", "Hidden"],
     ["Office 12 DE:00:00:00:00:02", "8273", "Office 12"],
     ...["Coffee / Beef", "Cafe / Beef", "Coffee / Cafe area", "Decade / 2024", "Camera 12.06.24 10.15.30",

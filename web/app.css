@@ -2616,6 +2616,11 @@ body:has(#airtime:not([hidden])) .heading {flex-wrap:wrap}
 #airWifi {flex-basis:100%;color:#9ab4d2}
 .airAxis {flex-direction:column;text-align:right;margin:-5px 0}
 #airLegend {gap:18px;font-size:12px;color:#cbd3e0;justify-content:center}
+#airLegend:has(:nth-child(5)) {
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:6px 14px;
+}
 #airLegend span,#airTip bdi,.airIdentity b,.airIdentity small {
   white-space:nowrap;
   text-overflow:ellipsis;
@@ -2664,8 +2669,7 @@ body:has(#airtime:not([hidden])) .heading {flex-wrap:wrap}
 #airRows summary::-webkit-details-marker {display:none}
 #airRows details:first-child {background:linear-gradient(90deg,#53e4c309,transparent)}
 #airRows details[open],#airRows summary:hover {background-color:#19212e}
-.airRank,.airMeter b {color:var(--tone)}
-#airRows details:nth-child(n+5) summary :is(.airMeter b,.airRank) {color:#b3c0d3}
+.airRank,.airMeter b {color:var(--rank-text)}
 .airRank {font-weight:600}
 .airIdentity {font:14px/1.4 Arial,sans-serif}
 .airIdentity svg {color:var(--tone);flex:none}
@@ -2732,7 +2736,7 @@ details[open] .airChevron {transform:rotate(90deg)}
   #airChart {gap:8px;margin-top:14px}
   .airTicks,.airAxis {font-size:10px}
   #airLegend {flex-wrap:wrap;justify-content:flex-start;gap:4px 10px;font-size:11px}
-  #airLegend span {max-width:47%}
+  #airLegend:has(:nth-child(3)) {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 10px}
   #airLeader {padding:14px;gap:18px}
   .airWinner h2 {font-size:19px}
   .airWinner span,.airWinner small {font-size:12px}
@@ -2775,7 +2779,6 @@ details[open] .airChevron {transform:rotate(90deg)}
 .airClients .addressMask {max-width:100%;text-align:left;min-height:24px}
 .airClients .addressMask[aria-pressed=true] {white-space:normal;overflow-wrap:anywhere}
 .airClientValue {text-align:right;overflow-wrap:anywhere}
-.airClients li:nth-child(n+5) :is(.airMeter b,.airRank) {color:#b3c0d3}
 @media(max-width:760px) {
   .airClients {margin:0 8px 12px;padding:12px}
   .airClients li {grid-template-columns:3ch minmax(0,1fr) minmax(0,42%);gap:6px 10px}

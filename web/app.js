@@ -130,6 +130,11 @@ function streamName(value, fallback, address, nwk) {
   let clean = name.replace(
     /(?:(?<![\p{L}\p{N}])PAN[\s:=_-]+)?(?:0x)?[a-f\d]{4}\s*\/\s*(?:NWK[\s:=_-]+)?(?:0x)?([a-f\d]{16}|[a-f\d]{4})(?![a-f\d])/giu,
     (pair, id, offset) => {
+      // A slash can also separate two full addresses. Do not consume the
+      // last or first group of either as a short PAN or network ID.
+      if (/^(?:[:_.\s-][a-f\d]{4}){2}/i.test(name.slice(offset + pair.length))) return pair;
+      if (/(?:[a-f\d]{4}[:_.\s-]?){2}$/i.test(name.slice(0, offset)))
+        return id.toUpperCase() === short ? pair.split("/")[0] : pair;
       if (id.length === 16 || id.toUpperCase() === short) return "";
       if (/[\p{L}\p{N}]/u.test(name[offset - 1] || "") ||
           /[\p{L}\p{N}]/u.test(name[offset + pair.length] || "") ||
@@ -147,9 +152,11 @@ function streamName(value, fallback, address, nwk) {
     // Consume the full IEEE address when it starts with this MAC. Avoid
     // taking just the first two octets of another address that follows.
     const tail = compact.length === 12
-      ? "(?:(?:(?:[:_.-][a-f\\d]{2}){2}|\\.[a-f\\d]{4})(?![a-z\\d]|[:_.-][a-f\\d]{2}\\b))?"
+      ? "(?:(?:(?:[:_.\\s-]+[a-f\\d]{2}){2}|\\.[a-f\\d]{4})(?![a-z\\d]|[:_.\\s-]+[a-f\\d]{2}\\b))?"
       : "";
-    clean = clean.replace(new RegExp("(?:0x)?(?:" + pairs + "|" + groups + ")" + tail, "giu"), "");
+    const match = new RegExp("(?:0x)?(?:" + pairs + "|" + groups + ")" + tail + "([:_.-]?)", "giu");
+    clean = clean.replace(match, (_, separator, at, text) =>
+      at && !/\s/.test(text[at - 1]) ? separator : "");
   }
   // Match complete 6- or 8-octet tokens before the fallback for addresses
   // attached to text. Otherwise "Office-" contributes an extra "ce-" octet.
@@ -190,7 +197,7 @@ function streamName(value, fallback, address, nwk) {
   if (clean === name) return name || fallback;
   if (/^[\s\p{P}|+]*$/u.test(clean)) return fallback;
   return clean.replace(/\([\s,]*\)|\[[\s,]*\]/g, "").replace(/\s+_+|\s{2,}/g, " ")
-    .replace(/^[\s_.:·-]+|[\s_.:·-]+$/g, "") || fallback;
+    .replace(/^[\s_./:·-]+|[\s_,./:·-]+$/g, "") || fallback;
 }
 function streamerTitle(r, label, index) {
   const alias = senderAlias(r);

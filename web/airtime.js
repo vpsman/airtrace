@@ -1,8 +1,12 @@
 "use strict";
 
 function createAirtime() {
-  const tones = ["#53e4c3", "#8aaaff", "#ffb36a", "#c59aff", "#61728b"];
-  const tone = (i) => tones[Math.min(i, 4)];
+  const tones = [
+    "#53e4c3", "#8aaaff", "#ffb36a", "#c59aff",
+    "#ff91b2", "#82dcff", "#ffe48a", "#b1e684",
+  ];
+  const otherTone = "#61728b";
+  const rankStyle = i => `--tone:${tones[i] || otherTone};--rank-text:${tones[i] || "#b3c0d3"}`;
   const band = $("airBand"), search = $("airSearch"), message = $("airMessage");
   const batch = 25;
   let data, days, metric = "us", seq = 0, next = 0, limit = batch;
@@ -243,12 +247,13 @@ function createAirtime() {
       "Compare " + (metric === "us" ? "airtime" : "frames") + " per sampled second in the sender list.";
     const all = candidates.concat(others);
     total = sum(all.map((r) => r[metric]));
-    const groups = ranked.slice(0, 4).map((r) => ({
+    const groups = ranked.slice(0, tones.length).map((r, i) => ({
       name: ranked.some((s) => s !== r && s.name === r.name) ? "#" + r.rank + " " + r.name : r.name,
+      color: tones[i],
       amount: r[metric],
     }));
     if (all.length > groups.length)
-      groups.push({ name: "Others", amount: total - sum(groups.map((g) => g.amount)) });
+      groups.push({ name: "Others", color: otherTone, amount: total - sum(groups.map((g) => g.amount)) });
     for (const g of groups) g.values = Array(data.size).fill(0);
     all.forEach((r, i) => {
       const g = groups[Math.min(i, groups.length - 1)];
@@ -263,9 +268,9 @@ function createAirtime() {
   function leader(groups) {
     const first = ranked[0], second = ranked[1];
     let offset = 0;
-    const arcs = groups.map((g, i) => {
+    const arcs = groups.map(g => {
       const size = 100 * g.amount / total;
-      const arc = `<circle cx="90" cy="90" r="74" pathLength="100" stroke="${tone(i)}"
+      const arc = `<circle cx="90" cy="90" r="74" pathLength="100" stroke="${g.color}"
         stroke-dasharray="${groups.length === 1 ? 100 : Math.max(size - 0.65, size * 0.6)} 100"
         stroke-dashoffset="-${offset}"/>`;
       offset += size;
@@ -318,12 +323,12 @@ function createAirtime() {
       const gap = !coverage.some((c) => sampled(c)?.[i] > 0);
       const missing = gap && coverage.some((c) => c.ms[i] > 0) ? "No timed samples" : "No samples";
       const label = shortDate(from) + " – " + shortDate(to);
-      const details = groups.map((g, index) =>
-        `<span style="--tone:${tone(index)}"><i></i><bdi>${esc(g.name)}</bdi> <b>${value(g.values[i])}</b></span>`).join("");
+      const details = groups.map(g =>
+        `<span style="--tone:${g.color}"><i></i><bdi>${esc(g.name)}</bdi> <b>${value(g.values[i])}</b></span>`).join("");
       const html = `<b>${label}</b>` + (gap ? `<span>${missing}</span>` :
         details + `<span class="airTipTotal">Total <b>${value(amount)}</b></span>`);
-      const segments = groups.map((g, index) => g.values[i] ?
-        `<i style="height:${g.values[i] / max * 100}%;background:${tone(index)}"></i>` : "").join("");
+      const segments = groups.map(g => g.values[i] ?
+        `<i style="height:${g.values[i] / max * 100}%;background:${g.color}"></i>` : "").join("");
       return { html, bar: `<button data-bucket="${origin + i * step}" tabindex="${i ? -1 : 0}" class="${gap ? "gap" : ""}"
         aria-label="${label} · ${gap ? missing : value(amount) + " " + unit}">${segments}</button>` };
     });
@@ -334,8 +339,8 @@ function createAirtime() {
     });
     const scale = [max, max / 2, 0].map((n) =>
       `<span>${n ? metric === "us" ? duration(n) : compact.format(n) : "0"}</span>`);
-    $("airLegend").innerHTML = groups.map((g, i) =>
-      `<span style="--tone:${tone(i)}"><i></i>${esc(g.name)}</span>`).join("");
+    $("airLegend").innerHTML = groups.map(g =>
+      `<span style="--tone:${g.color}"><i></i>${esc(g.name)}</span>`).join("");
     inspect = (b) => {
       const column = b && columns[(Number(b.dataset.bucket) - origin) / step];
       if (!column) {
@@ -408,7 +413,8 @@ function createAirtime() {
       ? " Discovery history expires after 24 hours of inactivity across all APs or eviction at the 512-client limit." : "";
     if (!clients.length) {
       if (active && panel.contains(active.button)) setReveal(null);
-      clientMessage(panel, "No client uploads recorded for this AP in this period." +
+      clientMessage(panel, "No client uploads recorded for this AP in this period. " +
+        "Beacons and downloads count toward the AP’s own total. This list only shows clients heard sending to this radio." +
         (report.discover ? expiry : " Only saved pairs are tracked. Check discovery in Devices → Wi-Fi networks."));
       return;
     }
@@ -419,7 +425,7 @@ function createAirtime() {
         name === c.id ? "" : `<small>${esc(c.id)}</small>`;
       const v = c[metric];
       const coverage = c.timed && c.timed < c.count ? number(c.timed) + " timed · " : "";
-      return `<li style="--tone:${tone(i)}">
+      return `<li style="${rankStyle(i)}">
         <span class="airRank">${v ? i + 1 : "–"}</span>
         <span class="airClientName"><bdi>${esc(name)}</bdi>${address}</span>
         <span class="airMeter"><span><i style="width:${v ? 100 * v / clients[0][metric] : 0}%"></i></span>
@@ -619,7 +625,7 @@ function createAirtime() {
   }
 
   function row(r) {
-    const amount = r[metric], color = tone(r.rank - 1), air = metric === "us";
+    const amount = r[metric], air = metric === "us";
     const perSecond = (air ? amount : amount * 1000) / sampled(r);
     const series = Array.from({ length: data.size }, (_, i) => r.series[i]?.[air ? 1 : 0] || 0);
     const peak = Math.max(...series);
@@ -634,7 +640,7 @@ function createAirtime() {
       r.wifi && number(r.timed || 0) + " of " + number(r.count) + " Wi-Fi frames timed",
       air && duration(r.us / (r.wifi ? r.timed : r.count)) + (r.wifi ? " per timed frame" : " per frame"),
     ].filter(Boolean);
-    return `<details style="--tone:${color}">
+    return `<details style="${rankStyle(r.rank - 1)}">
       <summary class="airGrid" data-section="${esc(r.key)}">
         <span class="airRank">${String(r.rank).padStart(2, "0")}</span>
         <span class="airIdentity">${svg(r.icon)}<span><b>${esc(r.name)}</b>${network(r, "row")}<small>${esc(r.subtitle)}</small></span></span>
