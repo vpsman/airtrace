@@ -1693,6 +1693,9 @@ async function manageRoaming(action) {
         }
         if ((response.status === 409 && action === "status") ||
             (action === "start" && initialOwner === ownerValue())) {
+          // A status conflict confirms another owner, even if the last
+          // public status poll still showed tracking as inactive.
+          if (action === "status" && info) info.roaming = true;
           forget();
           paintDiscovery();
         }
@@ -1740,12 +1743,16 @@ async function manageRoaming(action) {
     return false;
   } finally {
     syncing = false;
+    // A rejected client request already cleared the tracking scope. When
+    // the check ends without a report, paintDiscovery sees no new scope.
+    if (action === "status" && !remoteRoaming) airtime.refreshClients();
     roamStatus();
   }
 }
 function resetRoamingOwner() {
   roamSession = ownerSession();
   remoteRoaming = null;
+  roamError = "";
   paintDiscovery();
   roamStatus();
 }

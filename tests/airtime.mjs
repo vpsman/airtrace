@@ -443,7 +443,7 @@ try {
   const session = "1".repeat(32);
   const posts = [], guests = {};
   let crossHour = false, release, promote = false, failure = 0;
-  let resumeStatus, removeClient = false;
+  let resumeStatus, removeClient = false, statusFailure = 0;
   const checking = new Promise(resolve => { resumeStatus = resolve; });
   const delayed = new Promise(resolve => { release = resolve; });
   let resolvePending;
@@ -453,6 +453,8 @@ try {
     assert.equal(body.session, session);
     assert.equal(route.request().headers()["x-airtrace-roaming"], "2");
     if (body.action === "status" && failure === 409) await checking;
+    if (body.action === "status" && statusFailure) return route.fulfill(
+      statusFailure === "inactive" ? { json:{ active:false } } : { status:statusFailure });
     if (body.action === "status") return route.fulfill({ json: {
       active:true, discover:true, guests, clients:[], aps:[], last:{}, names:{}, windows:1, sampled:now,
     } });
@@ -609,7 +611,30 @@ try {
   assert.match(await clients.innerText(), /Checking Wi-Fi tracking access/);
   await accessCheck;
   failure = 0;
+  statusFailure = 500;
   resumeStatus();
+  // The scope is already empty. Resolve the pending message immediately
+  // even when the status check returns no report.
+  await clients.filter({ hasText:"Tracking status unavailable" }).waitFor();
+  for (const [result, message] of [
+    [404, /Tracking status unavailable/],
+    ["inactive", /start 24.7 tracking/],
+    [409, /manages Wi-Fi tracking/],
+  ]) {
+    statusFailure = result;
+    await p.evaluate(() => {
+      if (!roamSession) resetRoamingOwner();
+      return syncRoaming();
+    });
+    assert.match(await clients.innerText(), message);
+    assert.equal(await clients.locator("li").count(), 0);
+  }
+  statusFailure = 0;
+  await p.evaluate(session => {
+    localStorage.setItem(roamKey, session);
+    resetRoamingOwner();
+    return syncRoaming();
+  }, session);
   await clients.locator("li").first().waitFor();
   const fetchClients = p.waitForRequest(r => r.url().endsWith("/api/wifi/roaming") &&
     r.postDataJSON().ap?.endsWith("02"));

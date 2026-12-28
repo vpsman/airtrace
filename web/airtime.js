@@ -512,8 +512,9 @@ function createAirtime() {
     }
     const session = ownerSession();
     if (!session || !remoteRoaming?.active || remoteRoaming.stale || session !== roamSession) {
-      return clearClients(panel, remoteRoaming?.stale ? "Tracking status unavailable." :
-        session && session === roamSession ? "Checking Wi-Fi tracking access…" :
+      const checking = session && session === roamSession;
+      return clearClients(panel, remoteRoaming?.stale || (checking && roamError) ? "Tracking status unavailable." :
+        checking ? "Checking Wi-Fi tracking access…" :
         info?.roaming ? "Open Airtime in the browser that manages Wi-Fi tracking to see client activity." :
         "To rank clients, start 24/7 tracking in Devices → Wi-Fi networks.");
     }
