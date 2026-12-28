@@ -360,7 +360,7 @@ pub async fn report(State(a): State<Shared>, Query(p): Query<QueryOptions>) -> W
         let wifi = wifi::summarize(
             windows.iter().filter(|w| cfg.channels.contains(&w.ch)),
             now,
-            false,
+            wifi::Period::History(after),
             result["senders"].as_array_mut().unwrap(),
         );
         result["wifi"] = wifi;

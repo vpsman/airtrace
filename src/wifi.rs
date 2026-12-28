@@ -7,6 +7,8 @@ use std::{
     net::TcpStream,
 };
 
+const DWELL_MS: u16 = 400;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -183,7 +185,7 @@ fn decode_report(
     let ms = word(&buf, 10);
     let count = word(&buf, 12);
     ensure!(
-        word(&buf, 8) == u16::from(wire_channel(ch, timing)) && ms == 400 && count <= 80,
+        word(&buf, 8) == u16::from(wire_channel(ch, timing)) && ms == DWELL_MS && count <= 80,
         "Invalid Wi-Fi report"
     );
     let mut w = Window {
@@ -390,13 +392,59 @@ pub fn collect_channels(
                 .front()
                 .is_some_and(|x| x.at + live::SENDER_MS < w.at)
         {
-            live.wifi.pop_front();
+            // Capacity eviction can precede the normal five-minute expiry.
+            let removed = live.wifi.pop_front().unwrap();
+            live.wifi_cutoff = live.wifi_cutoff.max(removed.at + 1);
         }
         live.wifi.push_back(Arc::new(w.clone()));
         drop(live);
         submit(tx, Recording::Wifi(w));
     }
     Ok(())
+}
+
+// A report contains the last frame offset, not the beacon time. Rank a
+// hidden window at its last millisecond and a public one at its start.
+// This also makes a hidden observation win a one-millisecond overlap.
+#[derive(Default)]
+struct Broadcast {
+    latest: Option<(u64, String)>,
+}
+
+impl Broadcast {
+    fn observe(&mut self, w: &Window, r: &Entry) {
+        let Some(name) = &r.ssid else { return };
+        if !r.ap || r.beacons == 0 {
+            return;
+        }
+        let at = if name.is_empty() {
+            w.at.saturating_add(u64::from(w.ms.saturating_sub(1)))
+        } else {
+            w.at
+        };
+        if self
+            .latest
+            .as_ref()
+            .is_none_or(|(seen, old)| at > *seen || (at == *seen && name < old))
+        {
+            self.latest = Some((at, name.clone()));
+        }
+    }
+
+    fn visible_since(self, from: u64) -> Option<String> {
+        self.latest
+            .and_then(|(at, name)| (at >= from || name.is_empty()).then_some(name))
+    }
+}
+
+// The last window discarded by cleanup can still overlap the first
+// 399 ms retained. Only trust public names beyond that uncertain edge.
+fn safe_start(cutoff: u64) -> u64 {
+    if cutoff == 0 {
+        0
+    } else {
+        cutoff.saturating_add(u64::from(DWELL_MS - 1))
+    }
 }
 
 // Resolve only the APs in this report. Keep SSIDs in short-lived Wi-Fi
@@ -408,39 +456,35 @@ pub fn broadcast_names<'a>(
     now: u64,
     aps: impl Iterator<Item = &'a str>,
 ) -> Result<BTreeMap<&'a str, String>> {
-    let mut latest: BTreeMap<_, _> = aps.map(|id| (id, (0, String::new()))).collect();
+    let mut latest: BTreeMap<_, _> = aps.map(|id| (id, Broadcast::default())).collect();
     if !cfg.broadcast_names || latest.is_empty() {
         return Ok(BTreeMap::new());
     }
     let mut stmt = db
         .prepare("SELECT data FROM wifi WHERE t BETWEEN ? AND ? AND instr(data, '\"ssid\"') > 0")?;
-    let mut rows = stmt.query([start.max(now.saturating_sub(86_400_000)), now])?;
+    // Include hidden windows crossing the report boundary. A public
+    // name from before the report cannot pass the visibility check.
+    let retained = now.saturating_sub(86_400_000);
+    let from = start.max(safe_start(retained));
+    let mut rows = stmt.query([from.saturating_sub(u64::from(DWELL_MS - 1)), now])?;
     while let Some(row) = rows.next()? {
         let w: Window = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
         if !cfg.channels.contains(&w.ch) {
             continue;
         }
-        for r in w.rows.into_iter().filter(|r| r.ap && r.beacons > 0) {
-            let (Some(name), Some((seen, ssid))) = (r.ssid, latest.get_mut(r.id.as_str())) else {
-                continue;
-            };
-            // The offset dates the last frame, which can be data received
-            // after the beacon. Give a hidden observation the entire window
-            // so only a later, non-overlapping broadcast can reveal a name.
-            let at = if name.is_empty() {
-                w.at.saturating_add(u64::from(w.ms.saturating_sub(1)))
-            } else {
-                w.at
-            };
-            if at > *seen || (at == *seen && name.is_empty()) {
-                *seen = at;
-                *ssid = name;
+        for r in &w.rows {
+            if let Some(name) = latest.get_mut(r.id.as_str()) {
+                name.observe(&w, r);
             }
         }
     }
     Ok(latest
         .into_iter()
-        .filter_map(|(id, (_, name))| (!name.is_empty()).then_some((id, name)))
+        .filter_map(|(id, name)| {
+            name.visible_since(from)
+                .filter(|s| !s.is_empty())
+                .map(|s| (id, s))
+        })
         .collect())
 }
 
@@ -451,17 +495,29 @@ struct Totals {
     retries: u64,
     windows: u64,
     last: u64,
-    name: Option<(u64, String)>,
+    name: Broadcast,
     channels: BTreeMap<u8, u64>,
     older_channels: BTreeMap<u8, u64>,
     history: BTreeMap<u64, u64>,
 }
+pub enum Period {
+    Live(u64),    // Earliest retained window after queue eviction.
+    History(u64), // Start of the requested interval.
+}
+
 pub fn summarize<'a>(
     windows: impl Iterator<Item = &'a Window>,
     t: u64,
-    live: bool,
+    period: Period,
     out: &mut Vec<Value>,
 ) -> Value {
+    let (live, from) = match period {
+        Period::Live(cutoff) => (
+            true,
+            safe_start(cutoff.max(t.saturating_sub(live::SENDER_MS - 1))),
+        ),
+        Period::History(start) => (false, safe_start(start)),
+    };
     let mut coverage = BTreeMap::<u8, u64>::new();
     let mut dropped = 0u64;
     let mut totals = BTreeMap::<(bool, &str), Totals>::new();
@@ -478,11 +534,7 @@ pub fn summarize<'a>(
             }
             let v = totals.entry((r.ap, &r.id)).or_default();
             v.last = v.last.max(last);
-            if let Some(name) = &r.ssid {
-                if v.name.as_ref().is_none_or(|(seen, _)| last >= *seen) {
-                    v.name = Some((last, name.clone()));
-                }
-            }
+            v.name.observe(w, r);
             let count = r.data as u64 + r.beacons as u64;
             if !active {
                 *v.older_channels.entry(w.ch).or_default() += count;
@@ -511,7 +563,7 @@ pub fn summarize<'a>(
         let ms: u64 = v.channels.keys().map(|k| coverage[k]).sum();
         out.push(
             json!({"id":id,"wifi":if ap{"ap"}else{"client"},"channel":ch,"mhz":2407+5*ch as u16,
-            "ssid":v.name.map(|(_,s)|s),
+            "ssid":v.name.visible_since(from),
             "ms":ms,"count":v.data+v.beacons,"data":v.data,"beacons":v.beacons,"retries":v.retries,
             "windows":v.windows,"last":v.last,"history":v.history.into_iter().collect::<Vec<_>>()}),
         );
@@ -592,12 +644,30 @@ mod tests {
         let mut hidden = report(1, 1, 255, b"").unwrap();
         let mut missing = report(1, 0, 0, b"").unwrap();
         w.at = 1;
+        w.rows[0].offset = 390; // Later data does not make the named beacon newer.
         hidden.at = 2;
+        hidden.rx = 1;
         missing.at = 3;
         let mut out = vec![];
-        summarize([&missing, &hidden, &w].into_iter(), 100, true, &mut out);
+        summarize(
+            [&missing, &hidden, &w].into_iter(),
+            500,
+            Period::Live(0),
+            &mut out,
+        );
         assert_eq!(out[0]["ssid"], "");
         assert_eq!(out[0]["count"], 8);
+        // A recently evicted hidden window might still overlap this report.
+        w.at = 400;
+        for period in [Period::Live(2), Period::History(2)] {
+            out.clear();
+            summarize([&w].into_iter(), 900, period, &mut out);
+            assert!(out[0]["ssid"].is_null());
+            assert_eq!(out[0]["count"], 3);
+        }
+        out.clear();
+        summarize([&w].into_iter(), 900, Period::Live(1), &mut out);
+        assert_eq!(out[0]["ssid"], "Test");
         let old = serde_json::to_string(&missing).unwrap();
         assert!(!old.contains("ssid"));
         assert!(serde_json::from_str::<Window>(&old).is_ok());
@@ -634,7 +704,12 @@ mod tests {
         b.rx = 1;
         b.ch = 6;
         let mut out = Vec::new();
-        let summary = summarize([&w, &b, &quiet].into_iter(), 2200, true, &mut out);
+        let summary = summarize(
+            [&w, &b, &quiet].into_iter(),
+            2200,
+            Period::Live(0),
+            &mut out,
+        );
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["wifi"], "client");
         assert_eq!(out[0]["count"], 6);
@@ -644,7 +719,7 @@ mod tests {
         assert_eq!(summary["dropped"], 6);
 
         out.clear();
-        let summary = summarize([&w].into_iter(), 301_299, true, &mut out);
+        let summary = summarize([&w].into_iter(), 301_299, Period::Live(0), &mut out);
         assert_eq!(out.len(), 2);
         assert_eq!(summary, json!({"coverage":{}, "dropped":0}));
         for row in &out {
@@ -655,9 +730,9 @@ mod tests {
             assert_eq!(row["history"], json!([]));
         }
         out.clear();
-        summarize([&w].into_iter(), 301_300, true, &mut out);
+        summarize([&w].into_iter(), 301_300, Period::Live(0), &mut out);
         assert!(out.is_empty());
-        summarize([&w].into_iter(), 301_300, false, &mut out);
+        summarize([&w].into_iter(), 301_300, Period::History(0), &mut out);
         assert_eq!(out[1]["count"], 7);
 
         // One frame on a later tuning should not determine a quiet AP's channel.
@@ -666,7 +741,7 @@ mod tests {
         b.rows[0].data = 1;
         for (now, channel, count) in [(3000, 1, 8), (61_500, 6, 1), (63_000, 1, 0)] {
             out.clear();
-            summarize([&w, &b].into_iter(), now, true, &mut out);
+            summarize([&w, &b].into_iter(), now, Period::Live(0), &mut out);
             assert_eq!(out[1]["last"], 2300);
             assert_eq!(out[1]["channel"], channel);
             assert_eq!(out[1]["count"], count);

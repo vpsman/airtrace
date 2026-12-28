@@ -747,6 +747,36 @@ mod tests {
     }
 
     #[test]
+    fn hidden_names_stay_hidden_across_report_and_cleanup_cutoffs() {
+        let mut cfg = example();
+        cfg.wifi = Some(toml::from_str("channels=[1]\nbroadcast_names=true").unwrap());
+        let db = Store::open(":memory:").unwrap();
+        let cutoff = 100 * HOUR;
+        let save = |at, ssid: &str| {
+            let w = serde_json::from_value(json!({
+                "at":at, "rx":0, "ch":1, "ms":400, "dropped":0,
+                "rows":[{"id":"02:00:00:00:00:01","ap":true,"data":0,
+                    "beacons":1,"retries":0,"offset":350,"ssid":ssid}]
+            }))
+            .unwrap();
+            db.save_wifi(&w).unwrap();
+        };
+        let report = |now, days| history(&db.0, &cfg, now, days).unwrap()["senders"][0].take();
+        save(cutoff - 100, "");
+        save(cutoff + 25, "Former");
+        let today = report(cutoff + 23 * HOUR, 1);
+        assert_eq!(today["count"], 1);
+        assert!(today.get("ssid").is_none());
+        let later = cutoff + 24 * HOUR;
+        assert!(report(later - 101, 7).get("ssid").is_none());
+        db.0.execute("DELETE FROM wifi WHERE t < ?", [cutoff])
+            .unwrap();
+        assert!(report(later, 7).get("ssid").is_none());
+        save(cutoff + 399, "New");
+        assert_eq!(report(later, 7)["ssid"], "New");
+    }
+
+    #[test]
     fn overlapping_receivers_cannot_restore_a_hidden_ssid_with_late_data() {
         let mut cfg = example();
         cfg.wifi = Some(toml::from_str("channels=[1]\nbroadcast_names=true").unwrap());

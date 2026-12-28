@@ -143,6 +143,7 @@ pub struct Live {
     mesh: Mesh,
     audio: VecDeque<audio::Interval>,
     pub wifi: VecDeque<Arc<wifi::Window>>,
+    pub wifi_cutoff: u64,
 }
 #[derive(Default)]
 struct Recent {
@@ -321,15 +322,21 @@ pub async fn stream(
                 bins.push(r.bins.clone());
                 radios.push(r.status(&a, i));
             }
-            let (mut senders, windows, audio) = {
+            let (mut senders, windows, cutoff, audio) = {
                 let live = a.live.lock().unwrap();
                 (
                     live.senders(t, topology),
                     live.wifi.clone(),
+                    live.wifi_cutoff,
                     live.audio_report(t),
                 )
             };
-            let wifi = wifi::summarize(windows.iter().map(Arc::as_ref), t, true, &mut senders);
+            let wifi = wifi::summarize(
+                windows.iter().map(Arc::as_ref),
+                t,
+                wifi::Period::Live(cutoff),
+                &mut senders,
+            );
             let cfg = a.cfg.talkers.as_ref();
             let body = json!({"now":t,"radios":radios,"bins":bins,"senders":senders,"wifi":wifi,"audio":audio,
                 "networks":cfg.map(|c|&c.networks)});
