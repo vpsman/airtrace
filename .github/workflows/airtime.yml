@@ -59,7 +59,8 @@ jobs:
             local suite=$1
             shift
             echo "::group::$suite"
-            node "tests/$suite.mjs" http://127.0.0.1:8787/ "$@" || failed+=("$suite")
+            # Leave time for the other suites and the failure summary if one hangs.
+            timeout --verbose --kill-after=5s 2m node "tests/$suite.mjs" http://127.0.0.1:8787/ "$@" || failed+=("$suite")
             echo "::endgroup::"
           }
           run_suite airtime
