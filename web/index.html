@@ -364,24 +364,24 @@
                 <div id="roamPanel" hidden>
                   <div class="row">
                     <button id="roamToggle" class="primary" aria-describedby="roamRetention">Start 24/7 tracking</button>
-                    <button id="roamApply" hidden>Apply changes</button>
+                    <button id="roamApply" aria-describedby="applyRetention" hidden>Apply changes</button>
                     <span id="roamStatus" role="status"></span>
                   </div>
                   <p>Tracking continues with the browser closed. The server saves client MAC addresses,
                     broadcast network names, last-seen times and the last two APs
-                    observed per client. Your labels stay in this browser. Select <strong>Apply changes</strong> after
-                    updating your UniFi inventory.
+                    observed per client. Your labels stay in this browser.
+                    <span id="applyRetention"><strong>Apply changes</strong> updates tracking and deletes saved upload totals for clients and APs removed from the inventory.</span>
                     <span id="roamRetention"><strong>Stop tracking</strong> deletes the server’s tracking record and all private client upload history.</span>
                     The ESP32s use their existing receive-only windows.</p>
                   <div id="discoveryPanel" hidden>
                     <div class="row">
-                      <button id="discoverToggle">Discover new clients</button>
+                      <button id="discoverToggle" aria-describedby="discoveryRetention">Discover new clients</button>
                       <span id="discoveryStatus"></span>
                     </div>
                     <p>Discovery automatically links clients to the APs they transmit to, including nearby networks.
                       No UniFi import is needed.
                       Clients disappear from this list 24 hours after their last observation. The server removes expired records at startup and hourly.
-                      Turning discovery off deletes this list and the upload totals collected through discovery.</p>
+                      <span id="discoveryRetention">Turning discovery off deletes this list and the upload totals collected through discovery.</span></p>
                     <details id="discoveryList" hidden>
                       <summary>Discovered clients · last 24 hours</summary>
                       <div id="discoveredRows"></div>
@@ -536,11 +536,11 @@
                     Include the client MAC and at least one of SSID, AP name or BSSID.
                     The most recent record for each client is saved in this browser.
                     For automatic updates, open Wi-Fi networks above and choose Start 24/7 tracking.
-                    Clearing connections also stops server tracking and deletes private client upload history.</p>
+                    <span id="linkRetention">If this browser manages tracking, clearing connections also stops tracking and deletes all private client upload history.</span></p>
                   <div class="row">
                     <button id="linkImport">Import connections</button>
                     <button id="linkUnverified">Import unverified links</button>
-                    <button id="linkClear">Clear connections</button>
+                    <button id="linkClear" aria-describedby="linkRetention">Clear connections</button>
                     <input id="linkFile" type="file" accept=".cef,.log,.txt,.csv,.tsv,.json" hidden />
                   </div>
                   <p>For unnamed devices on networks you manage, a CSV with
@@ -614,6 +614,7 @@
                   imports and keeps manual labels.
                 </div>
                 <div id="networks"></div>
+                <div id="unifiRetention" class="hint">If this browser manages tracking, clearing UniFi also stops tracking and deletes all private client upload history.</div>
                 <details id="panSettings">
                   <summary>Zigbee network IDs</summary>
                   <p>

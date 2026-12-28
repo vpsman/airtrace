@@ -4,7 +4,8 @@ function createAirtime() {
   const tones = ["#53e4c3", "#8aaaff", "#ffb36a", "#c59aff", "#61728b"];
   const tone = (i) => tones[Math.min(i, 4)];
   const band = $("airBand"), search = $("airSearch"), message = $("airMessage");
-  let data, days, metric = "us", seq = 0, next = 0, limit = 25;
+  const batch = 25;
+  let data, days, metric = "us", seq = 0, next = 0, limit = batch;
   const sum = (list) => list.reduce((a, b) => a + b, 0);
   const number = (n) => n.toLocaleString("en-GB");
   const compact = new Intl.NumberFormat("en-GB", { notation: "compact", maximumFractionDigits: 1 });
@@ -110,7 +111,7 @@ function createAirtime() {
     draw();
   };
   function resetList() {
-    limit = 25;
+    limit = batch;
     search.value = "";
   }
   band.onchange = () => {
@@ -655,6 +656,13 @@ function createAirtime() {
     $("airCount").textContent = query ? found.length + " of " + ranked.length :
       senderCount > ranked.length ? ranked.length + " of " + number(senderCount) : number(senderCount);
     search.placeholder = senderCount > ranked.length ? "Search top " + ranked.length : "Find sender";
+    // Keep a focused sender in the rendered batch when it slips down the
+    // ranking. Search and period changes still reset the list normally.
+    const focused = document.activeElement.closest("#airRows details")?.querySelector("summary");
+    if (focused) {
+      const index = found.findIndex(r => r.key === focused.dataset.section);
+      if (index >= limit) limit = (Math.floor(index / batch) + 1) * batch;
+    }
     const previous = $("airRows").firstElementChild;
     refreshButtons($("airRows"), found.slice(0, limit).map(row).join("") ||
       '<p class="hint">No matching senders.</p>', { restore: preserveClients, keepPosition: true });
@@ -665,11 +673,11 @@ function createAirtime() {
     $("airMore").hidden = found.length <= limit;
   }
   search.oninput = () => {
-    limit = 25;
+    limit = batch;
     rows();
   };
   $("airMore").onclick = () => {
-    limit += 25;
+    limit += batch;
     rows();
   };
   $("airRows").onclick = (e) => {

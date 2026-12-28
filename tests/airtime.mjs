@@ -416,14 +416,14 @@ try {
   assert.equal(await p.innerText(".airRing strong"), ">99.9%");
   assert.equal(await rows.first().locator(".airMeter b").innerText(), ">99.9%");
   // The server can indicate a broadcast without sending its name to the tab.
-  let reportNow = now, start = now - 3600000, ahead = 0;
+  let reportNow = now, start = now - 3600000, ahead = 0, swapLeader = false;
   await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
     start, now:reportNow, size: 1, step: 3600000, networks: {},
     coverage: [{ band: "wifi", channel: 1, ms: [1000], timed_ms: [1000] }],
-    senders: [1, 2].map(i => ({
+    senders: (swapLeader ? [2, 1] : [1, 2]).map((i, rank) => ({
       band: "wifi", wifi: "ap", id: "02:00:00:00:00:0" + i, channel: 1, timed_channel: 1,
-      count: 1 + (reportNow - now) / 60000, timed: 1, us: 2000 / i, ms: 1000, timed_ms: 1000, last: reportNow,
-      series: [[1, 2000 / i]], ...(i === 1 ? { ssid_masked: true } : {}),
+      count: 1 + (reportNow - now) / 60000, timed: 1, us: 2000 / (rank + 1), ms: 1000, timed_ms: 1000, last: reportNow,
+      series: [[1, 2000 / (rank + 1)]], ...(rank === 0 ? { ssid_masked: true } : {}),
     })).concat(Array.from({length:ahead}, (_, i) => ({
       band:"wifi", wifi:"client", id:"02:00:00:00:02:" + i.toString(16).padStart(2,"0"),
       channel:1, timed_channel:1, count:2, timed:2, us:4000, ms:1000, timed_ms:1000,
@@ -614,14 +614,18 @@ try {
   await advance(8);
   await p.waitForFunction(() => document.querySelectorAll(".airClients li").length === 39);
   assert(await list.evaluate(el => el.matches(":focus-visible")));
-  // A focused list follows its AP down the parent ranking.
+  // A focused list follows its AP past the first 25 rows, even when the
+  // reader hasn't clicked More.
   await list.evaluate(el => el.scrollIntoView({block:"center"}));
   const listTop = () => list.evaluate(el => el.getBoundingClientRect().top);
   const beforeRerank = await listTop();
-  ahead = 19;
+  ahead = 25;
   reportNow += 60000;
   await advance(10);
-  await p.waitForSelector("#airRows details[open] summary .airRank:text-is('20')");
+  await p.waitForSelector("#airRows details[open] summary .airRank:text-is('26')");
+  assert.equal(await rows.count(), 27);
+  assert(await p.isHidden("#airMore"));
+  assert.equal(await p.locator(".airWinner .airMasked").count(), 0);
   assert(Math.abs(await listTop() - beforeRerank) < 1);
   assert(await list.evaluate(el => {
     const box = el.getBoundingClientRect();
@@ -705,6 +709,23 @@ try {
   await (await pending).fulfill({ json: { clients:{"02:00:00:00:00:11":{count:20, timed:20, us:3000}} } });
   await p.waitForLoadState("networkidle");
   assert.equal(await p.locator(".airClients li").count(), 0);
+  // A replacement leader must not inherit a pending reveal or its keyboard focus.
+  const winner = p.locator(".airWinner .airMasked");
+  const oldToken = await winner.getAttribute("data-reveal");
+  const lateReveal = Promise.withResolvers();
+  await p.route("**/api/airtime?*", r => r.request().headers()["x-airtrace-reveal-ap"]
+    ? lateReveal.resolve(r) : r.fallback());
+  await winner.focus();
+  await p.keyboard.press("Space");
+  await p.waitForSelector('.airWinner .airMasked:has-text("Loading")');
+  swapLeader = true;
+  reportNow += 60000;
+  await advance(20);
+  assert.notEqual(await winner.getAttribute("data-reveal"), oldToken);
+  await (await lateReveal.promise).fulfill({ json: "Old name" });
+  await p.waitForLoadState("networkidle");
+  assert(await winner.evaluate(el => el !== document.activeElement && el.textContent === ""));
+  assert.doesNotMatch(await p.innerHTML("#airtime"), /Old name/);
   assert.deepEqual(errors, []);
   console.log("PASS airtime ranking, trends, periods, search, labels, navigation and privacy");
 } finally {

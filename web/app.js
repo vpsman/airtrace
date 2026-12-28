@@ -1531,6 +1531,7 @@ function enrolled() {
 }
 function roamStatus() {
   const { clients, aps } = enrolled();
+  const count = (n, unit) => n + " " + unit + (n === 1 ? "" : "s");
   const automatic = remoteRoaming?.can_discover ?? info?.can_discover;
   const problem =
     clients.length > 512 || aps.length > 64
@@ -1559,9 +1560,9 @@ function roamStatus() {
   if (remote) {
     parts.push(
       "24/7 on server",
-      remote.clients.length + " saved clients",
-      remote.aps.length + " APs",
-      remote.windows + " windows",
+      count(remote.clients.length, "saved client"),
+      count(remote.aps.length, "AP"),
+      count(remote.windows, "window"),
     );
     if (remote.sampled)
       parts.push(
@@ -1572,11 +1573,7 @@ function roamStatus() {
       parts.push("Select Discover new clients to learn links automatically.");
     if (changed)
       parts.push(
-        "Unsaved changes · " +
-          clients.length +
-          " clients · " +
-          aps.length +
-          " APs",
+        "Unsaved changes · " + count(clients.length, "client") + " · " + count(aps.length, "AP"),
       );
     if (changed && remote.can_discover === false)
       parts.push("No discovery receivers configured. Applying changes clears any saved discovery preference and discovered clients.");
@@ -1587,8 +1584,8 @@ function roamStatus() {
         : elsewhere
           ? "24/7 on server · Managed by another browser"
           : "Off",
-      clients.length + " clients",
-      aps.length + " APs",
+      count(clients.length, "client"),
+      count(aps.length, "AP"),
     );
   }
   $("roamStatus").textContent = [...parts, problem, roamError?.message]
@@ -4061,8 +4058,10 @@ for (const src of sources) {
   $("networks").append(el);
   const select = el.querySelector("select");
   select.hidden = !zigbeeSources.includes(src);
-  if (src === "UniFi")
+  if (src === "UniFi") {
     el.querySelector(".upload").textContent = "Import CSV / JSON";
+    el.querySelector(".clear").setAttribute("aria-describedby", "unifiRetention");
+  }
   for (let n = 11; n <= 26; n++) select.add(new Option("Ch " + n, n));
   select.onchange = () =>
     saveNetwork(src, { ...saved[src], channel: channelNumber(select.value) });

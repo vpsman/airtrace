@@ -78,6 +78,10 @@ try {
   await p.selectOption("#senderGroup", "wifi");
   await p.click("#matchDevices");
   assert(await p.locator("#wifiExport").evaluate((el) => el.open));
+  const unifiClear = p.locator(".network:has(#channelUniFi) .clear");
+  assert.equal(await unifiClear.getAttribute("aria-describedby"), "unifiRetention");
+  assert(await p.isVisible("#unifiRetention"));
+  assert.match(await p.innerText("#unifiRetention"), /clearing UniFi.*deletes all private client upload history/);
   await p.fill(
     "#wifiPaste",
     'Type\tName\tIP Address\tMAC Address\nWiFi\tLiving, "Room"\t192.0.2.40\t02:00:00:00:00:01\nWiFi\t=SUM(2)\t192.0.2.41\t02:00:00:00:00:04',
@@ -387,6 +391,9 @@ try {
     "session",
   ]);
   assert.match(await p.innerText("#roamStatus"), /24.7 on server/);
+  assert.equal(await p.getAttribute("#roamApply", "aria-describedby"), "applyRetention");
+  assert(await p.isVisible("#applyRetention"));
+  assert.match(await p.innerText("#applyRetention"), /deletes saved upload totals for clients and APs removed/);
   assert.equal(discovery, false);
   await p.click("#discoverToggle");
   await p.waitForFunction(() => remoteRoaming.discover && !syncing);
