@@ -132,11 +132,25 @@ function streamName(value, fallback) {
     .replace(/^[\s_.:()·-]+|[\s_.:()·-]+$/g, "");
   return name || fallback;
 }
+// Compare display variants without rewriting saved names. Uppercase after
+// lowercasing unifies both Greek sigmas and expands both forms of ß.
+function comparableName(text, mask = false) {
+  let name = text.normalize("NFKD");
+  // Ignore accents and invisible formatting only for the privacy check.
+  if (mask) name = name.replace(/[\p{M}\p{Cf}]/gu, "").trim();
+  return name.toLowerCase().toUpperCase();
+}
 function streamerTitle(r, label) {
   const alias = senderAlias(r);
-  return label && label.tag !== "Advertised name"
-    ? streamName(label.name, alias)
-    : alias;
+  if (!label || label.tag === "Advertised name") return alias;
+  const title = streamName(label.name, alias);
+  if (r.wifi === "ap" && r.ssid) {
+    const ssid = comparableName(r.ssid, true);
+    // Check both sides of the address and punctuation cleanup in streamName.
+    if ([label.name, title].some(name =>
+      name.includes(r.ssid) || comparableName(name, true).includes(ssid))) return alias;
+  }
+  return title;
 }
 function radioAddress(r) {
   if (r.wifi || !r.channel) return r.id;

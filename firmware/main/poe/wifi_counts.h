@@ -70,6 +70,9 @@ typedef struct {
 // beacon has 12 fixed bytes after its header and the SSID is its first IE.
 // Never look for names in other management frames or user data.
 static inline void wifi_beacon_name(wifi_stat_t *r, const uint8_t *h, size_t n) {
+    // A row carries only one name. Keep any hidden beacon for this dwell,
+    // even if a later beacon carries an SSID the collector cannot decode.
+    if (r->ssid_len == WIFI_HIDDEN) return;
     if (n < 42 || h[36] != 0 || memcmp(h+10, h+16, 6)) return;
     const unsigned len = h[37];
     if (len > WIFI_SSID_MAX || len > n - 42) return;

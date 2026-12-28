@@ -17,6 +17,7 @@ try {
   assert.equal(await rows.count(), 15);
   assert.match(await p.innerText("#airWifi"), /frames timed/);
   assert.match(await p.innerText("#airWifi"), /Wi-Fi 6 .*multi-stream frames/);
+  assert.match(await p.innerText("#airWifi"), /40 MHz frames may be missed/);
   assert.match(await p.innerText("#airRows"), /Wi-Fi AP/);
   assert.match(await p.innerText("#airRows"), /Wi-Fi client/);
   assert.equal(await p.innerText(".airWinner h2"), "Desk lamp");
@@ -122,6 +123,14 @@ try {
   await p.evaluate(() => sessionStorage.setItem("airtrace.demo.streamer", "on"));
   await p.reload();
   await rows.first().waitFor();
+  assert(await p.evaluate(() => {
+    const ap = { wifi: "ap", id: "02:00:00:00:00:01", ssid: "Café" };
+    const alias = senderAlias(ap);
+    return ["Upstairs Cafe", "Upstairs Caf\u200bé", "Upstairs CAFE\u0301"].every(
+      name => streamerTitle(ap, { name }) === alias,
+    ) && streamerTitle({ ...ap, ssid: "Cafe." }, { name: "Cafe." }) === alias
+      && streamerTitle(ap, { name: "Upstairs" }) === "Upstairs";
+  }));
   await p.evaluate(() => {
     labels["ap-02:00:00:00:00:01"] = "Garden Wi-Fi";
     labels["ap-02:00:00:00:00:03"] = "Upstairs GARDEN Wi-Fi";

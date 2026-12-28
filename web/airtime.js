@@ -117,10 +117,6 @@ function createAirtime() {
     draw();
   };
 
-  // Compare compatibility spellings without rewriting display text. Uppercase
-  // after lowercasing unifies both Greek sigmas and expands both forms of ß.
-  const comparable = text => text.normalize("NFKD").toLowerCase().toUpperCase();
-
   function identify(r, pans) {
     if (r.audio) {
       r.name = r.audio === "tx" ? "Audio transmitter" : "Audio receiver";
@@ -131,9 +127,7 @@ function createAirtime() {
     }
     const label = lookup(r, pans, data);
     const ssid = r.wifi === "ap" && r.ssid;
-    const repeatsSSID = streamer && ssid && label &&
-      (label.name.includes(ssid) || comparable(label.name).includes(comparable(ssid)));
-    r.name = streamer ? streamerTitle(r, repeatsSSID ? null : label)
+    r.name = streamer ? streamerTitle(r, label)
       : label?.name || ssid || displayId(r);
     r.key = rowKey(r);
     r.subtitle = r.wifi ? (r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client") :
@@ -172,7 +166,7 @@ function createAirtime() {
       (data.wifi_dropped ? " Receiver limits dropped " + number(data.wifi_dropped) + " more." : "") +
       (data.wifi_timing_errors ? " Ignored " + number(data.wifi_timing_errors) +
         (data.wifi_timing_errors === 1 ? " invalid timing record." : " invalid timing records.") : "") +
-      " Wi-Fi 6 (802.11ax) and multi-stream frames are outside receiver coverage.";
+      " Wi-Fi 6 (802.11ax) and multi-stream frames are outside receiver coverage. 40 MHz frames may be missed.";
     senderCount = candidates.length + sum(others.map((r) => r.senders));
     ranked = candidates.slice(0, data.limit);
     ranked.forEach((r, i) => {
@@ -370,9 +364,9 @@ function createAirtime() {
   }
 
   function rows() {
-    const query = comparable(search.value.trim());
+    const query = comparableName(search.value.trim());
     const found = !query ? ranked : ranked.filter((r) =>
-      comparable([r.name, r.subtitle, streamer ? "" : r.id, !streamer && r.wifi === "ap" ? r.ssid : ""]
+      comparableName([r.name, r.subtitle, streamer ? "" : r.id, !streamer && r.wifi === "ap" ? r.ssid : ""]
         .join(" ")).includes(query));
     $("airCount").textContent = query ? found.length + " of " + ranked.length :
       senderCount > ranked.length ? ranked.length + " of " + number(senderCount) : number(senderCount);
