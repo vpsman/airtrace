@@ -190,7 +190,9 @@ try {
     await p.click("[data-page=map]");
     assert.match(await p.innerText("#area"), /dB above floor/);
     await p.click("[data-page=channels]");
+    await p.click('#wifiWidth [value="5"]');
     await p.click("#channelsList [data-fc='2437']");
+    assert.deepEqual(await p.evaluate(() => span()), [690, 790]);
     assert(await p.isVisible("#spectrum"));
     assert.equal(await p.evaluate(() => localStorage.getItem("airtrace.profile.v1")), "untouched");
     assert(await p.isHidden("#notice"));

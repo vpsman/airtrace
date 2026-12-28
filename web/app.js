@@ -436,10 +436,16 @@ window.addEventListener("storage", (e) => {
   if (e.key === privacyKey && (e.newValue === "on") !== streamer)
     return reloadClean();
   if (demo || e.key !== Profiles.key) return;
+  // Another tab's queued event can predate a newer write in this tab.
+  if (e.newValue !== localStorage.getItem(Profiles.key)) return;
   if (!e.newValue) return reloadClean();
   const next = Profiles.validate(JSON.parse(e.newValue));
   const changed =
     next.preferences.liveInterval !== profile.preferences.liveInterval;
+  const widthChanged = next.preferences.wifiWidth !== profile.preferences.wifiWidth;
+  const mapChanged = next.map.image !== profile.map.image ||
+    next.map.ratio !== profile.map.ratio ||
+    JSON.stringify(next.map.positions) !== JSON.stringify(profile.map.positions);
   const groupsChanged = JSON.stringify(next.apGroups) !== JSON.stringify(profile.apGroups);
   const descriptionsChanged =
     JSON.stringify(next.receiverDescriptions) !== JSON.stringify(profile.receiverDescriptions);
@@ -458,14 +464,15 @@ window.addEventListener("storage", (e) => {
     $("liveSize").value !== profile.preferences.liveSize
   )
     senderPage = 0;
-  for (const k in profile.preferences) $(k).value = profile.preferences[k];
+  for (const k of livePreferences) $(k).value = profile.preferences[k];
+  if (widthChanged) refreshWifiWidth();
   if (changed) {
     stream?.close();
     stream = null;
     syncStream();
   }
   if (info) {
-    initMap();
+    if (mapChanged) initMap();
     if (descriptionsChanged && !streamer) {
       refreshReceiverLabels();
       if ($("dialog").open) {
@@ -565,6 +572,36 @@ const channelPlans = {
 const channelNames = { wifi: "Wi-Fi", zigbee: "Zigbee", ble: "BLE" };
 const bleAt = new Map(channelPlans.ble.map(([ch, fc]) => [fc, ch]));
 const range = $("range");
+const wifiWidth = () => Number(profile.preferences.wifiWidth);
+const wifiSelected = () => range.value.startsWith("wifi");
+$("wifiWidth").onclick = (event) => {
+  const button = event.target.closest("button");
+  if (!button || button.value === profile.preferences.wifiWidth) return;
+  try {
+    updateProfile({
+      preferences: { ...profile.preferences, wifiWidth: button.value },
+    });
+  } catch {
+    problem(Error("Unable to save Wi-Fi width."));
+    return;
+  }
+  refreshWifiWidth();
+};
+function refreshWifiWidth() {
+  for (const button of $("wifiWidth").children)
+    button.setAttribute("aria-pressed", button.value === profile.preferences.wifiWidth);
+  if (wifiSelected()) {
+    const [lo, hi] = span();
+    if (pin !== null && (pin < lo || pin >= hi)) pin = null;
+    hover = null;
+  }
+  if (info) {
+    summary();
+    if (page === "channels") channels();
+    if (page === "monitor") renderSpectrum();
+  }
+}
+refreshWifiWidth();
 for (const [band, plan] of Object.entries(channelPlans)) {
   const group = document.createElement("optgroup");
   group.label = {
@@ -584,20 +621,22 @@ for (const [band, plan] of Object.entries(channelPlans)) {
   }
   range.append(group);
 }
+function windowBins(fc, width) {
+  return [
+    Math.max(0, Math.round((fc - 2400 - width / 2) * 20)),
+    Math.min(1670, Math.round((fc - 2400 + width / 2) * 20)),
+  ];
+}
 function span() {
   const fc = +range.selectedOptions[0]?.dataset.fc;
-  if (!fc) return [0, 1670];
-  const half = range.value.startsWith("wifi") ? 10 : 5;
-  return [
-    Math.max(0, (fc - 2400 - half) * 20),
-    Math.min(1670, (fc - 2400 + half) * 20),
-  ];
+  return fc ? windowBins(fc, wifiSelected() ? wifiWidth() : 10) : [0, 1670];
 }
 function channelGuide() {
   const guide = $("channelGuide");
-  if (guide.dataset.range === range.value) return;
-  guide.dataset.range = range.value;
   const [lo, hi] = span();
+  const key = `${range.value}:${lo}:${hi}`;
+  if (guide.dataset.span === key) return;
+  guide.dataset.span = key;
   const full = range.value === "0";
   const tracks = Object.entries(channelPlans).map(([band, plan]) => {
     const track = document.createElement("div");
@@ -624,7 +663,13 @@ function channelGuide() {
     }
     return track;
   });
+  const focused = guide.contains(document.activeElement) && document.activeElement.dataset.range;
   guide.replaceChildren(...tracks);
+  if (focused) {
+    const tick = guide.querySelector(`[data-range="${focused}"]`) ||
+      guide.querySelector('[aria-pressed="true"]');
+    tick?.focus({ preventScroll: true });
+  }
 }
 $("channelGuide").onclick = (e) => {
   const key = e.target.dataset.range;
@@ -686,6 +731,8 @@ function changePage(p) {
     .forEach((b) => b.classList.toggle("active", p === b.dataset.page));
   for (const k in titles) $(k).hidden = k !== page;
   $("range").hidden = page !== "monitor";
+  (p === "channels" ? $("protocol") : range).after($("wifiWidth"));
+  $("wifiWidth").hidden = true;
   $("title").textContent = titles[p];
   document.title = "Airtrace · " + titles[p];
   if (info) {
@@ -710,7 +757,7 @@ $("demo").onclick = () => location.assign("/?demo");
 $("range").onchange = () => {
   pin = null;
   hover = null;
-  draw();
+  renderSpectrum();
 };
 $("layer").onchange = draw;
 $("protocol").onchange = channels;
@@ -991,7 +1038,7 @@ function render() {
       .join("") || '<p class="hint">No events in these sweeps.</p>';
   refreshButtons($("recent"), recent);
   summary();
-  if (page === "monitor") draw();
+  if (page === "monitor") renderSpectrum();
   if (page === "channels") channels();
   if (page === "airtime") airtime.refresh();
   if (page === "devices") refreshDevices();
@@ -1180,7 +1227,8 @@ function pageOfSenders(list) {
   $("liveNext").disabled = last === total;
   return list.slice(first, last);
 }
-for (const id of ["liveInterval", "liveSort", "liveSize"]) {
+const livePreferences = ["liveInterval", "liveSort", "liveSize"];
+for (const id of livePreferences) {
   const select = $(id);
   select.value = profile.preferences[id];
   select.onchange = () => {
@@ -2610,6 +2658,20 @@ function displayId(r) {
   return r.channel ? "PAN " + r.id.replace("/", " · 0x") : r.id;
 }
 
+function renderSpectrum() {
+  $("wifiWidth").hidden = $("wifiWindow").hidden = !wifiSelected();
+  if (wifiSelected() && info) {
+    const fc = +range.selectedOptions[0].dataset.fc;
+    const width = wifiWidth();
+    const values = info.receivers.map((r, i) => {
+      const v = occupancy(fc, width, i);
+      return box(i, letter(i) + " " + (v == null ? "—" : v + "%"));
+    });
+    $("wifiWindow").innerHTML =
+      `<span>${fc - width / 2}–${fc + width / 2} MHz</span> Occupancy ${values.join(" ")}`;
+  }
+  draw();
+}
 function draw(liveOnly = false) {
   if (!info || page !== "monitor") return;
   channelGuide();
@@ -2763,7 +2825,7 @@ function draw(liveOnly = false) {
           ? 10
           : 20
         : hi - lo <= 200
-          ? W > 600
+          ? hi - lo === 100 || W > 600
             ? 1
             : W > 360
               ? 2
@@ -2929,9 +2991,8 @@ function draw(liveOnly = false) {
           .join("  ") +
         (pin !== null ? " · pinned" : "");
 }
-function occupancy(fc, band, i) {
-  const lo = Math.max(0, Math.round((fc - 2400 - band / 2) * 20)),
-    hi = Math.min(1670, Math.round((fc - 2400 + band / 2) * 20));
+function occupancy(fc, width, i) {
+  const [lo, hi] = windowBins(fc, width);
   let total = 0,
     hits = 0;
   for (let j = idx, n = 0; j >= 0 && n < 20; j--) {
@@ -2961,7 +3022,7 @@ function summary() {
           const center = channelPlans[band].find(([n]) => n === ch)?.[1];
           if (!center) return "";
           const vals = info.receivers
-            .map((_, i) => occupancy(center, band === "wifi" ? 20 : 2, i))
+            .map((_, i) => occupancy(center, band === "wifi" ? wifiWidth() : 2, i))
             .filter((v) => v !== null);
           const v = vals.length ? Math.max(...vals) : null;
           return `<button class="quick ${band}" data-range="${band + ch}" data-fc="${center}" title="Inspect ${channelNames[band]} ${ch} · ${center} MHz"><span>${channelNames[band]} ${ch}</span><span class="line"><b style="width:${v || 0}%"></b></span><span>${v == null ? "—" : v + "%"}</span></button>`;
@@ -2969,20 +3030,22 @@ function summary() {
         return `<div>${entries.join("")}</div>`;
       })
       .join("") +
-    "<small>Highest occupancy across receivers · all signals</small>";
+    `<small>Highest occupancy across receivers · all signals · Wi-Fi ${wifiWidth()} MHz</small>`;
   refreshButtons($("summary"), html);
 }
 function channels() {
   const wifi = $("protocol").value === "Wi-Fi",
     ble = $("protocol").value === "Bluetooth LE";
+  const width = wifi ? wifiWidth() : 2;
+  $("wifiWidth").hidden = !wifi;
   $("channelHint").textContent =
-    `Share of sampled 50 kHz bins at least ${info.busy} dB above each receiver’s floor over up to 20 sweeps. ${wifi ? "20 MHz Wi-Fi" : ble ? "2 MHz Bluetooth LE" : "2 MHz 802.15.4"} windows show all energy in the channel, regardless of its source. Select a row to inspect the spectrum.`;
+    `Share of sampled 50 kHz bins at least ${info.busy} dB above each receiver’s floor over up to 20 sweeps. ${width} MHz ${wifi ? "Wi-Fi" : ble ? "Bluetooth LE" : "802.15.4"} windows show all energy in the channel, regardless of its source. Select Inspect to view the spectrum.`;
   const band = wifi ? "wifi" : ble ? "ble" : "zigbee";
   const html = channelPlans[band]
     .map(([ch, fc]) => {
       return `<div class="chan"><div><b>Ch ${ch}${ble && ch >= 37 ? " · Adv" : ""}</b><div class="sub">${fc} MHz</div></div><div>${info.receivers
         .map((r, i) => {
-          const v = occupancy(fc, wifi ? 20 : 2, i);
+          const v = occupancy(fc, width, i);
           return `<div class="between" title="${name(i)}">${box(i, letter(i))}<div class="line"><b style="width:${v || 0}%;--c:${colors[i]}"></b></div><span>${v == null ? "—" : v + "%"}</span></div>`;
         })
         .join(
@@ -3076,7 +3139,8 @@ document.addEventListener("click", async (e) => {
 let positions = [];
 function savePositions() {
   try {
-    updateProfile({ map: { ...profile.map, positions } });
+    // Keep the saved profile independent of the next in-progress drag.
+    updateProfile({ map: { ...profile.map, positions: structuredClone(positions) } });
   } catch {
     initMap();
     problem(Error("Unable to save positions."));

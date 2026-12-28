@@ -20,7 +20,7 @@ const Profiles = (() => {
     networks: {},
     overrides: {},
     map: { positions: [], image: null, ratio: 1.7 },
-    preferences: { liveInterval: "250", liveSort: "frames", liveSize: "12" },
+    preferences: { liveInterval: "250", liveSort: "frames", liveSize: "12", wifiWidth: "20" },
   });
   const record = (v) => !!v && typeof v === "object" && !Array.isArray(v);
   const text = (v) => typeof v === "string" && v.length <= 120;
@@ -207,7 +207,9 @@ const Profiles = (() => {
             map.image,
           )),
     );
-    fields(preferences, ["liveInterval", "liveSort", "liveSize"]);
+    fields(preferences, ["liveInterval", "liveSort", "liveSize", "wifiWidth"]);
+    if (preferences.wifiWidth === undefined) preferences.wifiWidth = "20";
+    check(["5", "10", "20"].includes(preferences.wifiWidth));
     if (preferences.liveSize === undefined) preferences.liveSize = "12";
     check(["8", "12", "16", "24", "40", "100"].includes(preferences.liveSize));
     check(

@@ -170,6 +170,16 @@ try {
   assert.match(await p.innerText("#liveRows"), /PrivateLabel/);
   assert.equal(await p.inputValue("#liveInterval"), "5000");
   assert.equal(await p.inputValue("#liveSort"), "recent");
+  assert.equal(await p.evaluate(() => {
+    const old = Profiles.empty();
+    delete old.preferences.wifiWidth;
+    return Profiles.validate(old).preferences.wifiWidth;
+  }), "20");
+  await assert.rejects(p.evaluate(() => {
+    const invalid = Profiles.empty();
+    invalid.preferences.wifiWidth = "40";
+    Profiles.validate(invalid);
+  }), /Invalid Airtrace configuration/);
   assert.equal(
     await p.evaluate(() => localStorage.getItem("airtrace.networks.v1")),
     null,

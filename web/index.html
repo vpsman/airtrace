@@ -87,6 +87,12 @@
           <select aria-label="Frequency range" id="range">
             <option value="0">Full band · 83.5 MHz</option>
           </select>
+          <div id="wifiWidth" class="airSwitch" role="group" aria-label="Wi-Fi analysis width"
+            title="Analyse existing sweeps at this width. Wi-Fi packet reception stays the same." hidden>
+            <button value="5">5 MHz</button>
+            <button value="10">10 MHz</button>
+            <button value="20">20 MHz</button>
+          </div>
           <label id="cadence" class="liveControl" hidden
             >Refresh
             <select id="liveInterval" aria-label="Live refresh interval">
@@ -233,6 +239,7 @@
                   ></canvas>
                 </div>
                 <div id="channelGuide" role="group" aria-label="Channel centres for spectrum and waterfall"></div>
+                <div id="wifiWindow" title="Occupancy includes all signals over up to 20 completed sweeps per receiver." hidden></div>
                 <div class="foot">
                   <span id="cursor">Hover to inspect · Click to pin</span
                   ><span id="stamp"></span>

@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 const url = process.argv[2] || "http://127.0.0.1:18787/";
 const browser = await chromium.launch();
 try {
-  const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const p = await context.newPage();
   const errors = [];
   p.on("pageerror", (err) => {
     console.log(err.message);
@@ -167,6 +168,7 @@ try {
   }
   assert.match(await rows.nth(8).innerText(), /Bluetooth LE · Ch 37/);
   assert.equal(await p.locator("#channelGuide .ble button").count(), 3);
+  assert(await p.isHidden("#wifiWidth"));
   for (const [key, fc] of [
     ["wifi6", 2437],
     ["zigbee15", 2425],
@@ -188,7 +190,61 @@ try {
   assert.equal(await p.inputValue("#range"), "zigbee11");
   await p.click("[data-page=channels]");
   assert(await p.isHidden("#liveInterval"));
+  const selectedWidth = () => p.getAttribute("#wifiWidth [aria-pressed=true]", "value");
+  assert.equal(await selectedWidth(), "20");
+  await p.click('#wifiWidth [value="10"]');
+  await p.click("#channelsList [data-range=wifi6]");
+  assert.deepEqual(await p.evaluate(() => span()), [640, 840]);
+  assert.equal(await p.locator("#channelGuide .wifi button").count(), 3);
+  await p.evaluate(() => { window.beforeWidth = stream; });
+  await p.click('#wifiWidth [value="5"]');
+  assert(await p.evaluate(() => stream === window.beforeWidth));
+  assert.deepEqual(await p.evaluate(() => span()), [690, 790]);
+  assert.equal(await p.locator("#channelGuide .wifi button").count(), 1);
+  assert.match(await p.innerText("#wifiWindow"), /2434\.5–2439\.5 MHz/);
+  // A delayed storage event from another tab must not override the last write.
+  await p.evaluate(() => {
+    const old = Profiles.load();
+    old.preferences.wifiWidth = "10";
+    dispatchEvent(new StorageEvent("storage", {
+      key: Profiles.key, newValue: JSON.stringify(old), storageArea: localStorage,
+    }));
+  });
+  assert.equal(await selectedWidth(), "5");
+  const other = await context.newPage();
+  await other.goto(url, { waitUntil: "domcontentloaded" });
+  const setOtherWidth = (width) => other.evaluate((width) => {
+    const next = Profiles.load();
+    next.preferences.wifiWidth = width;
+    Profiles.save(next);
+  }, width);
+  await p.focus("#channelGuide [data-range=wifi6]");
+  await setOtherWidth("10");
+  await p.waitForFunction(() => span()[0] === 640);
+  assert.equal(await p.evaluate(() => document.activeElement.dataset.range), "wifi6");
+  await p.focus("#channelGuide [data-range=wifi5]");
+  await setOtherWidth("5");
+  await p.waitForFunction(() => span()[0] === 690);
+  assert.equal(await p.evaluate(() => document.activeElement.dataset.range), "wifi6");
+  await setOtherWidth("10");
+  await p.waitForFunction(() => span()[0] === 640);
+  await p.click("[data-page=map]");
+  const marker = p.locator("#pins button").first();
+  await marker.press("ArrowRight");
+  const beforeDrag = await p.evaluate(() => positions[0][0]);
+  await marker.hover();
+  await p.mouse.down();
+  const point = await marker.boundingBox();
+  await p.mouse.move(point.x + 75, point.y);
+  await setOtherWidth("5");
+  await p.waitForFunction(() => profile.preferences.wifiWidth === "5");
+  await p.mouse.up();
+  assert(await p.evaluate((x) => Profiles.load().map.positions[0][0] > x, beforeDrag));
+  await other.close();
+  await p.click("[data-page=channels]");
+  assert.equal(await selectedWidth(), "5");
   await p.selectOption("#protocol", "Bluetooth LE");
+  assert(await p.isHidden("#wifiWidth"));
   await p.focus("#channelsList [data-fc='2480']");
   await p.keyboard.down("Space");
   await p.evaluate(() => {
@@ -200,9 +256,12 @@ try {
   assert.equal(await p.evaluate(() => document.activeElement.dataset.fc), "2480");
   await p.keyboard.up("Space");
   assert.equal(await p.inputValue("#range"), "ble39");
+  assert(await p.isHidden("#wifiWidth"));
+  assert(await p.isHidden("#wifiWindow"));
   await p.click("#channelGuide [data-range=zigbee26]");
   assert.equal(await p.inputValue("#range"), "zigbee26");
-  await p.selectOption("#range", "0");
+  await p.selectOption("#range", "wifi13");
+  assert.deepEqual(await p.evaluate(() => span()), [1390, 1490]);
   await p.evaluate(() => window.scrollTo(0, 0));
   const widths = [1440, 1280, 1080, 1024, 1000, 820, 620, 390, 320];
   for (const width of widths) {
@@ -213,6 +272,7 @@ try {
     const refresh = await p.locator("#liveInterval").boundingBox();
     assert(Math.abs(range.y - refresh.y) < 2, "refresh alignment at " + width);
     assert(range.x + range.width <= refresh.x, "refresh overlap at " + width);
+    assert(await p.isVisible("#wifiWidth"));
     if (process.env.MONITOR_SHOTS && [1440, 1080, 390].includes(width))
       await p.screenshot({
         path: "/tmp/airtrace-monitor-" + width + ".png",
@@ -268,6 +328,7 @@ try {
   assert(await p.isVisible("#liveInterval"));
   await p.setViewportSize({ width: 390, height: 900 });
   assert(await p.isHidden("#range"));
+  assert(await p.isHidden("#wifiWidth"));
   const refresh = await p.locator("#liveInterval").boundingBox();
   const pause = await p.locator("#pause").boundingBox();
   assert(Math.abs(refresh.y - pause.y) < 2, "expanded mobile toolbar");
@@ -279,6 +340,8 @@ try {
   await p.waitForSelector(".heard", { timeout: 11000 });
   assert.equal(await p.inputValue("#liveSize"), "16");
   assert.equal(await p.inputValue("#liveInterval"), "2000");
+  assert.equal(await selectedWidth(), "5");
+  assert(await p.isHidden("#wifiWidth"));
   assert.equal(await p.evaluate(() => stream.url), "/api/live?interval_ms=2000");
   assert.equal(await rows.count(), 16);
   await p.click("#liveNext");
@@ -299,8 +362,28 @@ try {
     $("date").value = iso(t);
     return $("date").validity.stepMismatch || Date.parse($("date").value) !== t;
   }), false, "History preserves the exact sweep time");
+  // Place a 5 MHz signal on channel 6 in the paused history. All three
+  // windows must use those same bins, without advancing the playback cursor.
+  const recorded = await p.evaluate(() => {
+    for (const f of frames)
+      for (const r of f.rows)
+        if (r) r.bins.fill(r.floor).fill(r.floor + info.busy, 690, 790);
+    return cur().t;
+  });
   await p.click("[data-page=channels]");
-  await p.click("[data-page=monitor]");
+  for (const [width, percent] of [[5, 100], [20, 25], [10, 50]]) {
+    await p.click(`#wifiWidth [value="${width}"]`);
+    assert.match(await p.innerText("#channelHint"), new RegExp(width + " MHz Wi-Fi"));
+    const row = p.locator(".chan:has([data-range=wifi6])");
+    assert.equal(await row.locator(".between span:last-child").first().innerText(), percent + "%");
+    assert.equal(await p.innerText("#summary [data-range=wifi6] > span:last-child"), percent + "%");
+  }
+  await p.click("#channelsList [data-range=wifi6]");
+  assert.match(await p.innerText("#wifiWindow"), /A 50%/);
+  await p.click('#wifiWidth [value="20"]');
+  assert.deepEqual(await p.evaluate(() => span()), [540, 940]);
+  assert.match(await p.innerText("#wifiWindow"), /A 25%/);
+  assert.equal(await p.evaluate(() => paused && cur().t), recorded);
   assert.deepEqual(await rows.allInnerTexts(), snapshot);
   await p.click("#liveBack");
   assert.match(await p.innerText("#liveRange"), /1–16 of 124/);
