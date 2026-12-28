@@ -55,20 +55,22 @@ window.addEventListener("pageshow", () => {
   if ((privacyStore.getItem(privacyKey) === "on") !== streamer) reloadClean();
 });
 let profile,
-  profileError = false;
+  profileLoadMessage = "";
 try {
   profile = demo ? simulation.profile : Profiles.load();
 } catch {
-  profileError = true;
+  profileLoadMessage =
+    "Saved settings could not be loaded. Existing data has been preserved. " +
+    (streamer
+      ? "To restore a backup, stop sharing your screen and turn off streamer mode in Settings first."
+      : "Open Settings to restore a backup.");
   profile = Profiles.empty();
 }
+const profileError = !!profileLoadMessage;
 let saved = profile.networks,
   labels = profile.overrides;
 function updateProfile(patch) {
-  if (profileError)
-    throw Error(
-      "Existing settings could not be loaded. Restore a valid configuration first.",
-    );
+  if (profileError) throw Error(profileLoadMessage);
   const next = { ...profile, ...patch };
   if (!demo) Profiles.save(next);
   profile = next;
@@ -96,7 +98,13 @@ $("privacyBadge").hidden = !streamer;
 $("privacyBadge").onclick = () => $("settings").click();
 $("backups").hidden = demo || streamer;
 $("backupExport").disabled = profileError;
-$("profileWarning").hidden = !profileError;
+if (profileError) {
+  $("profileWarning").textContent = profileLoadMessage;
+  $("profileWarning").hidden = false;
+  $("wifiWidth").title = profileLoadMessage;
+  $("wifiWidth").setAttribute("aria-describedby", "profileWarning");
+  for (const button of $("wifiWidth").children) button.disabled = true;
+}
 $("matchDevices").hidden = $("matchLive").hidden = demo || streamer;
 if (streamer) {
   document.body.classList.add("streamer");
@@ -438,7 +446,8 @@ window.addEventListener("storage", (e) => {
   if (demo || e.key !== Profiles.key) return;
   // Another tab's queued event can predate a newer write in this tab.
   if (e.newValue !== localStorage.getItem(Profiles.key)) return;
-  if (!e.newValue) return reloadClean();
+  // Re-enable settings when another tab restores an unreadable profile.
+  if (!e.newValue || profileError) return reloadClean();
   const next = Profiles.validate(JSON.parse(e.newValue));
   const changed =
     next.preferences.liveInterval !== profile.preferences.liveInterval;
@@ -601,10 +610,10 @@ $("wifiWidth").onclick = (event) => {
     updateProfile({
       preferences: { ...profile.preferences, wifiWidth: button.value },
     });
-  } catch (error) {
+  } catch {
     $("wifiWidthError").hidden = false;
     $("wifiWidthMessage").textContent =
-      "Unable to save Wi-Fi width. " + (profileError ? error.message : "Check browser storage.");
+      "Unable to save Wi-Fi width. Check browser storage.";
     $("wifiWidthError").scrollIntoView({ block: "nearest" });
     return;
   }

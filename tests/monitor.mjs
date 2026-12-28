@@ -456,15 +456,45 @@ try {
   await p.click("#pause");
   assert(await p.isHidden("#spectrum"));
   assert(await p.isVisible("#senderSnapshot"));
-  // A profile that failed to load must survive an attempted width change.
-  await p.evaluate(() => localStorage.setItem(Profiles.key, "unreadable"));
+  // An unreadable profile disables width changes until a backup is restored.
+  await p.evaluate(() => {
+    localStorage.setItem(Profiles.key, "unreadable");
+    localStorage.setItem(Profiles.privacyKey, "on");
+  });
   await p.reload({ waitUntil: "domcontentloaded" });
   await p.waitForSelector("#profileWarning");
+  assert.match(await p.innerText("#profileWarning"), /turn off streamer mode/i);
   await p.click("[data-page=channels]");
-  await p.click('#wifiWidth [value="5"]');
-  assert.match(await widthError.innerText(), /settings could not be loaded/i);
+  await p.waitForSelector("#wifiWidth");
+  assert.equal(await p.locator("#wifiWidth button:disabled").count(), 3);
+  assert.equal(await p.getAttribute("#wifiWidth", "aria-describedby"), "profileWarning");
+  await p.click("#settings");
+  assert(await p.isHidden("#backupImport"));
+  await Promise.all([p.waitForEvent("domcontentloaded"), p.click("#privacyToggle")]);
+  await p.waitForSelector("#profileWarning");
+  await p.selectOption("#range", "wifi6");
+  assert.match(await p.getAttribute("#wifiWidth", "title"), /Open Settings to restore a backup/);
+  assert.equal(await p.locator("#wifiWidth button:disabled").count(), 3);
   assert.equal(await selectedWidth(), "20");
   assert.equal(await p.evaluate(() => localStorage.getItem(Profiles.key)), "unreadable");
+  const recovery = await context.newPage();
+  await recovery.goto(url, { waitUntil: "domcontentloaded" });
+  await recovery.waitForSelector("#profileWarning");
+  await Promise.all([
+    p.waitForEvent("domcontentloaded"),
+    recovery.evaluate(() => {
+      const restored = Profiles.empty();
+      restored.preferences.wifiWidth = "10";
+      Profiles.save(restored);
+    }),
+  ]);
+  await recovery.close();
+  await p.click("[data-page=channels]");
+  await p.waitForSelector("#wifiWidth");
+  assert(await p.isHidden("#profileWarning"));
+  assert.equal(await selectedWidth(), "10");
+  await p.click('#wifiWidth [value="5"]');
+  assert.equal(await selectedWidth(), "5");
   await p.unrouteAll({ behavior: "wait" });
   assert.deepEqual(errors, []);
   console.log(
