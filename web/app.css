@@ -2647,6 +2647,13 @@ body:has(#airtime:not([hidden])) .heading {flex-wrap:wrap}
 #airTip i,#airTip span b {flex:none}
 #airTip span b {margin-left:auto;padding-left:8px}
 #airTip .airTipTotal {padding-top:5px;border-top:1px solid var(--line);color:var(--fg)}
+@media (max-height:710px) {
+  #airTip {line-height:1.25;padding:8px 12px}
+  #airTip span {margin-top:2px}
+}
+@media (max-height:570px) and (min-width:480px) {
+  #airTip {width:clamp(170px,50% - 24px,250px);padding-inline:8px}
+}
 #airCount {font:12px var(--mono);color:var(--muted);background:#222c3a;padding:3px 7px;border-radius:6px}
 .airSearch {position:relative;max-width:50%}
 .airSearch i {position:absolute;left:10px;color:var(--muted)}

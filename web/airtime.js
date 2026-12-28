@@ -354,8 +354,13 @@ function createAirtime() {
       const right = bar.right - panel.left + 8, left = bar.left - panel.left - tip.offsetWidth - 8;
       const room = panel.width - tip.offsetWidth;
       const x = right <= room - 6 ? right : left;
-      const above = panel.bottom + tip.offsetHeight > innerHeight && panel.top > tip.offsetHeight;
-      tip.style.top = x >= 6 ? "" : above ? -tip.offsetHeight + "px" : "100%";
+      // A tall legend can leave no room outside the panel. Use the space
+      // beside the selected bar, or above/below the bars on narrow screens.
+      const height = tip.getBoundingClientRect().height;
+      const y = x >= 6 ? bar.top : bar.top > innerHeight - bar.bottom
+        ? bar.top - height - 6 : bar.bottom + 6;
+      const top = Math.max(4, Math.min(y, innerHeight - height - 4));
+      tip.style.top = (top - panel.top - $("airTrend").clientTop) + "px";
       tip.style.left = (x < 6 ? room / 2 : x) + "px";
     };
     plot.onpointerover = (e) => inspect(e.target.closest("button") || plot.querySelector("button:focus-visible"));
@@ -414,7 +419,8 @@ function createAirtime() {
     if (!clients.length) {
       if (active && panel.contains(active.button)) setReveal(null);
       clientMessage(panel, "No client uploads recorded for this AP in this period. " +
-        "Beacons and downloads count toward the AP’s own total. This list only shows clients heard sending to this radio." +
+        "Beacons and downloads count toward the AP’s own total. Clients may still be connected. " +
+        "This list only shows clients heard sending to this radio." +
         (report.discover ? expiry : " Only saved pairs are tracked. Check discovery in Devices → Wi-Fi networks."));
       return;
     }

@@ -174,6 +174,26 @@ try {
         tip.y >= b.y + b.height || tip.y + tip.height <= b.y, JSON.stringify({width, b, tip}));
     }
   }
+  // A full eight-sender breakdown plus Others must fit even when there
+  // isn't enough space above or below the entire chart and legend.
+  for (const metric of ["count", "us"]) {
+    await p.click(`[data-metric="${metric}"]`);
+    for (const [width, height, y] of [[375, 667, 250], [320, 568, 10], [320, 568, 350],
+      [844, 390, 10], [568, 320, 80]]) {
+      await p.setViewportSize({ width, height });
+      await p.locator("#airTrend").evaluate((panel, y) =>
+        window.scrollBy(0, panel.getBoundingClientRect().top - y), y);
+      const bar = p.locator(".airBars button").nth(11);
+      await bar.click();
+      await p.waitForSelector("#airTip .airTipTotal");
+      const b = await bar.boundingBox(), tip = await p.locator("#airTip").boundingBox();
+      const fits = tip.x >= 0 && tip.x + tip.width <= width && tip.y >= 0 && tip.y + tip.height <= height;
+      const clear = tip.x + tip.width <= b.x || tip.x >= b.x + b.width ||
+        tip.y >= b.y + b.height || tip.y + tip.height <= b.y;
+      assert(fits && clear, JSON.stringify({metric, width, b, tip}));
+    }
+  }
+  await p.setViewportSize({ width: 320, height: 860 });
   await p.click("[data-page=monitor]");
   await p.waitForSelector("#liveRows .heard");
   // The first Monitor frame after resizing can be slow on headless Chromium.
@@ -236,6 +256,14 @@ try {
     ["Studio f09f.c21a.bb4c / 2024", "F0:9F:C2:1A:BB:4C", "Studio / 2024"],
     ["F09F.C21A.BB4C / F29F.C21A.BB4D", "F0:9F:C2:1A:BB:4C", "Hidden"],
     ["Lamp 00124B0001020304/8273", "8273", "Lamp"],
+    ["Lamp 0012 4B00 0102 0304 / 8273", "8273", "Lamp"],
+    ...["-", ":", "_", " ", "."].map(sep =>
+      ["Printer " + ["f09f", "c21a", "bb4c"].join(sep), "8273", "Printer"]),
+    ["Cafe F09F-C21A-BB4C / F29F.C21A.BB4D", "8273", "Cafe"],
+    ["Garage AABB0C-1DEE4F", "8273", "Garage"],
+    ["Garage 020000-000001", "02:00:00:00:00:01", "Garage"],
+    ["Bridge F09F-C21A-BB4C F29F-C21A-BB4D", "F0:9F:C2:1A:BB:4C", "Bridge"],
+    ["Office 1234-5678-9012", "8273", "Office 1234-5678-9012"],
     ["F0:9F:C2:1A:BB:4C / F2:9F:C2:1A:BB:4D", "8273", "Hidden"],
     ["Office 12 DE:00:00:00:00:02", "8273", "Office 12"],
     ...["Coffee / Beef", "Cafe / Beef", "Coffee / Cafe area", "Decade / 2024", "Camera 12.06.24 10.15.30",
@@ -637,7 +665,7 @@ try {
   assert.match(await clients.innerText(), /24.7 tracking|manages Wi-Fi/);
   const session = "1".repeat(32);
   const posts = [], guests = {};
-  let crossHour = false, release, promote = false, failure = 0;
+  let crossHour = false, empty = false, release, promote = false, failure = 0;
   let resumeStatus, removeClient = false, statusFailure = 0;
   const checking = new Promise(resolve => { resumeStatus = resolve; });
   const delayed = new Promise(resolve => { release = resolve; });
@@ -657,6 +685,7 @@ try {
     if (body.ap.endsWith("02")) { resolvePending(route); return; }
     if (posts.length === 2) await delayed;
     if (failure) return route.fulfill({ status: failure });
+    if (empty) return route.fulfill({ json: { discover:true, start, clients:{} } });
     if (crossHour) {
       crossHour = false;
       start += 3600000;
@@ -955,11 +984,17 @@ try {
     assert.equal(await clients.locator("li").count(), 0);
   }
   statusFailure = 0;
+  empty = true;
   await p.evaluate(session => {
     localStorage.setItem(roamKey, session);
     resetRoamingOwner();
     return syncRoaming();
   }, session);
+  await clients.filter({hasText:"No client uploads recorded"}).waitFor();
+  assert.match(await clients.innerText(), /Beacons and downloads count toward the AP/);
+  empty = false;
+  reportNow += 60000;
+  await advance();
   await clients.locator("li").first().waitFor();
   const fetchClients = p.waitForRequest(r => r.url().endsWith("/api/wifi/roaming") &&
     r.postDataJSON().ap?.endsWith("02"));

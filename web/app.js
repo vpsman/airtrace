@@ -152,7 +152,7 @@ function streamName(value, fallback, address, nwk) {
     // Consume the full IEEE address when it starts with this MAC. Avoid
     // taking just the first two octets of another address that follows.
     const tail = compact.length === 12
-      ? "(?:(?:(?:[:_.\\s-]+[a-f\\d]{2}){2}|\\.[a-f\\d]{4})(?![a-z\\d]|[:_.\\s-]+[a-f\\d]{2}\\b))?"
+      ? "(?:(?:(?:[:_.\\s-]+[a-f\\d]{2}){2}|(?<=[a-f\\d]{4})[:_.\\s-][a-f\\d]{4}|\\.[a-f\\d]{4})(?![a-z\\d]|[:_.\\s-]+[a-f\\d]{2}(?:[a-f\\d]{2})?\\b))?"
       : "";
     const match = new RegExp("(?:0x)?(?:" + pairs + "|" + groups + ")" + tail + "([:_.-]?)", "giu");
     clean = clean.replace(match, (_, separator, at, text) =>
@@ -175,6 +175,15 @@ function streamName(value, fallback, address, nwk) {
         if (!first || !last) return first?.[1] || last?.[1] || "";
       }
       return "";
+    })
+    .replace(/(?<![a-z\d])(?:0x)?[a-f\d]{6}-[a-f\d]{6}(?![a-z\d])/gi,
+      token => /[a-f]/i.test(token) || token.replace("-", "") === compact ? "" : token)
+    // Switches also print addresses as groups of four. Keep decimal
+    // serials and avoid taking a leading label like "Cafe" as a group.
+    .replace(/(?<![a-z\d])(?:0x)?[a-f\d]{4}(?:[:_.\s-][a-f\d]{4}){2,}(?![a-z\d])/gi, token => {
+      const address = token.replace(/^[A-F][a-f]{3}\s|\s[A-F][a-f]{3}$/g, "");
+      if (address.length < 14 || !/[a-f.]/i.test(address)) return token;
+      return token.replace(address, "");
     })
     .replace(/(?:0x)?(?:[a-f\d]{2}[:_-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}/gi, "")
     .replace(/(?<![\p{L}\p{N}])(?:(?:PAN|NWK)[\s:=_-]+(?:0x)?|0x)[a-f\d]{4}(?![\p{L}\p{N}])/giu, "")
