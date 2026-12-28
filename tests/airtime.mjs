@@ -9,7 +9,7 @@ try {
   // won't fire focusin again, and rotation invalidates the old position.
   const phone = await browser.newPage({ hasTouch:true, viewport:{width:375, height:667} });
   await phone.goto(pathToFileURL("web/index.html").href + "#airtime");
-  const interval = phone.locator(".airBars button").nth(21);
+  const interval = phone.locator(".airBars button").nth(12);
   const popup = phone.locator("#airTip");
   for (const [width, height] of [[375, 667], [375, 500], [320, 480], [320, 440]]) {
     await phone.setViewportSize({width, height});
@@ -59,7 +59,9 @@ try {
   const rows = p.locator("#airRows summary");
   await rows.first().waitFor();
   assert.equal(await p.evaluate(() => scrollY), 0);
-  assert.equal(await p.innerText("#airPeriod [aria-pressed=true]"), "7d");
+  const selectedPeriod = p.locator("#airPeriod [aria-pressed=true]");
+  assert.equal(await selectedPeriod.innerText(), "24h");
+  await p.click('[data-days="7"]');
   assert.equal(await rows.count(), 15);
   const palette = await p.locator("#airLegend span").evaluateAll(items =>
     items.map(el => el.style.getPropertyValue("--tone")));
@@ -189,6 +191,9 @@ try {
   assert.deepEqual(await clients.locator("bdi").allTextContents(), ["Work laptop", "Phone"]);
   assert.match(await clients.innerText(), /Client frames · 2/);
   assert.doesNotMatch(await clients.innerText(), /Tablet|Guest laptop/);
+  const clientTrend = clients.locator("li").first().locator(".airPattern");
+  assert.equal(await clientTrend.locator("i").count(), 24);
+  assert.match(await clientTrend.getAttribute("aria-label"), /Peak interval .* frames/);
   await p.click("#airRows button[data-sender]");
   await p.fill("#newName", "Lab <radio>");
   await p.click("#labelForm .primary");
@@ -209,6 +214,8 @@ try {
     await p.mouse.move(1, 1);
     await p.setViewportSize({ width, height: 860 });
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width);
+    assert(await clientTrend.isVisible(), width);
+    assert(await clients.locator("ol").evaluate(el => el.scrollWidth <= el.clientWidth), width);
     assert(await p.locator("nav").evaluate(nav => nav.scrollWidth <= nav.clientWidth), width);
     for (const i of [-2, 12]) {
       const bar = p.locator(".airBars button").nth(i);
@@ -465,6 +472,36 @@ try {
   await p.goto((process.argv[2] || "http://127.0.0.1:18787/") + "#airtime");
   await p.waitForSelector('#airMessage:has-text("[talkers]")');
   assert.match(await p.innerText("#airMessage"), /\[wifi\]/);
+  assert.equal(await selectedPeriod.innerText(), "24h");
+  // A saved period must still be a button offered by this server.
+  await p.evaluate(() => localStorage.setItem("airtrace.airtimeDays", "90"));
+  const periodRequest = () => p.waitForRequest(r => r.url().includes("/api/airtime?"))
+    .then(r => new URL(r.url()).searchParams.get("days"));
+  const fallback = periodRequest();
+  await p.reload();
+  assert.equal(await fallback, "1");
+  assert.equal(await selectedPeriod.innerText(), "24h");
+  // A failed write still changes the report. Re-selecting the same
+  // period after storage recovers saves it for the next visit.
+  await p.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (key !== "airtrace.airtimeDays") return set.call(this, key, value);
+      Storage.prototype.setItem = set;
+      throw new DOMException("Storage full", "QuotaExceededError");
+    };
+  });
+  const weekly = periodRequest();
+  await p.click('[data-days="7"]');
+  assert.equal(await weekly, "7");
+  assert(await p.isVisible("#airPeriodError"));
+  await p.click('[data-days="7"]');
+  assert(await p.isHidden("#airPeriodError"));
+  // The hosted demo shares the live origin, but never its period setting.
+  await p.goto(new URL("?demo#airtime", p.url()).href);
+  assert.equal(await selectedPeriod.innerText(), "24h");
+  await p.click('[data-days="14"]');
+  assert.equal(await p.evaluate(() => localStorage.getItem("airtrace.airtimeDays")), "7");
   const detailed = [];
   p.on("request", (r) => { if (r.url().includes("/api/talkers?")) detailed.push(r.url()); });
   await p.route("**/api/talkers?*", (r) => r.fulfill({ json: {
@@ -487,6 +524,7 @@ try {
   } }));
   await p.goto((process.argv[2] || "http://127.0.0.1:18787/") + "?test=leaders#airtime");
   await p.waitForSelector('.airWinner h2:text("Reading light")');
+  assert.equal(await selectedPeriod.innerText(), "7d");
   assert.equal(await p.innerText(".airRing strong"), "50%");
   assert.equal(await p.innerText("#airCount"), "300 of 601");
   assert.match(await p.innerText("#airWifi"), /0 of 601 frames timed/);
@@ -551,6 +589,7 @@ try {
   } }));
   await p.goto((process.argv[2] || "http://127.0.0.1:18787/") + "?test=conflict#airtime");
   await p.waitForSelector('.airWinner h2:text("Reading light")');
+  assert.equal(await selectedPeriod.innerText(), "24h");
   assert.doesNotMatch(await p.innerText("#airRows"), /Short match/);
   assert.deepEqual(await p.evaluate((light) => ["1234", "FFFF", "ABCD"].map((pan) => {
     const short = { ...light, id: "1234/1234", meta: null };
@@ -570,7 +609,7 @@ try {
       timed_channel: 1, count: 1200, timed: 600, us: 900000, ms: 5000, timed_ms: 2000,
       last: now, series: [[500, 0], [700, 900000]] }],
   } }));
-  await p.click('[data-days="1"]');
+  await p.click('[data-days="14"]');
   await p.waitForSelector('.airWinner:has-text("Wi-Fi AP")');
   assert.equal(await p.innerText(".airWinner h2"), ssid);
   assert.equal(await rows.first().locator(".airIdentity b").innerText(), ssid);
@@ -639,10 +678,10 @@ try {
   assert.equal(await p.innerText(".airRing strong"), ">99.9%");
   assert.equal(await rows.first().locator(".airMeter b").innerText(), ">99.9%");
   // The server can indicate a broadcast without sending its name to the tab.
-  let reportNow = now, start = now - 3600000, ahead = 0, swapLeader = false;
+  let reportNow = now, start = now - 4 * 3600000, ahead = 0, swapLeader = false;
   await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
-    start, now:reportNow, size: 1, step: 3600000, networks: {},
-    coverage: [{ band: "wifi", channel: 1, ms: [1000], timed_ms: [1000] }],
+    start, now:reportNow, size: 4, step: 3600000, networks: {},
+    coverage: [{ band: "wifi", channel: 1, ms: [250,250,250,250], timed_ms: [250,250,250,250] }],
     senders: (swapLeader ? [2, 1] : [1, 2]).map((i, rank) => ({
       band: "wifi", wifi: "ap", id: "02:00:00:00:00:0" + i, channel: 1, timed_channel: 1,
       count: 1 + (reportNow - now) / 60000, timed: 1, us: 2000 / (rank + 1), ms: 1000, timed_ms: 1000, last: reportNow,
@@ -753,9 +792,9 @@ try {
         "02:00:00:00:01:" + i.toString(16).padStart(2, "0"),
         { count:1, timed:promote && i === 36 ? 1 : 0, us:promote && i === 36 ? 5000 : 0, last:now },
       ])),
-      "02:00:00:00:00:11": { count:40, timed:40, us:1000, last:now },
-      "02:00:00:00:00:12": { count:20, timed:20, us:3000, last:now },
-      "02:00:00:00:00:13": { count:5, timed:0, us:0, last:now },
+      "02:00:00:00:00:11": { count:40, timed:40, us:1000, last:now, series:{0:[32,200],3:[8,800]} },
+      "02:00:00:00:00:12": { count:20, timed:18, us:3000, last:now, series:{0:[2,0],1:[6,2000],3:[12,1000]} },
+      "02:00:00:00:00:13": { count:5, timed:0, us:0, last:now, series:{3:[5,0]} },
     } } });
   });
   await p.evaluate(session => {
@@ -768,10 +807,22 @@ try {
   await clients.locator("li").first().waitFor();
   assert.deepEqual(posts[0], {action:"clients", session, ap:"02:00:00:00:00:01", days:7});
   assert.equal(await clients.locator("bdi").first().textContent(), "Desk");
+  const heights = rank => clients.locator("li").nth(rank - 1).locator(".airPattern i")
+    .evaluateAll(bars => bars.map(b => b.style.height));
+  assert.deepEqual(await heights(1), ["100%", "0%", "0%", "25%"]);
+  assert.deepEqual(await heights(3), ["0%", "0%", "0%", "100%"]);
   await p.click('[data-metric="us"]');
   await clients.locator("bdi").first().filter({hasText:"Living room"}).waitFor();
   assert.equal(await clients.locator("bdi").first().textContent(), "Living room");
   assert.equal(await clients.locator(".airMeter b").first().textContent(), "75%");
+  assert.deepEqual(await heights(1), ["", "100%", "0%", "50%"]);
+  assert.match(await clientTrend.locator(".untimed").getAttribute("title"), /Untimed/);
+  assert.match(await clientTrend.locator("i").last().getAttribute("title"), /1 ms/);
+  assert.deepEqual(await heights(2), ["25%", "0%", "0%", "100%"]);
+  assert.deepEqual(await heights(3), ["0%", "0%", "0%", ""]);
+  const untimedTrend = clients.locator("li").nth(2).locator(".airPattern");
+  assert.equal(await untimedTrend.getAttribute("aria-label"), "No timed uploads");
+  assert.equal(await untimedTrend.locator(".untimed:last-child").count(), 1);
   assert.match(await clients.innerText(), /Untimed/);
   assert.match(await clients.innerText(), /24 hours of inactivity/);
   assert.doesNotMatch(await p.innerHTML("#airtime"), /02:00:00:/);
@@ -827,11 +878,12 @@ try {
   const list = clients.locator("ol");
   await list.focus();
   await list.evaluate(el => el.scrollTop = 400);
+  const nextStart = start + 3600000;
   crossHour = true;
   reportNow += 60000;
   await advance();
   await p.waitForFunction(t => document.getElementById("airDates").textContent.startsWith(
-    dateTime(t).slice(0,-3)), now);
+    dateTime(t).slice(0,-3)), nextStart);
   await clients.locator("li").first().waitFor();
   assert.equal(posts.length, 4);
   assert(await list.evaluate(el => el === document.activeElement && el.scrollTop === 400));

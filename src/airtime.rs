@@ -241,20 +241,23 @@ impl Coverage {
     }
 }
 
-pub(crate) fn period_start(now: u64, days: u64) -> u64 {
-    (now / HOUR).saturating_sub(days * 24 - 1) * HOUR
-}
-
-fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> {
-    // Align bins to UTC boundaries, keeping both partial edges of the rolling window.
+// Public senders and private AP uploads share UTC intervals, including
+// both partial edges of the rolling window.
+pub(crate) fn intervals(now: u64, days: u64) -> (u64, u64, u64) {
     let hours = days * 24;
-    let start = period_start(now, days);
+    let start = (now / HOUR).saturating_sub(hours - 1) * HOUR;
     let step = HOUR
         * [1, 2, 3, 4, 6, 8, 12, 24]
             .into_iter()
             .find(|&h| hours <= 48 * h)
             .unwrap_or_else(|| days.div_ceil(48) * 24);
     let origin = start / step * step;
+    (start, origin, step)
+}
+
+fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> {
+    let hours = days * 24;
+    let (start, origin, step) = intervals(now, days);
     let size = ((now - origin) / step + 1) as usize;
     let mut coverage = BTreeMap::<(String, u16), Coverage>::new();
     let mut wifi_ms = BTreeMap::<u16, Coverage>::new();

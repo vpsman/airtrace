@@ -397,6 +397,7 @@ struct Client {
     timed: u64,
     us: u64,
     last: u64,
+    series: BTreeMap<usize, [u64; 2]>,
 }
 
 fn clients(
@@ -407,12 +408,12 @@ fn clients(
     days: u64,
     at: u64,
 ) -> Result<Json<Value>> {
-    let start = airtime::period_start(at, days);
+    let (start, origin, step) = airtime::intervals(at, days);
     let discover = !cfg.discover_receivers.is_empty() && watch.scope.discovery_enabled();
     let mut totals = BTreeMap::<String, Client>::new();
     let mut stmt = db.prepare(
-        "SELECT client,ch,guest,sum(frames),sum(timed),sum(us),max(last)
-         FROM uplinks WHERE ap=? AND t BETWEEN ? AND ? GROUP BY client,ch,guest",
+        "SELECT client,ch,guest,frames,timed,us,last,t
+         FROM uplinks WHERE ap=? AND t BETWEEN ? AND ?",
     )?;
     let mut rows = stmt.query(rusqlite::params![ap, start, at])?;
     while let Some(r) = rows.next()? {
@@ -440,10 +441,16 @@ fn clients(
             continue;
         }
         let client = totals.entry(id).or_default();
-        client.count += r.get::<_, u64>(3)?;
+        let count: u64 = r.get(3)?;
+        let us: u64 = r.get(5)?;
+        client.count += count;
         client.timed += r.get::<_, u64>(4)?;
-        client.us += r.get::<_, u64>(5)?;
+        client.us += us;
         client.last = client.last.max(r.get(6)?);
+        let slot = ((r.get::<_, u64>(7)? - origin) / step) as usize;
+        let pair = client.series.entry(slot).or_default();
+        pair[0] += count;
+        pair[1] += us;
     }
     Ok(Json(
         json!({"clients":totals,"start":start,"discover":discover}),
@@ -680,7 +687,7 @@ mod tests {
             aps: vec![ap.into()],
         })?));
         let cfg: Settings = toml::from_str("channels=[1,6]\ndiscover_receivers=['rx']")?;
-        let at = 100 * airtime::HOUR + 1000;
+        let at = 202 * airtime::HOUR + 1000;
         let mut record = |t: u64, ch: u8, id: &str, count: u16| -> Result<()> {
             let mut w: Window = serde_json::from_value(json!({
             "at":t,"rx":0,"ch":ch,"ms":400,"dropped":0,"rows":[
@@ -695,7 +702,11 @@ mod tests {
             assert!(w.rows[0].bssid.is_none());
             db.save_tracked_wifi(&w, links.as_ref())
         };
-        record(at - 24 * airtime::HOUR, 1, ap, 12)?;
+        // The first partial interval has counts only. Two older hours
+        // share a four-hour interval in the weekly chart.
+        record(at - 167 * airtime::HOUR, 1, ap, 1)?;
+        record(at - 25 * airtime::HOUR, 1, ap, 5)?;
+        record(at - 24 * airtime::HOUR, 1, ap, 6)?;
         record(at - 800, 1, ap, 3)?;
         record(at - 700, 1, ap, 4)?;
         record(at - 600, 6, ap, 5)?;
@@ -712,10 +723,18 @@ mod tests {
         let recent = read(&watch, ap, 1, at)?;
         assert_eq!(
             recent,
-            json!({"count":12,"timed":9,"us":3600,"last":at-590})
+            json!({"count":12,"timed":9,"us":3600,"last":at-590,"series":{"23":[12,3600]}})
         );
-        assert_eq!(read(&watch, ap, 7, at)?["count"], 24);
-        assert_eq!(read(&watch, other, 7, at)?["count"], 7);
+        let week = read(&watch, ap, 7, at)?;
+        assert_eq!(week["count"], 24);
+        assert_eq!(
+            week["series"],
+            json!({"0":[1,0],"36":[11,3600],"42":[12,3600]})
+        );
+        assert_eq!(
+            read(&watch, other, 7, at)?["series"],
+            json!({"42":[7,2400]})
+        );
         assert!(read(&watch, other, 7, at + DISCOVERY_TTL)?.is_null());
         replace_snapshot(&db, Some(&watch.encode()?))?;
         let mut restored = restore(&db)?.unwrap();

@@ -8,6 +8,7 @@ function createAirtime() {
   const otherTone = "#61728b";
   const rankStyle = i => `--tone:${tones[i] || otherTone};--rank-text:${tones[i] || "#b3c0d3"}`;
   const band = $("airBand"), search = $("airSearch"), message = $("airMessage");
+  const periodKey = "airtrace.airtimeDays";
   const batch = 25;
   let data, days, metric = "us", seq = 0, next = 0, limit = batch;
   const sum = (list) => list.reduce((a, b) => a + b, 0);
@@ -56,12 +57,21 @@ function createAirtime() {
     $("airValue").textContent = air ? "Airtime" : "Frames";
     $("airRate").textContent = air ? "ms / sampled s" : "Frames / s";
   }
+  function defaultPeriod(periods) {
+    if (demo) return 1;
+    try {
+      const saved = localStorage.getItem(periodKey);
+      return periods.find(n => String(n) === saved) ?? 1;
+    } catch {
+      return 1;
+    }
+  }
   async function refresh() {
     if (!days) {
       const max = demo ? 30 : info.days;
-      days = Math.min(7, max);
-      for (const n of new Set([1, 7, 14, 30, 90, max])) {
-        if (n > max) continue;
+      const periods = [1, 7, 14, 30, 90].filter(n => n < max).concat(max);
+      days = defaultPeriod(periods);
+      for (const n of periods) {
         const button = document.createElement("button");
         button.dataset.days = n;
         button.textContent = n === 1 ? "24h" : n + "d";
@@ -91,7 +101,17 @@ function createAirtime() {
   }
   $("airPeriod").onclick = (e) => {
     const n = +e.target.dataset.days;
-    if (!n || n === days) return;
+    if (!n) return;
+    // Re-selecting the current period retries a failed save without reloading.
+    if (!demo) {
+      try {
+        localStorage.setItem(periodKey, String(n));
+        $("airPeriodError").hidden = true;
+      } catch {
+        $("airPeriodError").hidden = false;
+      }
+    }
+    if (n === days) return;
     days = n;
     for (const b of $("airPeriod").children)
       b.setAttribute("aria-pressed", +b.dataset.days === days);
@@ -331,7 +351,7 @@ function createAirtime() {
     $("airResolution").textContent = step / 3600000 + "h intervals";
     const inspecting = !tip.hidden;
     const columns = amounts.map((amount, i) => {
-      const from = Math.max(start, origin + i * step), to = Math.min(now, origin + (i + 1) * step);
+      const from = intervalStart(i), to = Math.min(now, origin + (i + 1) * step);
       const gap = !coverage.some((c) => sampled(c)?.[i] > 0);
       const missing = gap && coverage.some((c) => c.ms[i] > 0) ? "No timed samples" : "No samples";
       const label = shortDate(from) + " – " + shortDate(to);
@@ -346,7 +366,7 @@ function createAirtime() {
     });
     const labels = Array.from({ length: 5 }, (_, i) => {
       const slot = Math.round(i * (size - 1) / 4);
-      const t = Math.max(start, origin + slot * step);
+      const t = intervalStart(slot);
       return `<span style="grid-column:${slot + 1}">${days === 1 ? clock(t).slice(0, 5) : dateTime(t).split(" ").slice(0, 2).join(" ")}</span>`;
     });
     const scale = [max, max / 2, 0].map((n) =>
@@ -401,6 +421,29 @@ function createAirtime() {
     };
   }
 
+  function intervalStart(i) {
+    return Math.max(data.start, (data.origin ?? data.start) + i * data.step);
+  }
+
+  // Both rankings use sparse [frames, microseconds] pairs and scale each
+  // row to its own peak. An empty slot still occupies its place in time.
+  function activity(r, times) {
+    const air = metric === "us";
+    const series = Array.from({ length: data.size }, (_, i) => r.series[i]?.[air ? 1 : 0] || 0);
+    const peak = Math.max(...series);
+    const amount = v => value(v) + (air ? "" : " frames");
+    const slot = series.indexOf(peak);
+    const peakTime = times ? times[slot] : shortDate(intervalStart(slot));
+    const peakLabel = peak ? "Peak interval " + peakTime + " · " + amount(peak) : "No timed uploads";
+    const bars = series.map((v, i) => {
+      if (times && air && !v && r.series[i]?.[0])
+        return `<i class="untimed" title="${times[i]} · Untimed"></i>`;
+      const title = times ? ` title="${times[i]} · ${v ? amount(v) : "No recorded uploads"}"` : "";
+      return `<i style="height:${v ? 100 * v / peak : 0}%"${title}></i>`;
+    }).join("");
+    return { bars, peakLabel };
+  }
+
   // These links belong to the managing browser. Never infer a past link
   // from an import, the client's current AP, a channel or a shared SSID.
   const clientAddresses = new WeakMap();
@@ -437,12 +480,14 @@ function createAirtime() {
         (report.discover ? expiry : " Only saved pairs are tracked. Check discovery in Devices → Wi-Fi networks."));
       return;
     }
+    const times = Array.from({ length: data.size }, (_, i) => shortDate(intervalStart(i)));
     const rows = clients.map((c, i) => {
       const label = lookup(c, null);
       const name = streamer ? streamerTitle(c, label) : label?.name || c.id;
       const address = streamer ? maskButton("uplink", ap.key + "|" + rowKey(c), c.id) :
         name === c.id ? "" : `<small>${esc(c.id)}</small>`;
       const v = c[metric];
+      const trend = c.series && activity(c, times);
       const coverage = c.timed && c.timed < c.count ? number(c.timed) + " timed · " : "";
       return `<li style="${rankStyle(i)}">
         <span class="airRank">${v ? i + 1 : "–"}</span>
@@ -451,6 +496,7 @@ function createAirtime() {
           <b>${v ? share(v / amount) : "–"}</b></span>
         <span class="airClientValue"><b>${v ? value(v) + unit : "Untimed"}</b>
           <small>${coverage}${air ? number(c.count) + " frames" : c.us ? duration(c.us) : "Untimed"}</small></span>
+        ${trend ? `<span class="airPattern" role="img" aria-label="${trend.peakLabel}">${trend.bars}</span>` : ""}
       </li>`;
     }).join("");
     // Keep list focus for PageDown. Follow a visible, focused client through
@@ -464,7 +510,8 @@ function createAirtime() {
     const focused = list.querySelector("button:focus");
     const follow = focused && visibleInList(focused, list);
     const showing = active && panel.contains(active.button);
-    panel.firstElementChild.innerHTML = heading + `<p>Uploads to this AP only · Shares exclude AP transmissions${report.discover ? "" : " · Saved pairs only"}.${expiry}</p>`;
+    panel.firstElementChild.innerHTML = heading + `<p>Uploads to this AP only · Shares exclude AP transmissions${report.discover ? "" : " · Saved pairs only"}.${expiry}</p>
+      <p>Activity · ${data.step / 3600000}h bars scaled to each client’s peak. The last interval is still in progress.</p>`;
     refreshMarkup(list, rows);
     list.style.height = "";
     delete list.previousScroll;
@@ -646,15 +693,12 @@ function createAirtime() {
   function row(r) {
     const amount = r[metric], air = metric === "us";
     const perSecond = (air ? amount : amount * 1000) / sampled(r);
-    const series = Array.from({ length: data.size }, (_, i) => r.series[i]?.[air ? 1 : 0] || 0);
-    const peak = Math.max(...series);
-    const pattern = series.map((v) => `<i style="height:${100 * v / peak}%"></i>`).join("");
-    const peakTime = Math.max(data.start, (data.origin ?? data.start) + series.indexOf(peak) * data.step);
+    const { bars, peakLabel } = activity(r);
     const detail = [
       !streamer && !r.audio && displayId(r),
       !streamer && r.wifi === "ap" && r.ssid && "SSID " + r.ssid,
       "Last heard " + shortDate(r.last),
-      "Peak interval " + shortDate(peakTime) + " · " + value(peak) + (air ? "" : " frames"),
+      peakLabel,
       duration(sampled(r) * 1000) + " sampled",
       r.wifi && number(r.timed || 0) + " of " + number(r.count) + " Wi-Fi frames timed",
       air && duration(r.us / (r.wifi ? r.timed : r.count)) + (r.wifi ? " per timed frame" : " per frame"),
@@ -668,7 +712,7 @@ function createAirtime() {
         <b class="airAmount">${value(amount)}</b>
         <span class="airSpeed">${perSecond < 0.01 ? perSecond.toPrecision(2) : perSecond.toFixed(2)}</span>
         <span class="airFrames">${number(r.count)}</span>
-        <span class="airPattern" aria-hidden="true">${pattern}</span>
+        <span class="airPattern" aria-hidden="true">${bars}</span>
         <i class="airChevron">${svg("forward")}</i>
       </summary>
       <div class="airDetail">${streamer && !r.audio ? maskButton("air", r.key, radioAddress(r, data.identities)) : ""}
