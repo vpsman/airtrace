@@ -37,6 +37,13 @@ jobs:
           cargo test --release --locked
           cargo build --release --locked
           TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 python3 tests/integration.py
+      - name: Get the 0.25.0 dashboard for the mixed-version tab test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 3a5ee07100022b4954bc5fac985a320d9a4d5cc7
+          path: airtrace-0.25.0
+          sparse-checkout: web
+          persist-credentials: false
       - name: Test Airtime, Wi-Fi analysis and dashboard profiles in Chromium
         run: |
           npm install --no-save --package-lock=false playwright@1.66.1
@@ -49,5 +56,5 @@ jobs:
           node tests/unifi.mjs http://127.0.0.1:8787/
           node tests/wifi-links.mjs http://127.0.0.1:8787/
           node tests/monitor.mjs http://127.0.0.1:8787/
-          node tests/profile.mjs http://127.0.0.1:8787/
+          node tests/profile.mjs http://127.0.0.1:8787/ airtrace-0.25.0/web
           node tests/demo.mjs http://127.0.0.1:8787/

@@ -413,6 +413,38 @@ try {
     $("date").value = iso(t);
     return $("date").validity.stepMismatch || Date.parse($("date").value) !== t;
   }), false, "History preserves the exact sweep time");
+  // A keyboard zoom can leave the pointer over the same waterfall pixel.
+  await p.selectOption("#range", "wifi6");
+  await p.click('#wifiWidth [value="20"]');
+  await p.focus('#wifiWidth [value="5"]');
+  const waterfall = p.locator("#waterfall");
+  const position = await waterfall.evaluate((el) => ({ x: 62 + (el.clientWidth - 76) / 4, y: 25 }));
+  await waterfall.hover({ position });
+  assert.match(await waterfall.getAttribute("title"), /243[12]\.\d+ MHz/);
+  await p.keyboard.press("Enter");
+  assert.equal(await selectedWidth(), "5");
+  assert.equal(await waterfall.getAttribute("title"), "");
+  await waterfall.hover({ position: { ...position, x: position.x + 1 } });
+  assert.match(await waterfall.getAttribute("title"), /2435\.\d+ MHz/);
+  // The 5 MHz window has half-MHz edges on both plots.
+  const labels = await p.evaluate(() => {
+    const ticks = { spectrum: [], waterfall: [] };
+    const proto = CanvasRenderingContext2D.prototype;
+    const original = proto.fillText;
+    try {
+      proto.fillText = function (value, ...args) {
+        ticks[this.canvas.id]?.push(String(value));
+        return original.call(this, value, ...args);
+      };
+      draw();
+    } finally {
+      proto.fillText = original;
+    }
+    return ticks;
+  });
+  for (const [plot, ticks] of Object.entries(labels))
+    for (const mhz of ["2434.5", "2437", "2439.5"])
+      assert(ticks.includes(mhz), plot + " missing " + mhz + " MHz");
   // Place a 5 MHz signal on channel 6 in the paused history. All three
   // windows must use those same bins, without advancing the playback cursor.
   const recorded = await p.evaluate(() => {

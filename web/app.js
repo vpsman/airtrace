@@ -630,7 +630,7 @@ function refreshWifiWidth(width) {
   if (wifiSelected()) {
     const [lo, hi] = span();
     if (pin !== null && (pin < lo || pin >= hi)) pin = null;
-    hover = null;
+    clearPlotHover();
   }
   if (info) {
     summary();
@@ -793,7 +793,7 @@ if (standalone) {
 $("demo").onclick = () => location.assign("/?demo");
 $("range").onchange = () => {
   pin = null;
-  hover = null;
+  clearPlotHover();
   updateWifiWidthVisibility();
   renderSpectrum();
 };
@@ -2699,6 +2699,10 @@ function displayId(r) {
   return r.channel ? "PAN " + r.id.replace("/", " · 0x") : r.id;
 }
 
+function clearPlotHover() {
+  hover = null;
+  $("waterfall").title = "";
+}
 function renderSpectrum() {
   const wifi = wifiSelected();
   $("wifiWindow").hidden = !wifi || !info;
@@ -2861,31 +2865,34 @@ function draw(liveOnly = false) {
         text(v, left - 8, y(v) + 4, "right");
       }
     }
-    const step =
-      hi - lo === 1670
-        ? W > 720
-          ? 10
-          : 20
-        : hi - lo <= 200
-          ? hi - lo === 100 || W > 600
-            ? 1
-            : W > 360
-              ? 2
-              : 5
-          : W > 520
-            ? 5
-            : 10;
-    for (
-      let v = Math.ceil((2400 + lo / 20) / step) * step;
-      v <= 2400 + hi / 20;
-      v += step
-    ) {
+    const tick = (v) => {
       const X = x((v - 2400) * 20);
-      if (X > right - 38) continue;
       line(X, top, X, base, water ? "#ffffff18" : "#27303d");
       text(v, X, base + 18, "center");
+    };
+    const low = 2400 + lo / 20, high = 2400 + hi / 20;
+    if (wifiSelected()) {
+      // Anchor ticks at the channel centre. Reserve space for both edge labels.
+      text("MHz", left - 9, base + 18, "right");
+      text(low, left, base + 18);
+      text(high, right, base + 18, "right");
+      const centre = (low + high) / 2;
+      const pixelsPerMHz = w / (high - low);
+      const step = [1, 2, 5, 10].find((n) => n * pixelsPerMHz >= 44) || 10;
+      tick(centre);
+      for (let offset = step; offset < wifiWidth / 2; offset += step) {
+        if ((wifiWidth / 2 - offset) * pixelsPerMHz < 60) break;
+        tick(centre - offset);
+        tick(centre + offset);
+      }
+    } else {
+      const step = hi - lo === 1670 ? (W > 720 ? 10 : 20) :
+        W > 600 ? 1 : W > 360 ? 2 : 5;
+      for (let v = Math.ceil(low / step) * step; v <= high; v += step) {
+        if (x((v - 2400) * 20) <= right - 38) tick(v);
+      }
+      text("MHz", right, base + 18, "right");
     }
-    text("MHz", right, base + 18, "right");
     if (!water) {
       g.save();
       g.beginPath();
@@ -2996,7 +3003,7 @@ function draw(liveOnly = false) {
       }
     };
     el.onpointerleave = () => {
-      hover = null;
+      clearPlotHover();
       draw();
     };
     el.onclick = (e) => {
