@@ -124,36 +124,48 @@ let revealed = null,
   hideTimer;
 function streamName(value, fallback, address) {
   const name = String(value || "");
-  // Match full PAN/address pairs before individual identifiers. Underscores
-  // often separate identifiers from names in imported labels.
+  // Match full PAN/address pairs before individual identifiers. A marker
+  // can follow an underscore but must not be part of a word like "Japan".
   let clean = name.replace(
-    /(?:PAN[\s:_-]+)?(?:0x)?[a-f\d]{4}\s*\/\s*(?:NWK[\s:_-]+)?(?:0x)?(?:[a-f\d]{16}|[a-f\d]{4})(?![a-f\d])/gi, "",
+    /(?:(?<![\p{L}\p{N}])PAN[\s:=_-]+)?(?:0x)?[a-f\d]{4}\s*\/\s*(?:NWK[\s:=_-]+)?(?:0x)?(?:[a-f\d]{16}|[a-f\d]{4})(?![a-f\d])/giu,
+    pair => {
+      // An unmarked range of years or apartment numbers is a label.
+      const range = /^\d{4}\s*\/\s*\d{4}$/.test(pair);
+      if (range && /\s/.test(pair) && pair.split("/")[1].trim() !== address) return pair;
+      return "";
+    },
   );
   // Prefer an exact match, even if the sender's address touches its name.
   const compact = address?.replace(/[:.-]/g, "");
   const known = /^[a-f\d]{12}(?:[a-f\d]{4})?$/i.test(compact);
-  if (known && /[:.\s-]/.test(clean)) {
-    const pairs = compact.match(/../g).join("[:.\\s-]");
-    const groups = compact.match(/..../g).join("\\.");
-    clean = clean.replace(new RegExp("(?:0x)?(?:" + pairs + "|" + groups + ")", "gi"), "");
+  if (known && name.length >= compact.length && /[^\p{L}\p{N}]/u.test(clean)) {
+    const separator = "[^\\p{L}\\p{N}]+";
+    const pairs = compact.match(/../g).join(separator);
+    const groups = compact.match(/..../g).join(separator);
+    clean = clean.replace(new RegExp("(?:0x)?(?:" + pairs + "|" + groups + ")", "giu"), "");
   }
   // Match complete 6- or 8-octet tokens before the fallback for addresses
   // attached to text. Otherwise "Office-" contributes an extra "ce-" octet.
   clean = clean
-    .replace(/(?<![a-z\d])(?:0x)?(?:[a-f\d]{2}[:-]){5}(?:(?:[a-f\d]{2}[:-]){2})?[a-f\d]{2}(?![a-z\d])/gi, "")
-    .replace(/(?:0x)?(?:[a-f\d]{2}[:-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}/gi, "")
-    .replace(/(?:(?:PAN|NWK)[\s:_-]+(?:0x)?|0x)[a-f\d]{4}(?![a-f\d])/gi, "")
-    .replace(/(?:0x)?[a-f\d]{12,}/gi, token => {
+    .replace(/(?<![a-z\d])(?:0x)?(?:[a-f\d]{2}[:_.\s-]){5}(?:(?:[a-f\d]{2}[:_.\s-]){2})?[a-f\d]{2}(?![a-z\d])/gi, "")
+    .replace(/(?:0x)?(?:[a-f\d]{2}[:_-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}/gi, "")
+    .replace(/(?:(?<![\p{L}\p{N}])(?:PAN|NWK)[\s:=_-]+(?:0x)?|0x)[a-f\d]{4}(?![\p{L}\p{N}])/giu, "")
+    .replace(/(?:0x)?[a-f\d]{12,}/gi, (token, offset, text) => {
       if (/^0x/i.test(token)) return "";
       if (known) {
         const rest = token.replace(new RegExp(compact, "gi"), "");
         if (rest !== token) return rest.replace(/[a-f\d]{12,}/gi, "");
       }
-      // Letters at the end of a name can run into a decimal serial number.
+      // A complete hex word may be another sender's MAC or IEEE address.
+      // Preserve decimal serials and title-case names such as Cafe12345678.
+      const standalone = !/[\p{L}\p{N}]/u.test(text[offset - 1] || "") &&
+        !/[\p{L}\p{N}]/u.test(text[offset + token.length] || "");
+      if (standalone && (token.length === 12 || token.length === 16) &&
+          /[a-f]/i.test(token) && !/^[A-F][a-f]+\d+$/.test(token)) return "";
       return /^[a-f]*\d+$/i.test(token) || /\d{12}/.test(token) ? token : "";
     });
   if (clean === name) return name || fallback;
-  return clean.replace(/\(\s*\)/g, "").replace(/\s+_+/g, " ").replace(/^[\s_.:·-]+|[\s_.:·-]+$/g, "") || fallback;
+  return clean.replace(/\(\s*\)|\[\s*\]/g, "").replace(/\s+_+/g, " ").replace(/^[\s_.:·-]+|[\s_.:·-]+$/g, "") || fallback;
 }
 function streamerTitle(r, label, index) {
   const alias = senderAlias(r);

@@ -153,6 +153,13 @@ try {
     ["Desk A132/8273_sensor", "8273", "Desk sensor"],
     ["Desk PAN A132/8273", "8273", "Desk"],
     ["Desk PAN 0xA132 / NWK 0x8273", "8273", "Desk"],
+    ["Desk PAN=A132 NWK=8273", "8273", "Desk"],
+    ["Laptop_02_00_00_00_00_02", "02:00:00:00:00:02", "Laptop"],
+    ["Bed [DE:00:00:00:00:02]", "1234", "Bed"],
+    ...["DE0000000002", "ab1234567890", "BCDDC2123458", "ACDE48001122",
+      "DE.00.00.00.00.02", "DE 00 00 00 00 02"].map(mac => ["Desk " + mac, "DE:00:00:00:00:01", "Desk"]),
+    ...["Japan-2024", "Kitchen Frypan-1234", "Flat 1201 / 1202 sensor",
+      "Year 2023 / 2024 archive"].map(name => [name, "8273", name]),
     ["Office-DE-00-00-00-00-02", "DE:00:00:00:00:01", "Office"],
     ["Bed-00-12-4B-00-01-02-03-04", "1234", "Bed"],
     ["Desk DE.00.00.00.00.01", "DE:00:00:00:00:01", "Desk"],
@@ -713,11 +720,20 @@ try {
   await refreshed;
   assert(Math.abs(await listTop() - beforeRefresh) < 1);
   await p.setViewportSize(viewport);
+  // A tall viewport can fit most of the list entirely below its midpoint.
+  await list.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().bottom - innerHeight - 80));
+  const clipped = await listTop();
+  assert(clipped > viewport.height / 2);
+  assert(await list.evaluate(el => Math.abs(el.getBoundingClientRect().bottom - innerHeight - 80) < 1));
+  ahead = 26;
+  reportNow += 60000;
+  await advance();
+  assert(Math.abs(await listTop() - clipped) < 1);
   // Even with list focus, seeing a sliver doesn't mean the reader is
   // following the AP. Scrolling back to the list should restore following.
   await list.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().top - innerHeight + 8));
   const focusedEdge = await p.evaluate(() => scrollY);
-  ahead = 26;
+  ahead = 27;
   reportNow += 60000;
   await advance();
   assert(Math.abs(await p.evaluate(() => scrollY) - focusedEdge) < 1);
