@@ -120,6 +120,14 @@ npx playwright install chromium
 for test in tests/*.mjs; do node "$test" http://127.0.0.1:8787/ || exit 1; done
 ```
 
+To check Wi-Fi width on Back in Chromium, Firefox or WebKit, open the live example dashboard in two tabs of a fresh browser profile. No receiver is needed.
+
+1. In the first tab, select Wi-Fi channel 6 and 5 MHz in Monitor. Open `/?demo` in that tab.
+2. In the second tab, choose 10 MHz in Channels. Return to the first tab and use the browser's Back button.
+3. If the browser reset the channel on reload, select Wi-Fi channel 6 again. Check that Monitor shows 10 MHz and 2432–2442 MHz. Open Channels and check that Wi-Fi is selected and the hint describes a 10 MHz window.
+
+To distinguish a cached restore from a reload, run `addEventListener("pageshow", e => console.log(e.persisted))` in the first tab's console before opening the demo. A cached restore logs `true`. A reload discards the listener.
+
 The Debian recipe is for local installation. Review dependency licences and include the required sources and notices before redistributing any binaries.
 
 When reporting a problem, include the Airtrace version, receiver capabilities and steps to reproduce it with synthetic data where possible. Leave credentials, diagnostic dumps, device addresses and private network details out of public issues.

@@ -209,6 +209,14 @@ test("Wi-Fi selection survives invalid profile data and Back navigation", async 
   assert.equal(await p.inputValue("#range"), "wifi6");
   assert(await p.isVisible("#wifiWidth"));
   assert.equal(await selectedWidth(p), "5");
+  // WebKit can restore values from dynamically inserted channel menus into
+  // unnamed selects, leaving both the signal filter and protocol blank.
+  assert.equal(await p.inputValue("#kind"), "all");
+  await p.click("[data-page=channels]");
+  assert.equal(await p.inputValue("#protocol"), "Wi-Fi");
+  assert(await p.isVisible("#wifiWidth"));
+  await p.waitForSelector('#channelsList [data-range="wifi6"]');
+  assert.match(await p.innerText("#channelHint"), /5 MHz Wi-Fi/);
 });
 
 test("Back restores the demo channel and occupancy before the next refresh", async (t) => {
