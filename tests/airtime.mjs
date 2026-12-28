@@ -151,6 +151,7 @@ try {
     await p.mouse.move(1, 1);
     await p.setViewportSize({ width, height: 860 });
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width);
+    assert(await p.locator("nav").evaluate(nav => nav.scrollWidth <= nav.clientWidth), width);
     for (const i of [-2, 12]) {
       const bar = p.locator(".airBars button").nth(i);
       await bar.hover();
@@ -166,8 +167,15 @@ try {
   await p.click('[data-go="airtime"]', { timeout: 15000 });
   assert(await p.isVisible("#airReport"));
   await p.evaluate(() => sessionStorage.setItem("airtrace.demo.streamer", "on"));
+  await p.setViewportSize({ width: 1366, height: 860 });
   await p.reload();
   await rows.first().waitFor();
+  assert(await p.locator("#source").evaluate(source => {
+    const label = new Range();
+    label.selectNodeContents(source);
+    return label.getClientRects().length === 1 && document.documentElement.scrollWidth <= innerWidth;
+  }));
+  await p.setViewportSize({ width: 320, height: 860 });
   // A short Zigbee ID must not turn a decimal serial into an address.
   // "ce-" in Office is part of the name, not another MAC octet.
   await p.evaluate(() => {
@@ -204,6 +212,11 @@ try {
     ["Hub 00:12:4B:00 01:02:03:04 77", "8273", "Hub 77"],
     ["Port 12 F0 9F C2 1A BB 4C", "8273", "Port"],
     ["AP F0:9F:C2:1A:BB:4C:55:66", "F0:9F:C2:1A:BB:4C", "AP"],
+    ["Plug F0:9F:C2/1A:BB:4C:01:02", "F0:9F:C2:1A:BB:4C", "Plug"],
+    ...["02:00:00 00:00:01-12-34", "0200.0000.0001.1234", "0200000000011234"]
+      .map(id => ["Plug " + id, "02:00:00:00:00:01", "Plug"]),
+    ["F0:9F:C2:1A:BB:4C | F2:9F:C2:1A:BB:4D", "8273", "Hidden"],
+    ["💡 F0:9F:C2:1A:BB:4C", "F0:9F:C2:1A:BB:4C", "💡"],
     ["F0:9F:C2:1A:BB:4C / F2:9F:C2:1A:BB:4D", "8273", "Hidden"],
     ["Office 12 DE:00:00:00:00:02", "8273", "Office 12"],
     ...["Coffee / Beef", "Cafe / Beef", "Coffee / Cafe area", "Decade / 2024", "Camera 12.06.24 10.15.30",

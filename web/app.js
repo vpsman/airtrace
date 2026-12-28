@@ -144,10 +144,12 @@ function streamName(value, fallback, address, nwk) {
     const separator = "[^\\p{L}\\p{N}]+";
     const pairs = compact.match(/../g).join(separator);
     const groups = compact.match(/..../g).join(separator);
-    // A MAC can also be the prefix of an IEEE address. Leave a longer
-    // token intact for the complete address match below.
-    const end = "(?!(?:[:_.-][a-f\\d]{2}){2}(?![a-z\\d]))";
-    clean = clean.replace(new RegExp("(?:0x)?(?:" + pairs + end + "|" + groups + ")", "giu"), "");
+    // Consume the full IEEE address when it starts with this MAC. Avoid
+    // taking just the first two octets of another address that follows.
+    const tail = compact.length === 12
+      ? "(?:(?:(?:[:_.-][a-f\\d]{2}){2}|\\.[a-f\\d]{4})(?![a-z\\d]|[:_.-][a-f\\d]{2}\\b))?"
+      : "";
+    clean = clean.replace(new RegExp("(?:0x)?(?:" + pairs + "|" + groups + ")" + tail, "giu"), "");
   }
   // Match complete 6- or 8-octet tokens before the fallback for addresses
   // attached to text. Otherwise "Office-" contributes an extra "ce-" octet.
@@ -173,7 +175,8 @@ function streamName(value, fallback, address, nwk) {
     .replace(/(?:0x)?[a-f\d]{12,}/gi, (token, offset, text) => {
       if (/^0x/i.test(token)) return "";
       if (known) {
-        const rest = token.replace(new RegExp(compact, "gi"), "");
+        const tail = compact.length === 12 ? "(?:[a-f\\d]{4}$)?" : "";
+        const rest = token.replace(new RegExp(compact + tail, "gi"), "");
         if (rest !== token) return rest.replace(/[a-f\d]{12,}/gi, "");
       }
       // A complete hex word may be another sender's MAC or IEEE address.
@@ -185,7 +188,7 @@ function streamName(value, fallback, address, nwk) {
       return /^[a-f]*\d+$/i.test(token) || /\d{12}/.test(token) ? token : "";
     });
   if (clean === name) return name || fallback;
-  if (/^[\s,/]*$/.test(clean)) return fallback;
+  if (/^[\s\p{P}|+]*$/u.test(clean)) return fallback;
   return clean.replace(/\([\s,]*\)|\[[\s,]*\]/g, "").replace(/\s+_+|\s{2,}/g, " ")
     .replace(/^[\s_.:·-]+|[\s_.:·-]+$/g, "") || fallback;
 }

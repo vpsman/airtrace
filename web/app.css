@@ -161,6 +161,7 @@ nav button.active i,
 #source {
   font-weight: 600;
   font-size: 12px;
+  white-space: nowrap;
   border: 1px solid var(--line);
   min-height: 30px;
   padding: 4px 11px;
@@ -2503,6 +2504,10 @@ body:has(#topology:not([hidden])) {
 }
 
 /* Sender history */
+@media (min-width:1281px) and (max-width:1480px) {
+  .bar {gap:3vw}
+  nav {flex:1;justify-content:space-between;gap:16px}
+}
 @media (min-width:986px) and (max-width:1150px) {
   nav button i {display:none}
   .bar {gap:16px}
@@ -2511,6 +2516,11 @@ body:has(#topology:not([hidden])) {
   nav button i {display:none}
   nav button {font-size:clamp(10px,2.55vw,13px);flex:none}
   nav {gap:6px;overflow-x:auto}
+}
+@media (max-width:359px) {
+  header .bar {width:97%}
+  header #source {font-size:10px;gap:4px;padding-inline:5px}
+  nav {gap:3px}
 }
 #airtime {scroll-margin-top:400px}
 #airNow .foot {flex-wrap:wrap}
