@@ -208,8 +208,17 @@ try {
   await p.waitForFunction(() => !busy);
   assert(await widthError.isVisible());
   assert.equal(await selectedWidth(), "20");
-  await p.click("#dismissWifiWidthError");
+  await p.locator("#dismissWifiWidthError").press("Enter");
   assert(await widthError.isHidden());
+  assert(await p.evaluate(() => document.activeElement.matches("#wifiWidth [aria-pressed=true]")));
+  await failWidthSave();
+  await p.selectOption("#protocol", "Bluetooth LE");
+  assert(await widthError.isHidden());
+  await p.selectOption("#protocol", "Wi-Fi");
+  await failWidthSave();
+  await p.click("[data-page=monitor]");
+  assert(await widthError.isHidden());
+  await p.click("[data-page=channels]");
   await failWidthSave();
   assert(await widthError.isVisible());
   await p.click('#wifiWidth [value="10"]');
@@ -220,6 +229,7 @@ try {
   await p.evaluate(() => { window.beforeWidth = stream; });
   await p.click('#wifiWidth [value="5"]');
   assert(await p.evaluate(() => stream === window.beforeWidth));
+  assert.equal(await p.evaluate(() => Profiles.load().preferences.wifiWidth), "5");
   assert.deepEqual(await p.evaluate(() => span()), [690, 790]);
   assert.equal(await p.locator("#channelGuide .wifi button").count(), 1);
   assert.match(await p.innerText("#wifiWindow"), /2434\.5–2439\.5 MHz/);
@@ -406,6 +416,8 @@ try {
   await p.click("#channelsList [data-range=wifi6]");
   assert.match(await p.innerText("#wifiWindow"), /A 50%/);
   await p.click('#wifiWidth [value="20"]');
+  assert.equal(await selectedWidth(), "20");
+  assert(await p.evaluate(() => !("wifiWidth" in JSON.parse(localStorage.getItem(Profiles.key)).preferences)));
   assert.deepEqual(await p.evaluate(() => span()), [540, 940]);
   assert.match(await p.innerText("#wifiWindow"), /A 25%/);
   assert.equal(await p.evaluate(() => paused && cur().t), recorded);

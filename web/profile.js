@@ -268,9 +268,15 @@ const Profiles = (() => {
       throw Error("Too many devices for this network.");
     return { ...net, devices };
   }
+  // Keep default-width profiles and backups readable by 0.25.0.
+  function serialize(p) {
+    const preferences = { ...p.preferences };
+    if (preferences.wifiWidth === "20") delete preferences.wifiWidth;
+    return JSON.stringify({ ...p, preferences });
+  }
   function save(p) {
     validate(p);
-    localStorage.setItem(key, JSON.stringify(p));
+    localStorage.setItem(key, serialize(p));
     for (const k of oldKeys) localStorage.removeItem("airtrace." + k);
     return p;
   }
@@ -285,7 +291,7 @@ const Profiles = (() => {
     p.map.positions = JSON.parse(get("positions.live") || "[]");
     p.map.image = get("plan");
     p.map.ratio = Number(get("ratio") || 1.7);
-    for (const k in p.preferences)
+    for (const k of ["liveInterval", "liveSort", "liveSize"])
       p.preferences[k] = get(k) || p.preferences[k];
     validate(p);
     for (const src of sources) {
@@ -298,7 +304,7 @@ const Profiles = (() => {
     } catch {}
     return p;
   }
-  return { key, privacyKey, sources, empty, validate, merge, load, save };
+  return { key, privacyKey, sources, empty, validate, merge, load, save, serialize };
 })();
 
 // Read a UniFi DHCP export or a client list locally. Discard IPs, lease

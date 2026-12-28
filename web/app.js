@@ -389,7 +389,7 @@ $("backupExport").onclick = () => {
   if (demo || streamer || profileError) return;
   const a = document.createElement("a");
   a.href = URL.createObjectURL(
-    new Blob([JSON.stringify(profile)], { type: "application/json" }),
+    new Blob([Profiles.serialize(profile)], { type: "application/json" }),
   );
   a.download =
     "airtrace-config-" + new Date().toISOString().slice(0, 10) + ".json";
@@ -584,10 +584,16 @@ function positionWifiWidth() {
   if (control.contains(focused)) focused.focus({ preventScroll: true });
 }
 compactTools.addEventListener("change", positionWifiWidth);
-$("dismissWifiWidthError").onclick = () => {
+function showWifiWidth(show) {
+  $("wifiWidth").hidden = !show;
+  if (!show) $("wifiWidthError").hidden = true;
+}
+function dismissWifiWidthError() {
+  if (document.activeElement === $("dismissWifiWidthError"))
+    $("wifiWidth").querySelector('[aria-pressed="true"]').focus();
   $("wifiWidthError").hidden = true;
-  $("wifiWidth").querySelector('[aria-pressed="true"]').focus();
-};
+}
+$("dismissWifiWidthError").onclick = dismissWifiWidthError;
 $("wifiWidth").onclick = (event) => {
   const button = event.target.closest("button");
   if (!button || button.value === profile.preferences.wifiWidth) return;
@@ -597,14 +603,17 @@ $("wifiWidth").onclick = (event) => {
     });
   } catch {
     $("wifiWidthError").hidden = false;
+    $("wifiWidthMessage").textContent =
+      "Unable to save Wi-Fi width. Check your browser profile and storage.";
+    $("wifiWidthError").scrollIntoView({ block: "nearest" });
     return;
   }
   refreshWifiWidth();
 };
 function refreshWifiWidth() {
-  $("wifiWidthError").hidden = true;
   for (const button of $("wifiWidth").children)
     button.setAttribute("aria-pressed", button.value === profile.preferences.wifiWidth);
+  dismissWifiWidthError();
   if (wifiSelected()) {
     const [lo, hi] = span();
     if (pin !== null && (pin < lo || pin >= hi)) pin = null;
@@ -747,7 +756,7 @@ function changePage(p) {
   for (const k in titles) $(k).hidden = k !== page;
   $("range").hidden = page !== "monitor";
   positionWifiWidth();
-  $("wifiWidth").hidden = true;
+  showWifiWidth(false);
   $("title").textContent = titles[p];
   document.title = "Airtrace · " + titles[p];
   if (info) {
@@ -1197,6 +1206,7 @@ function firstVisibleSender() {
 function focusSenders(on) {
   if ($("monitor").classList.contains("senderFocus") === on) return;
   $("monitor").classList.toggle("senderFocus", on);
+  if (on) $("wifiWidthError").hidden = true;
   const toggle = $("liveFocus");
   toggle.setAttribute("aria-pressed", String(on));
   toggle.title = on ? "Show spectrum and waterfall" : "Expand live senders";
@@ -2674,7 +2684,8 @@ function displayId(r) {
 }
 
 function renderSpectrum() {
-  $("wifiWidth").hidden = $("wifiWindow").hidden = !wifiSelected();
+  showWifiWidth(wifiSelected());
+  $("wifiWindow").hidden = !wifiSelected();
   if (wifiSelected() && info) {
     const fc = +range.selectedOptions[0].dataset.fc;
     const width = wifiWidth();
@@ -3052,7 +3063,7 @@ function channels() {
   const wifi = $("protocol").value === "Wi-Fi",
     ble = $("protocol").value === "Bluetooth LE";
   const width = wifi ? wifiWidth() : 2;
-  $("wifiWidth").hidden = !wifi;
+  showWifiWidth(wifi);
   $("channelHint").textContent =
     `Share of sampled 50 kHz bins at least ${info.busy} dB above each receiver’s floor over up to 20 sweeps. ${width} MHz ${wifi ? "Wi-Fi" : ble ? "Bluetooth LE" : "802.15.4"} windows show all energy in the channel, regardless of its source. Select Inspect to view the spectrum.`;
   const band = wifi ? "wifi" : ble ? "ble" : "zigbee";

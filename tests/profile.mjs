@@ -222,6 +222,7 @@ try {
   await p.click("#backupExport");
   const bytes = await readFile(await (await down).path());
   const original = JSON.parse(bytes);
+  assert(!("wifiWidth" in original.preferences), "Default-width backups must load in 0.25.0");
   assert.deepEqual(original.receiverDescriptions, { "Demo B": "Bedroom" });
   assert(!bytes.toString().includes("Living room"));
   assert.deepEqual(original.apGroups.map((g) => g.aps), [[radio], [radio]]);
