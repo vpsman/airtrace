@@ -2693,9 +2693,10 @@ function displayId(r) {
 }
 
 function renderSpectrum() {
-  showWifiWidth(wifiSelected());
-  $("wifiWindow").hidden = !wifiSelected();
-  if (wifiSelected() && info) {
+  const wifi = wifiSelected();
+  showWifiWidth(wifi);
+  $("wifiWindow").hidden = !wifi || !info;
+  if (wifi && info) {
     const fc = +range.selectedOptions[0].dataset.fc;
     const width = wifiWidth();
     const values = info.receivers.map((r, i) => {

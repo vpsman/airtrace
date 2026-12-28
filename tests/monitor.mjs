@@ -12,7 +12,10 @@ try {
     errors.push(err.message);
   });
   p.setDefaultTimeout(5500);
+  let releaseStatus;
+  const ready = new Promise((resolve) => { releaseStatus = resolve; });
   await p.route(/\/api\/(status|frames)\?/, async (route) => {
+    await ready;
     const r = await route.fetch({
       url: route.request().url().replace("demo=false", "demo=true"),
     });
@@ -108,6 +111,14 @@ try {
     };
   });
   await p.goto(url, { waitUntil: "domcontentloaded" });
+  // The user can choose a channel before the receiver list arrives.
+  await p.selectOption("#range", "wifi6");
+  assert(await p.isVisible("#wifiWidth"));
+  assert(await p.isHidden("#wifiWindow"));
+  releaseStatus();
+  await p.waitForSelector("#wifiWindow");
+  assert.match(await p.innerText("#wifiWindow"), /2427–2447 MHz/);
+  await p.selectOption("#range", "0");
   await p.waitForSelector("#liveRows .heard");
   const rows = p.locator("#liveRows .heard");
   async function aligned() {
@@ -468,6 +479,10 @@ try {
   await p.waitForSelector("#wifiWidth");
   assert.equal(await p.locator("#wifiWidth button:disabled").count(), 3);
   assert.equal(await p.getAttribute("#wifiWidth", "aria-describedby"), "profileWarning");
+  const disabled = p.locator('#wifiWidth [value="5"]');
+  const color = await disabled.evaluate((button) => getComputedStyle(button).color);
+  await disabled.hover();
+  assert.equal(await disabled.evaluate((button) => getComputedStyle(button).color), color);
   await p.click("#settings");
   assert(await p.isHidden("#backupImport"));
   await Promise.all([p.waitForEvent("domcontentloaded"), p.click("#privacyToggle")]);
