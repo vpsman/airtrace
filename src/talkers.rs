@@ -352,6 +352,9 @@ pub async fn report(State(a): State<Shared>, Query(p): Query<QueryOptions>) -> W
     result["audio_configured"] = json!(audio_configured);
     if let Some(cfg) = &a.cfg.wifi {
         let data = a.db.lock().unwrap().wifi(after).map_err(fail)?;
+        // Cleanup may have run since the request began. Bound name visibility
+        // by the retention edge at read time without shortening frame counts.
+        let read_at = crate::now();
         let windows = data
             .iter()
             .map(|s| serde_json::from_str::<wifi::Window>(s))
@@ -359,7 +362,7 @@ pub async fn report(State(a): State<Shared>, Query(p): Query<QueryOptions>) -> W
             .map_err(|e| fail(e.into()))?;
         let wifi = wifi::summarize(
             windows.iter().filter(|w| cfg.channels.contains(&w.ch)),
-            now,
+            read_at,
             wifi::Period::History(after),
             result["senders"].as_array_mut().unwrap(),
         );

@@ -51,7 +51,7 @@ impl Store {
         )?;
         self.0.execute(
             "DELETE FROM wifi WHERE t<?",
-            [cutoff.max(now().saturating_sub(86400000))],
+            [cutoff.max(now().saturating_sub(wifi::RETENTION_MS))],
         )?;
         self.0.execute("DELETE FROM airtime WHERE t<?", [cutoff])?;
         self.0.execute("DELETE FROM events WHERE t<?", [cutoff])?;

@@ -8,6 +8,7 @@ use std::{
 };
 
 const DWELL_MS: u16 = 400;
+pub const RETENTION_MS: u64 = 86_400_000;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -464,7 +465,7 @@ pub fn broadcast_names<'a>(
         .prepare("SELECT data FROM wifi WHERE t BETWEEN ? AND ? AND instr(data, '\"ssid\"') > 0")?;
     // Include hidden windows crossing the report boundary. A public
     // name from before the report cannot pass the visibility check.
-    let retained = now.saturating_sub(86_400_000);
+    let retained = now.saturating_sub(RETENTION_MS);
     let from = start.max(safe_start(retained));
     let mut rows = stmt.query([from.saturating_sub(u64::from(DWELL_MS - 1)), now])?;
     while let Some(row) = rows.next()? {
@@ -516,7 +517,7 @@ pub fn summarize<'a>(
             true,
             safe_start(cutoff.max(t.saturating_sub(live::SENDER_MS - 1))),
         ),
-        Period::History(start) => (false, safe_start(start)),
+        Period::History(start) => (false, safe_start(start.max(t.saturating_sub(RETENTION_MS)))),
     };
     let mut coverage = BTreeMap::<u8, u64>::new();
     let mut dropped = 0u64;
@@ -668,6 +669,18 @@ mod tests {
         out.clear();
         summarize([&w].into_iter(), 900, Period::Live(1), &mut out);
         assert_eq!(out[0]["ssid"], "Test");
+        // A 24-hour Devices request can wait for cleanup before reading Wi-Fi.
+        // A hidden window at 100 could have overlapped the remaining name.
+        w.at = 450;
+        out.clear();
+        summarize(
+            [&w].into_iter(),
+            RETENTION_MS + 250,
+            Period::History(0),
+            &mut out,
+        );
+        assert!(out[0]["ssid"].is_null());
+        assert_eq!(out[0]["count"], 3);
         let old = serde_json::to_string(&missing).unwrap();
         assert!(!old.contains("ssid"));
         assert!(serde_json::from_str::<Window>(&old).is_ok());

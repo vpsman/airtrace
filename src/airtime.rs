@@ -457,6 +457,14 @@ pub struct Cached {
     body: Bytes,
 }
 
+fn snapshot(db: &Connection) -> Result<(rusqlite::Transaction<'_>, u64)> {
+    let tx = db.unchecked_transaction()?;
+    // BEGIN is deferred. Pin the read snapshot before dating the report so
+    // cleanup cannot remove hidden beacons between the totals and name scans.
+    tx.query_row("SELECT EXISTS(SELECT 1 FROM wifi)", [], |_| Ok(()))?;
+    Ok((tx, now()))
+}
+
 pub async fn report(
     State(a): State<Shared>,
     Query(p): Query<Period>,
@@ -467,8 +475,7 @@ pub async fn report(
     }
     // Wait asynchronously. The scan owns the guard even if the client disconnects.
     let mut cache = a.airtime.clone().lock_owned().await;
-    let at = now();
-    let minute = at / 60_000;
+    let minute = now() / 60_000;
     let headers = [(header::CONTENT_TYPE, "application/json")];
     if let Some(hit) = cache
         .as_ref()
@@ -478,11 +485,15 @@ pub async fn report(
     }
     let body = tokio::task::spawn_blocking(move || -> Result<Bytes> {
         let path = &a.cfg.database;
-        let value = if path == ":memory:" {
-            history(&a.db.lock().unwrap().0, &a.cfg, at, p.days)?
+        let read = |db: &Connection| -> Result<_> {
+            let (tx, at) = snapshot(db)?;
+            Ok((history(&tx, &a.cfg, at, p.days)?, at / 60_000))
+        };
+        let (value, minute) = if path == ":memory:" {
+            read(&a.db.lock().unwrap().0)?
         } else {
             let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            history(&db, &a.cfg, at, p.days)?
+            read(&db)?
         };
         let body = Bytes::from(serde_json::to_vec(&value)?);
         *cache = Some(Cached {
@@ -744,6 +755,48 @@ mod tests {
         assert_eq!(rest[1]["timed"], 1);
         assert_eq!(rest[1]["min_timed_ms"], 400);
         assert_eq!(rest[1]["series"]["23"], json!([2, 80]));
+    }
+
+    #[test]
+    fn cleanup_during_a_report_cannot_restore_a_hidden_name() {
+        let dir =
+            std::env::temp_dir().join(format!("airtrace-wal-{}-{}", std::process::id(), now()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("observations.sqlite3");
+        let mut cfg = example();
+        cfg.wifi = Some(toml::from_str("channels=[1]\nbroadcast_names=true").unwrap());
+        let writer = Store::open(path.to_str().unwrap()).unwrap();
+        let reader = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let cutoff = 100 * HOUR;
+        for (rx, offset, name) in [(0, 100, ""), (1, 450, "Former")] {
+            let w = serde_json::from_value(json!({
+                "at":cutoff + offset, "rx":rx, "ch":1, "ms":400, "dropped":0,
+                "rows":[{"id":"02:00:00:00:00:01","ap":true,"data":0,
+                    "beacons":1,"retries":0,"offset":350,"ssid":name}]
+            }))
+            .unwrap();
+            writer.save_wifi(&w).unwrap();
+        }
+        let (tx, _) = snapshot(&reader).unwrap();
+        // The writer expires only the hidden window after the read begins.
+        assert_eq!(
+            writer
+                .0
+                .execute("DELETE FROM wifi WHERE t < ?", [cutoff + 250])
+                .unwrap(),
+            1
+        );
+        let at = cutoff + wifi::RETENTION_MS;
+        let report = history(&tx, &cfg, at, 7).unwrap();
+        let ap = &report["senders"][0];
+        assert_eq!(ap["count"], 2);
+        assert!(ap.get("ssid").is_none());
+        drop(tx);
+        let next = history(&reader, &cfg, at + 250, 7).unwrap();
+        assert!(next["senders"][0].get("ssid").is_none());
+        drop(reader);
+        drop(writer);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
