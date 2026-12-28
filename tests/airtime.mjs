@@ -11,7 +11,7 @@ try {
   await phone.goto(pathToFileURL("web/index.html").href + "#airtime");
   const interval = phone.locator(".airBars button").nth(21);
   const popup = phone.locator("#airTip");
-  for (const [width, height] of [[375, 667], [375, 500], [320, 480]]) {
+  for (const [width, height] of [[375, 667], [375, 500], [320, 480], [320, 440]]) {
     await phone.setViewportSize({width, height});
     await interval.evaluate(el => el.scrollIntoView({block:"center"}));
     for (let i = 0; i < 3; i++) {
@@ -25,10 +25,28 @@ try {
   }
   await phone.setViewportSize({width:390, height:844});
   await interval.evaluate(el => el.scrollIntoView({block:"center"}));
+  // Some browsers dispatch click without focusing a tapped button.
+  await interval.evaluate(el => {
+    el.blur();
+    el.addEventListener("mousedown", e => e.preventDefault(), {once:true});
+  });
+  await interval.tap();
+  assert(await interval.evaluate(el => el !== document.activeElement));
+  assert(await popup.isVisible());
+  await phone.locator("#airTrendTitle").tap();
+  assert(await popup.isHidden(), "Tapping outside must dismiss the tooltip without focusout");
+  await interval.tap();
+  assert(await popup.isVisible());
+  await interval.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().bottom - 8));
+  await popup.waitFor({state:"hidden", timeout:3000});
+  await phone.evaluate(() => airtime.draw());
+  assert(await popup.isHidden(), "Eight pixels of a focused bar must not reopen the tooltip");
+  await interval.evaluate(el => el.scrollIntoView({block:"center"}));
   await interval.tap();
   assert(await popup.isVisible());
   await phone.locator("#airRows summary").nth(5).evaluate(el => el.scrollIntoView({block:"start"}));
   assert(await interval.evaluate(el => el === document.activeElement && el.getBoundingClientRect().bottom < 0));
+  await popup.waitFor({state:"hidden", timeout:3000});
   await phone.evaluate(() => airtime.draw());
   assert(await popup.isHidden(), "Refreshing an off-screen bar must not put its tooltip over the rankings");
   await phone.close();
@@ -288,6 +306,8 @@ try {
       ["Printer " + ["f09f", "c21a", "bb4c"].join(sep), "8273", "Printer"]),
     ["Cafe F09F-C21A-BB4C / F29F.C21A.BB4D", "8273", "Cafe"],
     ["Garage AABB0C-1DEE4F", "8273", "Garage"],
+    ["Hall c34157-0197fc / F04AF7D15DD5FEF5", "C3:41:57:01:97:FC", "Hall"],
+    ["Hall c34157-0197fc/8273", "8273", "Hall"],
     ["Garage 020000-000001", "02:00:00:00:00:01", "Garage"],
     ["Bridge F09F-C21A-BB4C F29F-C21A-BB4D", "F0:9F:C2:1A:BB:4C", "Bridge"],
     ["Desk 94:D1:5D:33:85:4D 7C_CC_1D_96_42_B6", "94:D1:5D:33:85:4D", "Desk"],

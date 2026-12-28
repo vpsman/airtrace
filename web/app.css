@@ -2657,6 +2657,8 @@ body:has(#airtime:not([hidden])) .heading {flex-wrap:wrap}
 @media (max-height:550px) and (max-width:479px) {
   #airTip {font-size:11px;line-height:1.15;padding-block:4px}
   #airTip span {margin-top:1px}
+  /* Leave room for the full breakdown above or below a centred bar. */
+  #airChart .airBars {height:clamp(48px,100vh - 350px,120px)}
 }
 #airCount {font:12px var(--mono);color:var(--muted);background:#222c3a;padding:3px 7px;border-radius:6px}
 .airSearch {position:relative;max-width:50%}

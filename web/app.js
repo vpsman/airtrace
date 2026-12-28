@@ -133,9 +133,10 @@ function streamName(value, fallback, address, nwk) {
       // A slash can also separate two full addresses. Do not consume the
       // last or first group of either as a short PAN or network ID.
       if (/^(?:[:_.\s-][a-f\d]{4}){2}/i.test(name.slice(offset + pair.length))) return pair;
-      if (/(?:[a-f\d]{4}[:_.\s-]?){2}$/i.test(name.slice(0, offset)))
-        return id.toUpperCase() === short ? pair.split("/")[0] : pair;
-      if (id.length === 16 || id.toUpperCase() === short) return "";
+      const removeId = id.length === 16 || id.toUpperCase() === short;
+      if (/(?:[a-f\d]{4}[:_.\s-]?){2}$|[a-f\d]{6}-[a-f\d]{2}$/i.test(name.slice(0, offset)))
+        return removeId ? pair.split("/")[0] : pair;
+      if (removeId) return "";
       if (/[\p{L}\p{N}]/u.test(name[offset - 1] || "") ||
           /[\p{L}\p{N}]/u.test(name[offset + pair.length] || "") ||
           pair.split("/").every(part => /^(?:[A-F]?[a-f]+|\d+)$/.test(part.trim()))) return pair;

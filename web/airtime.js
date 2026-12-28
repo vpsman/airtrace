@@ -310,7 +310,17 @@ function createAirtime() {
   });
   plot.addEventListener("focusout", () => (tip.hidden = true));
   plot.addEventListener("click", (e) => inspect(e.target.closest("button")));
+  document.addEventListener("pointerdown", e => {
+    if (!tip.hidden && !plot.contains(e.target)) tip.hidden = true;
+  }, true);
   window.addEventListener("resize", () => (tip.hidden = true));
+  function barInView(rect) {
+    const middle = (rect.top + rect.bottom) / 2;
+    return middle > 0 && middle < innerHeight;
+  }
+  window.addEventListener("scroll", () => {
+    if (!tip.hidden && !barInView(plot.querySelector(".airBars").getBoundingClientRect())) tip.hidden = true;
+  }, {passive:true});
   function chart(groups) {
     const { start, origin = start, step, size, now } = data;
     const coverage = data.coverage.filter(matches);
@@ -347,7 +357,7 @@ function createAirtime() {
       const column = b && columns[(Number(b.dataset.bucket) - origin) / step];
       // A touched bar can keep focus long after the user scrolls past it.
       const bar = b?.getBoundingClientRect();
-      if (!column || bar.bottom <= 0 || bar.top >= innerHeight) {
+      if (!column || !barInView(bar)) {
         tip.hidden = true;
         return;
       }
