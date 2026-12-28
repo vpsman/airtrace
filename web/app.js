@@ -124,17 +124,17 @@ let revealed = null,
   hideTimer;
 function streamName(value, fallback, address, nwk) {
   const name = String(value || "");
-  // Match full PAN/address pairs before individual identifiers. A marker
-  // can follow an underscore but must not be part of a word like "Japan".
+  const short = String(nwk || address || "").toUpperCase();
+  // Remove PAN/address pairs together, including the device's own short
+  // address attached to a name. Keep ambiguous words and numeric ranges.
   let clean = name.replace(
-    /(?:(?<![\p{L}\p{N}])(?:PAN[\s:=_-]+)?(?:0x)?[a-f\d]{4}\s*\/\s*(?:NWK[\s:=_-]+)?(?:0x)?(?:[a-f\d]{16}|[a-f\d]{4})|[a-f\d]{4}\/[a-f\d]{16})(?![\p{L}\p{N}])/giu,
-    pair => {
-      // A spaced numeric range can be a label. Check the short network
-      // address even when the device also has a known IEEE address.
-      if (/^\d{4}\s*\/\s*\d{4}$/.test(pair) && /\s/.test(pair)) {
-        const short = pair.split("/")[1].trim();
-        if (short !== address && short !== nwk) return pair;
-      }
+    /(?:(?<![\p{L}\p{N}])PAN[\s:=_-]+)?(?:0x)?[a-f\d]{4}\s*\/\s*(?:NWK[\s:=_-]+)?(?:0x)?([a-f\d]{16}|[a-f\d]{4})(?![a-f\d])/giu,
+    (pair, id, offset) => {
+      if (id.length === 16 || id.toUpperCase() === short) return "";
+      if (/[\p{L}\p{N}]/u.test(name[offset - 1] || "") ||
+          /[\p{L}\p{N}]/u.test(name[offset + pair.length] || "") ||
+          /^[a-f]{4}\s*\/\s*[a-f]{4}$/i.test(pair) ||
+          (/^\d{4}\s*\/\s*\d{4}$/.test(pair) && /\s/.test(pair))) return pair;
       return "";
     },
   );
@@ -153,6 +153,7 @@ function streamName(value, fallback, address, nwk) {
     .replace(/(?<![a-z\d])(?:0x)?[a-f\d]{2}([:_.\s-])(?:[a-f\d]{2}\1){4}(?:(?:[a-f\d]{2}\1){2})?[a-f\d]{2}(?![a-z\d])/gi, "")
     .replace(/(?:0x)?(?:[a-f\d]{2}[:_-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}/gi, "")
     .replace(/(?<![\p{L}\p{N}])(?:(?:PAN|NWK)[\s:=_-]+(?:0x)?|0x)[a-f\d]{4}(?![\p{L}\p{N}])/giu, "")
+    .replace(/(?<!\d)0x([a-f\d]{4})(?![a-f\d])/gi, (token, id) => id.toUpperCase() === short ? "" : token)
     .replace(/(?:0x)?[a-f\d]{12,}/gi, (token, offset, text) => {
       if (/^0x/i.test(token)) return "";
       if (known) {

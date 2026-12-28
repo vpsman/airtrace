@@ -106,6 +106,22 @@ try {
   });
   assert(Math.abs(shift) < 1);
   assert(await firstList.evaluate(el => el === document.activeElement));
+  // Simulate Loft leading before a refresh. When Studio overtakes it,
+  // keep the focused Loft list in view even though Studio is more central.
+  await p.fill("#airSearch", "");
+  const loft = p.locator("#airRows details[open] .airClients ol").last();
+  const keptInView = await loft.evaluate(el => {
+    const board = document.getElementById("airRows");
+    board.prepend(el.closest("details"));
+    el.focus({preventScroll:true});
+    window.scrollBy(0, el.getBoundingClientRect().top - 150);
+    board.rendered = null;
+    airtime.draw();
+    const box = el.getBoundingClientRect();
+    return el === document.activeElement && box.top >= 0 && box.bottom <= innerHeight;
+  });
+  assert(keptInView);
+  await p.fill("#airSearch", "garden wi-fi");
   await rows.last().click();
   await rows.first().click();
   await p.fill("#airSearch", "");
@@ -173,7 +189,8 @@ try {
     ["Desk PAN 0xA132 / NWK 0x8273", "8273", "Desk"],
     ["Desk PAN=A132 NWK=8273", "8273", "Desk"],
     ["Desk (PAN A132, NWK 8273)", "8273", "Desk"],
-    ...["Coffee / Beef", "Coffee / Cafe area", "Decade / 2024", "Camera 12.06.24 10.15.30",
+    ["Lamp PAN A132/8273x", "8273", "Lamp x"],
+    ...["Coffee / Beef", "Cafe / Beef", "Coffee / Cafe area", "Decade / 2024", "Camera 12.06.24 10.15.30",
       "Screen 1920x1080"].map(name => [name, "8273", name]),
     ["Laptop_02_00_00_00_00_02", "02:00:00:00:00:02", "Laptop"],
     ["Bed [DE:00:00:00:00:02]", "1234", "Bed"],
@@ -189,9 +206,11 @@ try {
   ];
   assert.deepEqual(await p.evaluate(examples => examples.map(([name, id]) =>
     streamName(name, "Hidden", id)), cases), cases.map(([, , expected]) => expected));
-  assert.equal(await p.evaluate(() => streamerTitle(
-    {channel:15, id:"1234/8273"}, {name:"Desk 1234 / 8273", device:{ieee:"00124B0001020304"}},
-  )), "Desk");
+  for (const name of ["Desk 1234 / 8273", "DeskA132/8273", "Desk0x8273", "Desk0xA132/0x8273"]) {
+    assert.equal(await p.evaluate(name => streamerTitle(
+      {channel:15, id:"1234/8273"}, {name, device:{ieee:"00124B0001020304"}},
+    ), name), "Desk", name);
+  }
   await p.evaluate(() => {
     for (const key of ["15-A132/8273", "0-DE:00:00:00:00:01", "ap-02:00:00:00:00:01", "client-02:00:00:00:00:02"])
       delete labels[key];

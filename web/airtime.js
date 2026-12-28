@@ -492,12 +492,12 @@ function createAirtime() {
     const scroll = list?.scrollTop;
     const focused = list === document.activeElement;
     // A visible focused button or summary already anchors the page.
-    // Otherwise follow the most central list with at least half of its
-    // usable height in view. A clipped edge shouldn't pull the page along.
+    // Among lists with at least half their usable height in view, follow
+    // the focused one first, then the one nearest the viewport centre.
     const box = list?.getBoundingClientRect();
     if (box?.height && !followingControl) {
       const visible = Math.min(box.bottom, innerHeight) - Math.max(box.top, 0);
-      const distance = Math.abs((box.top + box.bottom - innerHeight) / 2);
+      const distance = focused ? -1 : Math.abs((box.top + box.bottom - innerHeight) / 2);
       if (visible >= Math.min(box.height, innerHeight) / 2 && distance < reading.distance) {
         reading.distance = distance;
         reading.list = list;
