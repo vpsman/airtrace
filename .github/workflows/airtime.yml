@@ -45,6 +45,7 @@ jobs:
           sparse-checkout: web
           persist-credentials: false
       - name: Test Airtime, Wi-Fi analysis and dashboard profiles in Chromium
+        shell: bash
         run: |
           npm install --no-save --package-lock=false playwright@1.66.1
           npx playwright install --with-deps chromium
@@ -52,9 +53,22 @@ jobs:
           pid=$!
           trap 'kill "$pid"' EXIT
           curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:8787/api/status -o /dev/null
-          node tests/airtime.mjs http://127.0.0.1:8787/
-          node tests/unifi.mjs http://127.0.0.1:8787/
-          node tests/wifi-links.mjs http://127.0.0.1:8787/
-          node tests/monitor.mjs http://127.0.0.1:8787/
-          node tests/profile.mjs http://127.0.0.1:8787/ airtrace-0.25.0/web
-          node tests/demo.mjs http://127.0.0.1:8787/
+
+          failed=()
+          run_suite() {
+            local suite=$1
+            shift
+            echo "::group::$suite"
+            node "tests/$suite.mjs" http://127.0.0.1:8787/ "$@" || failed+=("$suite")
+            echo "::endgroup::"
+          }
+          run_suite airtime
+          run_suite unifi
+          run_suite wifi-links
+          run_suite monitor
+          run_suite profile airtrace-0.25.0/web
+          run_suite demo
+          if (( ${#failed[@]} )); then
+            echo "::error::Failed browser suites: ${failed[*]}"
+            exit 1
+          fi
