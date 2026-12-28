@@ -127,7 +127,8 @@ try {
   }
   await p.click("[data-page=monitor]");
   await p.waitForSelector("#liveRows .heard");
-  await p.click('[data-go="airtime"]');
+  // The first Monitor frame after resizing can be slow on headless Chromium.
+  await p.click('[data-go="airtime"]', { timeout: 15000 });
   assert(await p.isVisible("#airReport"));
   await p.evaluate(() => sessionStorage.setItem("airtrace.demo.streamer", "on"));
   await p.reload();
@@ -448,6 +449,14 @@ try {
     ["Studio 192.168.1.12", "Coffee 123456789012"]);
   assert.doesNotMatch(await p.innerHTML("#airtime"), /020000000001|02:00:00:/);
   await p.evaluate(() => {
+    labels["ap-02:00:00:00:00:01"] = "Device123456789012";
+    labels["ap-02:00:00:00:00:02"] = "Coffee020000000002";
+    airtime.draw();
+  });
+  assert.deepEqual(await rows.locator(".airIdentity b").allTextContents(),
+    ["Device123456789012", "Coffee"]);
+  assert.doesNotMatch(await p.innerHTML("#airtime"), /020000000002/);
+  await p.evaluate(() => {
     labels["ap-02:00:00:00:00:01"] = "Workshop";
     labels["ap-02:00:00:00:00:02"] = "Office (west)";
     airtime.draw();
@@ -675,6 +684,16 @@ try {
   // across another batch boundary, without pulling focus back into the list.
   await clients.locator(".airClientHead").click();
   assert(await list.evaluate(el => !el.closest("details").matches(":focus-within")));
+  // Seeing just the edge of a list shouldn't pull the reader away from
+  // the surrounding rankings when that AP moves.
+  await list.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().top - innerHeight + 8));
+  const nearEdge = await p.evaluate(() => scrollY);
+  assert(Math.abs(await listTop() - (viewport.height - 8)) < 1);
+  ahead = 35;
+  reportNow += 60000;
+  await advance();
+  await p.waitForSelector("#airRows details[open] summary .airRank:text-is('36')");
+  assert(Math.abs(await p.evaluate(() => scrollY) - nearEdge) < 1);
   await list.evaluate(el => el.scrollIntoView({block:"center"}));
   const readingTop = await listTop();
   ahead = 50;

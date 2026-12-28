@@ -128,8 +128,14 @@ function streamName(value, fallback, address) {
   const compact = address?.replace(/[:.-]/g, "");
   const clean = name.replace(
     /(?:0x)?(?:[a-f\d]{2}[:-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}|[a-f\d]{4}\/(?:[a-f\d]{16}|[a-f\d]{4})\b|(?:0x)?[a-f\d]{12,}|(?:PAN\s+|0x)[a-f\d]{4}\b/gi,
-    // A decimal serial number can look like a compact MAC or IEEE address.
-    token => /^\d+$/.test(token) && compact?.length >= 12 && !token.includes(compact) ? token : "",
+    token => {
+      // A compact address can run straight into a name ending in A–F.
+      // Remove the address itself, preserving the name and decimal serials.
+      if (!/^[a-f\d]+$/i.test(token) || !/^[a-f\d]{12}(?:[a-f\d]{4})?$/i.test(compact)) return "";
+      const rest = token.replace(new RegExp(compact, "gi"), "");
+      if (rest !== token) return rest;
+      return /\d{12}/.test(token) ? token : "";
+    },
   );
   if (clean === name) return name || fallback;
   return clean.replace(/\(\s*\)/g, "").replace(/^[\s_.:·-]+|[\s_.:·-]+$/g, "") || fallback;
