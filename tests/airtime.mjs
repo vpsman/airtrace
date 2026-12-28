@@ -133,6 +133,27 @@ try {
   await p.evaluate(() => sessionStorage.setItem("airtrace.demo.streamer", "on"));
   await p.reload();
   await rows.first().waitFor();
+  // A short Zigbee ID must not turn a decimal serial into an address.
+  // "ce-" in Office is part of the name, not another MAC octet.
+  await p.evaluate(() => {
+    labels["15-A132/8273"] = "Device123456789012";
+    labels["0-DE:00:00:00:00:01"] = "Office-DE-00-00-00-00-01";
+    labels["ap-02:00:00:00:00:01"] = "Office-02:00:00:00:00:01";
+    labels["client-02:00:00:00:00:02"] = "Laptop020000000002aabbccddeeff";
+    airtime.draw();
+  });
+  const savedNames = await rows.locator(".airIdentity b").allTextContents();
+  assert(savedNames.includes("Device123456789012"));
+  assert.equal(savedNames.filter(name => name === "Office").length, 2);
+  assert(savedNames.includes("Laptop"));
+  assert.doesNotMatch(await p.innerHTML("#airtime"), /020000000002|aabbccddeeff|DE-00-00-00|02:00:00:/i);
+  assert.equal(await p.evaluate(() =>
+    streamName("020000000002020000000009", "Hidden", "02:00:00:00:00:02")), "Hidden");
+  await p.evaluate(() => {
+    for (const key of ["15-A132/8273", "0-DE:00:00:00:00:01", "ap-02:00:00:00:00:01", "client-02:00:00:00:00:02"])
+      delete labels[key];
+    airtime.draw();
+  });
   // Saved names remain visible. The network mask contains only fixed dots,
   // even if a viewer removes the blur or inspects the screenshot closely.
   await p.selectOption("#airBand", "wifi");
@@ -694,6 +715,32 @@ try {
   await advance();
   await p.waitForSelector("#airRows details[open] summary .airRank:text-is('36')");
   assert(Math.abs(await p.evaluate(() => scrollY) - nearEdge) < 1);
+  // A fully visible list below the midpoint still counts as being read.
+  await list.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().bottom - innerHeight + 60));
+  const belowCenter = await listTop();
+  assert(belowCenter > viewport.height / 2);
+  ahead = 40;
+  reportNow += 60000;
+  await advance();
+  await p.waitForSelector("#airRows details[open] summary .airRank:text-is('41')");
+  assert(Math.abs(await listTop() - belowCenter) < 1);
+  // A tap can leave focus on the header after it has scrolled out of sight.
+  await p.setViewportSize({width:viewport.width, height:440});
+  const header = p.locator("#airRows details[open] summary");
+  await header.evaluate(el => {
+    el.focus({preventScroll:true});
+    window.scrollBy(0, el.getBoundingClientRect().bottom + 2);
+  });
+  const belowHeader = await listTop();
+  assert(await header.evaluate(el => el.getBoundingClientRect().bottom < 0));
+  ahead = 45;
+  reportNow += 60000;
+  await advance();
+  await p.waitForSelector("#airRows details[open] summary .airRank:text-is('46')");
+  assert(Math.abs(await listTop() - belowHeader) < 1);
+  assert(await header.evaluate(el => el === document.activeElement && el.getBoundingClientRect().bottom < 0));
+  await header.evaluate(el => el.blur());
+  await p.setViewportSize(viewport);
   await list.evaluate(el => el.scrollIntoView({block:"center"}));
   const readingTop = await listTop();
   ahead = 50;

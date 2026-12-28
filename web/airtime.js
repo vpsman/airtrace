@@ -485,24 +485,33 @@ function createAirtime() {
 
   // Move open panels with their AP during a redraw. Keep their existing
   // buttons and scroll position while the next report is in flight.
-  function preserveClients(previous) {
+  function preserveClients(previous, reading) {
     const panel = previous.querySelector(".airClients");
     if (!panel) return;
     const list = panel.querySelector("ol");
     const scroll = list?.scrollTop;
     const focused = list === document.activeElement;
-    // Clicking plain text or tapping a header can leave focus on the body.
-    // Follow only a list at the center, never a sliver near the edge.
+    // A tap can leave focus on the body or on the AP header after it
+    // scrolls away. Follow one fully visible or centered list, never a
+    // sliver at the edge. Prefer the list closest to the middle.
     const box = list?.getBoundingClientRect();
-    const follow = (focused && visibleInList(list)) ||
-      (box && document.activeElement === document.body &&
-        box.top <= innerHeight / 2 && box.bottom > innerHeight / 2);
+    const middle = innerHeight / 2;
+    if (box && (document.activeElement === document.body || previous.querySelector("summary:focus")) &&
+        ((box.top >= 0 && box.bottom <= innerHeight) || (box.top <= middle && box.bottom > middle))) {
+      const distance = Math.abs((box.top + box.bottom) / 2 - middle);
+      if (distance < reading.distance) {
+        reading.distance = distance;
+        reading.list = list;
+      }
+    }
+    const follow = focused && visibleInList(list);
     return details => {
       details.querySelector(".airClients").replaceWith(panel);
       if (list) list.scrollTop = scroll;
       if (focused) list.focus({ preventScroll: true });
       // Follow a moving AP without snapping a partly visible list into view.
-      if (follow) window.scrollBy(0, list.getBoundingClientRect().top - box.top);
+      if (follow || (list && reading.list === list))
+        window.scrollBy(0, list.getBoundingClientRect().top - box.top);
     };
   }
 
@@ -669,8 +678,10 @@ function createAirtime() {
     const index = found.findLastIndex(r => retained.has(r.key));
     if (index >= limit) limit = (Math.floor(index / batch) + 1) * batch;
     const previous = $("airRows").firstElementChild;
+    const reading = { distance: Infinity };
     refreshButtons($("airRows"), found.slice(0, limit).map(row).join("") ||
-      '<p class="hint">No matching senders.</p>', { restore: preserveClients, keepPosition: true });
+      '<p class="hint">No matching senders.</p>',
+      { restore: details => preserveClients(details, reading), keepPosition: true });
     if (active && !active.button.isConnected) setReveal(null);
     // Replaced rows receive native toggle events when reopened.
     if (previous === $("airRows").firstElementChild)

@@ -126,14 +126,25 @@ function streamName(value, fallback, address) {
   // Some integrations use the MAC itself as the friendly name or a suffix.
   const name = String(value || "");
   const compact = address?.replace(/[:.-]/g, "");
-  const clean = name.replace(
+  // Match the actual address before looking for other radio identifiers.
+  // Otherwise "Office-" can contribute an extra octet ("ce-") to a MAC.
+  let clean = name;
+  const known = /^[a-f\d]{12}(?:[a-f\d]{4})?$/i.test(compact);
+  if (known && /[:.-]/.test(name)) {
+    const pairs = compact.match(/../g).join("[:-]");
+    const groups = compact.match(/..../g).join("\\.");
+    clean = name.replace(new RegExp("(?:0x)?(?:" + pairs + "|" + groups + ")", "gi"), "");
+  }
+  clean = clean.replace(
     /(?:0x)?(?:[a-f\d]{2}[:-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}|[a-f\d]{4}\/(?:[a-f\d]{16}|[a-f\d]{4})\b|(?:0x)?[a-f\d]{12,}|(?:PAN\s+|0x)[a-f\d]{4}\b/gi,
     token => {
-      // A compact address can run straight into a name ending in A–F.
-      // Remove the address itself, preserving the name and decimal serials.
-      if (!/^[a-f\d]+$/i.test(token) || !/^[a-f\d]{12}(?:[a-f\d]{4})?$/i.test(compact)) return "";
-      const rest = token.replace(new RegExp(compact, "gi"), "");
-      if (rest !== token) return rest;
+      if (!/^[a-f\d]+$/i.test(token)) return "";
+      if (known) {
+        const rest = token.replace(new RegExp(compact, "gi"), "");
+        // Strip adjoining addresses too, keeping short name fragments.
+        if (rest !== token) return rest.replace(/[a-f\d]{12,}/gi, "");
+      }
+      // Decimal serials also occur on devices with only a short Zigbee ID.
       return /\d{12}/.test(token) ? token : "";
     },
   );
