@@ -64,16 +64,19 @@ def radio(server, index, plans):
                             assert cmd[1:4] == bytes([0,1,1])
                             addresses = exact(s, 12)
                             assert addresses == bytes.fromhex('020000000002020000000001')
-                        ch = cmd[-1]
+                        timing = bool(os.getenv("TEST_WIFI_AIRTIME"))
+                        assert bool(cmd[-1] & 128) == timing
+                        ch = cmd[-1] & 127
+                        extra = struct.pack(">HI", 6, 2400) if timing else b""
                         assert index == 0 and ch in (1,6,11)
                         rows = []
                         if ch == 11:
                             for role in [1,2]:
                                 metadata = b"Test" if role == 1 else bytes.fromhex("020000000001") if discover else b""
-                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,role]),role,len(metadata) or int(managed),8,4 if role==1 else 0,2,390) + metadata)
+                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,role]),role,len(metadata) or int(managed),8,4 if role==1 else 0,2,390) + extra + metadata)
                             if discover:
-                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,3]),2,6,8,0,2,320) + bytes.fromhex("020000000099"))
-                        s.sendall(bytes(1440) + (b"AT-WIFI5" if discover else b"AT-WIFI3" if managed else b"AT-WIFI2") + struct.pack(">HHHH",ch,400,len(rows),0) + b"".join(rows))
+                                rows.append(struct.pack(">6sBBHHHH",bytes([2,0,0,0,0,3]),2,6,8,0,2,320) + extra + bytes.fromhex("020000000099"))
+                        s.sendall(bytes(1440) + (b"AT-WIFI5" if discover else b"AT-WIFI3" if managed else b"AT-WIFI2") + struct.pack(">HHHH",cmd[-1],400,len(rows),0) + b"".join(rows))
                         continue
                     if cmd[0] == 0xe1:
                         mhz = int.from_bytes(cmd[1:], 'big')
@@ -337,7 +340,7 @@ channels = {list(range(1,14)) if whole else [1]}
             p.wait(5)
 
 
-def batch_stop():
+def managed_requests(legacy_timing=False):
     with tempfile.TemporaryDirectory() as directory, listen() as server, listen() as sock:
         port = sock.getsockname()[1]
         sock.close()
@@ -351,8 +354,9 @@ address = "127.0.0.1:{server.getsockname()[1]}"
 wideband_sweeps = 1
 whole_sweeps = true
 wifi_batch = true
+wifi_airtime = {str(legacy_timing).lower()}
 [wifi]
-channels = [1, 2, 3, 4, 5, 6]
+channels = {[6] if legacy_timing else [1, 2, 3, 4, 5, 6]}
 broadcast_names = true
 roaming = true
 """)
@@ -372,6 +376,22 @@ roaming = true
                 s.settimeout(3)
                 assert exact(s, 5)[0] == 0xe7
                 assert tracking("start")
+            if legacy_timing:
+                # v5 rejects the timing bit before consuming the managed
+                # addresses. Closing with unread bytes normally resets TCP.
+                with server.accept()[0] as s:
+                    s.settimeout(2)
+                    s.sendall(b'RTL0' + bytes(8))
+                    assert exact(s, 5) == bytes.fromhex("e400010186")
+                for _ in range(40):
+                    with urlopen(f'http://127.0.0.1:{port}/api/talkers?minutes=5', timeout=2) as reply:
+                        error = json.load(reply)['radios'][0]['wifi_error']
+                    if error:
+                        break
+                    time.sleep(.05)
+                assert error and 'firmware v6' in error, error
+                print("PASS: legacy receiver rejects a managed timing request with a firmware hint")
+                return
             with server.accept()[0] as s:
                 s.settimeout(3)
                 assert exact(s, 10) == bytes.fromhex("e800000002 e400010101")
@@ -419,6 +439,8 @@ def run():
         receivers = [listen(), listen(), listen()]
         plans = [set() for _ in receivers]
         txt = (ROOT / "airtrace.example.toml").read_text().replace('8787', str(port))
+        if os.getenv("TEST_WIFI_AIRTIME"):
+            txt = txt.replace('name = "Receiver A"', 'name = "Receiver A"\nwifi_airtime = true')
         txt = txt.replace('# description = "Living room"', 'description = "Living room"')
         txt = 'allowed_hosts = ["airtrace.example.invalid"]\n' + txt
         txt += '\n[[receiver]]\nname="Receiver C"\naddress="127.0.0.1:1236"\n'
@@ -440,8 +462,10 @@ def run():
             with urlopen(url + api, timeout=4) as r:
                 return json.load(r)
 
-        def track(session="1", action="status", version="2", discover=None, client="02:00:00:00:00:02"):
+        def track(session="1", action="status", version="2", discover=None, client="02:00:00:00:00:02", ap="02:00:00:00:00:01", days=7):
             body = dict(session=session * 32, action=action)
+            if action == "clients":
+                body.update(ap=ap, days=days)
             if action in ("start", "set"):
                 body.update(clients=[client] if client else [], aps=["02:00:00:00:00:01"] if client else [])
             if discover is not None:
@@ -570,10 +594,71 @@ def run():
             assert radio_counts['senders'][0]['id'] == '06:05:04:03:02:01'
             assert radio_counts['senders'][0]['count'] >= 1
             assert len(fetch('talkers?minutes=60&demo=true')['senders']) == 5
+            assert 'zigbee2mqtt_channel' in fetch('status')
+            history = fetch('airtime?days=7')
+            again = fetch('airtime?days=7')
+            if history['now'] // 60000 == again['now'] // 60000:
+                assert again == history
+            # Switch modes on a warm cache, then populate it masked first.
+            for days in (7, 1):
+                masked = fetch(f'airtime?days={days}&mask_ssids=true')
+                assert all('ssid' not in row for row in masked['senders'])
+                assert [row['wifi'] for row in masked['senders'] if row.get('ssid_masked')] == ['ap']
+                for sender in (row for row in masked['senders'] if row.get('wifi')):
+                    request = Request(url + f'airtime?days={days}&mask_ssids=true',
+                                      headers={"X-Airtrace-Reveal-AP": sender['id']})
+                    with urlopen(request, timeout=4) as reply:
+                        assert json.load(reply) == ('Test' if sender['wifi'] == 'ap' else None)
+                assert all('ssid' not in row for row in fetch(f'airtime?days={days}&mask_ssids=true')['senders'])
+                normal = fetch(f'airtime?days={days}')
+                assert all('ssid_masked' not in row for row in normal['senders'])
+                assert [row['ssid'] for row in normal['senders'] if 'ssid' in row] == ['Test']
+            assert normal['size'] == 24
+            adv = next(r for r in history['senders'] if r['band'] == 'ble')
+            assert adv['us'] == adv['count'] * 128 > 0
+            assert sum(pair[1] for pair in adv['series'].values()) == adv['us']
+            stations = [r for r in history['senders'] if r['band'] == 'wifi']
+            assert {r['wifi'] for r in stations} == {'client', 'ap'}
+            assert {r['wifi']:r.get('ssid') for r in stations} == {'ap':'Test', 'client':None}
+            if os.getenv("TEST_WIFI_AIRTIME"):
+                for row in stations:
+                    assert row['us'] == row['timed'] * 400 > 0
+                    assert row['timed'] < row['count']
+                    assert row['timed_ms'] == row['ms']
+                    assert row['timed_channel'] == 11
+            else:
+                assert all(r['us'] is None and not r['timed'] for r in stations)
+            assert '02:00:00:00:00:99' not in json.dumps(history)
+            for days in [0, 15]:
+                try:
+                    fetch(f'airtime?days={days}')
+                    raise AssertionError('Invalid history period accepted')
+                except HTTPError as e:
+                    assert e.code == 400
             matched = track()
             assert matched["names"]["0"][1] == "Test"
             assert matched["last"]["0"][1] == 0
             assert matched["discover"] == discovery
+            try:
+                track(session="2", action="clients")
+                raise AssertionError("Another browser could read AP history")
+            except HTTPError as e:
+                assert e.code == 409
+            for days in [0, 15]:
+                try:
+                    track(action="clients", days=days)
+                    raise AssertionError("Invalid client period accepted")
+                except HTTPError as e:
+                    assert e.code == 400
+            uplinks = track(action="clients")["clients"]
+            assert list(uplinks) == ["02:00:00:00:00:02"], uplinks
+            upload = next(iter(uplinks.values()))
+            assert upload["count"] > 0 and upload["count"] % 8 == 0
+            assert upload["timed"] == (upload["count"] * 6 // 8 if os.getenv("TEST_WIFI_AIRTIME") else 0)
+            assert upload["us"] == upload["timed"] * 400
+            def visitors():
+                return track(action="clients",ap="02:00:00:00:00:99")["clients"]
+            assert list(visitors()) == (["02:00:00:00:00:03"] if discovery else [])
             if discovery:
                 assert matched["guests"]["02:00:00:00:00:03"]["ap"] == "02:00:00:00:00:99"
                 assert "02:00:00:00:00:99" not in json.dumps([snapshots, radio_counts, matched["aps"]])
@@ -611,18 +696,21 @@ def run():
                 time.sleep(8)
                 after = track()
                 assert after["active"] and after["discover"] == discovery
+                assert track(action="clients")["clients"]["02:00:00:00:00:02"]["count"] >= upload["count"]
                 assert after["windows"] > matched["windows"]
                 assert after["last"]["0"][0] > matched["last"]["0"][0]
                 assert after["last"]["0"][1] == 0 and after["names"]["0"][1]=="Test"
             if discovery:
                 disabled=track(action="discovery",discover=False)
                 assert not disabled["guests"] and not disabled["discover"]
+                assert not visitors()
+                assert track(action="clients")["clients"]
                 assert not track(action="set")["discover"]
                 assert disabled["last"]["0"][1]==0
                 assert disabled["windows"] >= matched["windows"]
                 assert disabled["clients"] == matched["clients"] and disabled["aps"] == matched["aps"]
             assert not track(action="stop")["active"]
-            for stale_action in ("set", "discovery"):
+            for stale_action in ("set", "discovery", "clients"):
                 try:
                     track(action=stale_action, discover=False if stale_action == "discovery" else None)
                     raise AssertionError("Stale change restarted stopped tracking")
@@ -661,6 +749,7 @@ def run():
                 time.sleep(3)
                 assert fetch('status')['mqtt'] == 'Connected'
                 if os.getenv('TEST_INVENTORY'):
+                    assert fetch('status')['zigbee2mqtt_channel'] == 16
                     devices = fetch('devices')['devices']
                     assert devices[0]['name'] == 'desk lamp' and devices[0]['channel'] == 16
                     assert devices[1]['name'] == 'watch' and devices[1]['rssi'] == -56
@@ -672,7 +761,8 @@ def run():
 
 
 if __name__ == '__main__':
-    batch_stop()
+    managed_requests()
+    managed_requests(legacy_timing=True)
     hybrid_sweeps()
     hybrid_sweeps(True)
     hybrid_sweeps(True, survey=True)

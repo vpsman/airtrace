@@ -10,7 +10,7 @@ The project includes two programs. The experimental **ESP32-S3 receiver** captur
 
 ## Try the demo
 
-[Open the interactive demo](https://vpsman.github.io/airtrace/) to explore two simulated receivers and a day of history. Everything runs in your browser. You can try the dashboard without hardware or an installation.
+[Open the interactive demo](https://vpsman.github.io/airtrace/) to explore two simulated receivers with a day of sweeps and 30 days of sender history. Everything runs in your browser. You can try the dashboard without hardware or an installation.
 
 Try **Pause** to freeze the sender list, filter by radio type and step back through the waterfall. Select a peak under **Recent events** to replay it, or select a channel below the spectrum to zoom both plots. **Resume** returns to the moving simulation.
 
@@ -29,6 +29,7 @@ If Airtrace is already running, [open its demo](http://127.0.0.1:8787/?demo) and
 | View | What to look for |
 | --- | --- |
 | Monitor | Compare receivers on the same frequency scale. A moving edge separates fresh samples from the previous sweep. |
+| [Airtime](docs/guide.md#airtime-leaders) | Find the largest share of observed airtime, compare senders over days or weeks and expand a Wi-Fi AP to rank tracked client uploads. |
 | [Topology](https://vpsman.github.io/airtrace/#topology) | Explore recent Wi-Fi client links and Zigbee radio hops, inspect Bluetooth advertisers and check the wireless audio link. |
 | Channels | Compare energy in overlapping Wi-Fi, Zigbee, Thread and Bluetooth LE channels. |
 | Events | Inspect new peaks in context and export the displayed events as CSV. |
@@ -41,15 +42,16 @@ For example, if a Zigbee sensor drops out every evening, select its channel and 
 
 ## Connect a receiver
 
-**Hardware status.** All four host tests and nine OTA client tests passed. On 27 December 2026, two ESP32-S3 receivers installed the signed wideband build over the air. Both confirmed their new slots after live I/Q and wideband sweeps and Wi-Fi connection reuse. Hardware rollback, power loss and RF performance remain unverified. See the [firmware guide](firmware/README.md) for build and test instructions.
+**Hardware status.** Two ESP32-S3 receivers installed the signed wideband build with Wi-Fi counters v6 over the air. Both reported estimated Wi-Fi airtime alongside live BLE and 802.15.4 observations. See the [firmware guide](firmware/README.md#build-and-test) for test results and measurement limits.
 
 For a Waveshare **ESP32-S3-POE-ETH** with 16 MiB flash and 8 MiB octal PSRAM, follow the [receiver guide](firmware/README.md) to build the firmware, generate your own signing key, install over USB and test signed updates with rollback. Our Ethernet receiver is based on [ESP-SDR](https://github.com/ESPARGOS/esp-sdr). This project provides source and build instructions only. Each installation generates and keeps its own update key. Connect Ethernet, find `sdr-poe` in your DHCP leases and use its address on TCP port 1234. Keep the receiver and its HTTP management port on a trusted network.
 
 | Capability | Receiver requirements |
 | --- | --- |
 | Spectrum, history, channel occupancy and events | An `rtl_tcp` endpoint with an `RTL0` greeting, 250 kS/s unsigned 8-bit I/Q and tuning across 2400–2483.5 MHz |
-| 802.15.4 and BLE advertising counts | Airtrace phase capture extension with `phase_msps = 4` |
+| 802.15.4 and BLE advertising counts and airtime | Airtrace phase capture extension with `phase_msps = 4` |
 | Wi-Fi activity | Airtrace Wi-Fi counters. Version 2 adds broadcast names, version 3 adds managed client links and version 5 adds automatic discovery with no AP or client list. |
+| Estimated Wi-Fi airtime | Wi-Fi counter firmware v6 and `wifi_airtime = true` on each upgraded receiver. [How to enable it](docs/guide.md#airtime-leaders). |
 
 The optional extensions are specific to the companion firmware. Leave them disabled on a standard `rtl_tcp` source. Receiver support depends on tuning range and supported sample rates.
 
@@ -77,7 +79,7 @@ sudo apt install build-essential dpkg-dev python3
 sudo apt install -t trixie-backports rustc cargo
 bash packaging/build.sh
 (cd dist && sha256sum -c SHA256SUMS)
-sudo apt install "./dist/airtrace_0.24.0_$(dpkg --print-architecture).deb"
+sudo apt install "./dist/airtrace_0.25.0_$(dpkg --print-architecture).deb"
 sudoedit /etc/airtrace/airtrace.toml
 sudo systemctl enable --now airtrace
 sudo systemctl restart airtrace
@@ -85,7 +87,7 @@ sudo systemctl restart airtrace
 
 The service runs as the `airtrace` user. Its default database is `/var/lib/airtrace/airtrace.sqlite3`. Check `systemctl status airtrace` and `journalctl -u airtrace` if a receiver stays offline. The Ethernet receiver accepts one client at a time.
 
-The installed documentation under `/usr/share/doc/airtrace/` includes the README, user guide and project licence. Links to the firmware, its Apache notice, example configuration, source directories and tests refer to the source tree. To follow them, open the README in the checkout or the extracted `dist/airtrace-0.24.0-source.tar.gz` archive.
+The installed documentation under `/usr/share/doc/airtrace/` includes the README, user guide and project licence. Links to the firmware, its Apache notice, example configuration, source directories and tests refer to the source tree. To follow them, open the README in the checkout or the extracted `dist/airtrace-0.25.0-source.tar.gz` archive.
 
 Removing or purging the Debian package leaves the database in place. When retiring a server, review the configured database path, SQLite side files and backups for saved device and network data.
 
@@ -94,8 +96,8 @@ Removing or purging the Debian package leaves the database in place. When retiri
 - **Keep the dashboard private.** Airtrace has no built-in login or TLS. It binds to loopback by default. For remote access, use a trusted tunnel or an authenticated HTTPS reverse proxy. Restrict receiver ports 80 and 1234 to trusted hosts. Anyone who can reach port 1234 can request radio samples and Wi-Fi reports containing sender addresses, broadcast network names and observed client–AP links.
 - The HTTP server accepts `localhost` and literal IP addresses by default. For a DNS name, add `allowed_hosts = ["airtrace.example.invalid"]` above the first TOML section, substituting your exact hostname without scheme, port or wildcard. Restart the server. Only add names you control. These checks limit DNS rebinding. They provide no authentication. Configure any reverse proxy to reject unexpected hostnames before forwarding requests, especially if it rewrites the Host header.
 - Monitor only equipment and networks you are authorised to observe. Optional sender summaries can contain radio addresses, broadcast names and timestamps. The application stores summaries without raw packet payloads or I/Q recordings.
-- Default sweep retention is 14 days. Sender summaries are kept for about a day. Cleanup runs at startup and hourly, even if all receivers are offline. Optional managed Wi-Fi tracking persists its inventory and most recent observations until stopped.
-- Browser profiles can contain device names, saved Wi-Fi connections, SSIDs, timestamps and a floor plan. Backups are unencrypted. Streamer mode masks selected dashboard details while leaving saved names visible. Review screenshots, logs and exports before sharing them.
+- Sweeps and hourly sender totals, including radio addresses, follow `retention_days` (14 days by default). Detailed listening windows are kept for about a day. Cleanup runs at startup and hourly, even if all receivers are offline. Optional managed Wi-Fi tracking persists its inventory and most recent observations until stopped.
+- Browser profiles can contain device names, saved Wi-Fi connections, SSIDs, timestamps and a floor plan. Backups are unencrypted. Streamer mode conceals Wi-Fi network names and radio addresses. Saved device names and manual labels stay visible. Review screenshots, logs and exports before sharing them.
 
 ## Development
 
@@ -106,6 +108,8 @@ cargo test --locked --release
 cargo build --locked --release
 python3 tests/integration.py
 TEST_DISCOVERY=1 python3 tests/integration.py
+TEST_WIFI_AIRTIME=1 python3 tests/integration.py
+TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 python3 tests/integration.py
 ```
 
 The integration tests start simulated receivers on loopback and use temporary databases. To test MQTT, run `TEST_MQTT=1 python3 tests/integration.py` with a disposable broker on `127.0.0.1:18884` that accepts anonymous local connections. This mode publishes test data and skips the restart checks. For the optional [browser tests](tests/), run the example instance in another terminal. Use a disposable checkout with Node.js and npm (tested with Node.js 24 and Playwright 1.66.1). Install Chromium's system dependencies first if your system lacks them.

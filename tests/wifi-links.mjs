@@ -124,6 +124,7 @@ try {
   await p.waitForFunction(() => remoteRoaming?.discover && !syncing);
   await p.selectOption("#senderGroup", "wifi");
   await p.click("#wifiNetworks > summary");
+  p.once("dialog", dialog => dialog.accept());
   await p.click("#roamToggle");
   await p.waitForFunction(() => !remoteRoaming && !syncing);
   await p.click("#wifiNetworks > summary");

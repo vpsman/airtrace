@@ -9,6 +9,7 @@
     <script defer src="./profile.js"></script>
     <script defer src="./demo.js"></script>
     <script defer src="./topology.js"></script>
+    <script defer src="./airtime.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
@@ -29,6 +30,7 @@
         >
         <nav>
           <button data-page="monitor"><i data-icon="pulse"></i>Monitor</button
+          ><button data-page="airtime"><i data-icon="bars"></i>Airtime</button
           ><button data-page="topology"><i data-icon="topology"></i>Topology</button
           ><button data-page="devices">
             <i data-icon="antenna"></i>Devices</button
@@ -68,6 +70,14 @@
         <div>
           <div class="kicker" id="mode">2.4 GHz · ISM BAND</div>
           <h1 id="title">Spectrum monitor</h1>
+        </div>
+        <div id="airControls" hidden>
+          <div id="airMetric" class="airSwitch" role="group" aria-label="Rank senders by">
+            <button data-metric="us" aria-pressed="true">Airtime</button>
+            <button data-metric="count" aria-pressed="false">Frames</button>
+          </div>
+          <select id="airBand" aria-label="Filter by radio or channel"></select>
+          <div id="airPeriod" class="airSwitch" role="group" aria-label="History period"></div>
         </div>
         <div id="topControls" hidden>
           <span id="topStatus" role="status">Connecting</span>
@@ -122,6 +132,53 @@
       </div>
       <div id="workspace">
         <section>
+          <div id="airtime" hidden>
+            <div class="airContext">
+              <span id="airScope"></span>
+              <span id="airDates"></span>
+              <span id="airWifi" hidden></span>
+            </div>
+            <p id="airMessage" role="status">Loading sender history…</p>
+            <div id="airReport" hidden>
+              <p id="airSampling" class="hint" hidden></p>
+              <div class="airOverview">
+                <article id="airLeader"></article>
+                <article id="airTrend">
+                  <div class="between">
+                    <h2 id="airTrendTitle"></h2>
+                    <span id="airResolution"></span>
+                  </div>
+                  <div id="airChart"></div>
+                  <div id="airLegend"></div>
+                  <div id="airTip" hidden></div>
+                </article>
+              </div>
+              <article id="airBoard">
+                <div class="cap">
+                  <h2>Top senders <span id="airCount"></span></h2>
+                  <label class="airSearch">
+                    <i data-icon="search"></i>
+                    <input type="search" id="airSearch" aria-label="Find a ranked sender" placeholder="Find sender" autocomplete="off"/>
+                  </label>
+                </div>
+                <div class="airGrid airHeaders">
+                  <span>#</span><span>Sender</span><span id="airShare"></span>
+                  <span id="airValue"></span><span id="airRate"></span>
+                  <span class="airFrames">All frames</span><span class="airPattern">Activity · own peak</span><span></span>
+                </div>
+                <div id="airRows"></div>
+                <button id="airMore" class="link" hidden>Show more senders</button>
+              </article>
+            </div>
+            <details class="airHelp">
+              <summary>How are senders ranked?</summary>
+              <p>Airtime combines decoded 802.15.4 frames, Bluetooth LE advertisements and estimated Wi-Fi beacon and data durations. Share is each sender’s fraction of that total within the selected radio filter. The bars compare senders with the leader.</p>
+              <p>Expand a Wi-Fi AP to rank clients sending to that radio in the selected period. Client shares use tracked uploads only. Each 400 ms window uses the last AP heard from that client. Radios sharing an SSID stay separate. The server stores client totals from new samples. Only the browser managing Wi-Fi tracking can read them.</p>
+              <p>Wi-Fi estimates use frame lengths and radio rates. Aggregated frames omit shared overhead. The receiver misses Wi-Fi 6 (802.11ax) transmissions and frames using multiple spatial streams. It listens on a single 20 MHz channel and may miss 40 MHz frames. Busy devices can rank low even when every captured frame has timing. Only timed frames contribute airtime. The Wi-Fi airtime rate uses timing-enabled scans on channels with timed observations.</p>
+              <p>Frames includes older and unsupported Wi-Fi observations and wireless audio. Audio counts primary packets and confirmed acknowledgements. Each receiver counts what it hears, so sampling can miss or repeat transmissions. Compare rates on the same channel when listening times differ.</p>
+              <p>History starts with the first new sample after upgrading. Times follow your local clock, independent of sweep playback. Each period includes the current partial hour. For example, 24h covers 23 complete hours and the hour in progress. Chart labels mark interval starts. Stripes indicate intervals without samples for the selected metric.</p>
+            </details>
+          </div>
           <div id="topology" hidden>
             <div class="topPanel">
               <div class="topToolbar">
@@ -260,6 +317,7 @@
                 <button class="link" id="matchLive">
                   Match devices <i data-icon="arrow"></i>
                 </button>
+                <button class="link" data-go="airtime">Airtime <i data-icon="arrow"></i></button>
                 <button class="link" data-go="devices">Rankings <i data-icon="arrow"></i></button>
               </div>
             </article>
@@ -305,24 +363,25 @@
                 <button id="manageApGroups" type="button" hidden>Manage AP groups</button>
                 <div id="roamPanel" hidden>
                   <div class="row">
-                    <button id="roamToggle" class="primary">Start 24/7 tracking</button>
-                    <button id="roamApply" hidden>Apply changes</button>
+                    <button id="roamToggle" class="primary" aria-describedby="roamRetention">Start 24/7 tracking</button>
+                    <button id="roamApply" aria-describedby="applyRetention" hidden>Apply changes</button>
                     <span id="roamStatus" role="status"></span>
                   </div>
                   <p>Tracking continues with the browser closed. The server saves client MAC addresses,
                     broadcast network names, last-seen times and the last two APs
-                    observed per client. Your labels stay in this browser. Select <strong>Apply changes</strong> after
-                    updating your UniFi inventory. Select <strong>Stop tracking</strong> to delete the server’s tracking record.
+                    observed per client. Your labels stay in this browser.
+                    <span id="applyRetention"><strong>Apply changes</strong> updates tracking and deletes saved upload totals for clients and APs removed from the inventory.</span>
+                    <span id="roamRetention"><strong>Stop tracking</strong> deletes the server’s tracking record and all private client upload history.</span>
                     The ESP32s use their existing receive-only windows.</p>
                   <div id="discoveryPanel" hidden>
                     <div class="row">
-                      <button id="discoverToggle">Discover new clients</button>
+                      <button id="discoverToggle" aria-describedby="discoveryRetention">Discover new clients</button>
                       <span id="discoveryStatus"></span>
                     </div>
                     <p>Discovery automatically links clients to the APs they transmit to, including nearby networks.
                       No UniFi import is needed.
                       Clients disappear from this list 24 hours after their last observation. The server removes expired records at startup and hourly.
-                      Turning discovery off clears this list.</p>
+                      <span id="discoveryRetention">Turning discovery off deletes this list and the upload totals collected through discovery.</span></p>
                     <details id="discoveryList" hidden>
                       <summary>Discovered clients · last 24 hours</summary>
                       <div id="discoveredRows"></div>
@@ -476,11 +535,12 @@
                     CSV with <code>MAC Address,AP Name,SSID,BSSID,Last Seen</code>.
                     Include the client MAC and at least one of SSID, AP name or BSSID.
                     The most recent record for each client is saved in this browser.
-                    For automatic updates, open Wi-Fi networks above and choose Start 24/7 tracking. Clearing connections also stops server tracking.</p>
+                    For automatic updates, open Wi-Fi networks above and choose Start 24/7 tracking.
+                    <span id="linkRetention">If this browser manages tracking, clearing connections also stops tracking and deletes all private client upload history.</span></p>
                   <div class="row">
                     <button id="linkImport">Import connections</button>
                     <button id="linkUnverified">Import unverified links</button>
-                    <button id="linkClear">Clear connections</button>
+                    <button id="linkClear" aria-describedby="linkRetention">Clear connections</button>
                     <input id="linkFile" type="file" accept=".cef,.log,.txt,.csv,.tsv,.json" hidden />
                   </div>
                   <p>For unnamed devices on networks you manage, a CSV with
@@ -554,6 +614,7 @@
                   imports and keeps manual labels.
                 </div>
                 <div id="networks"></div>
+                <div id="unifiRetention" class="hint">If this browser manages tracking, clearing UniFi also stops tracking and deletes all private client upload history.</div>
                 <details id="panSettings">
                   <summary>Zigbee network IDs</summary>
                   <p>
@@ -799,10 +860,11 @@
           />
         </label>
         <p id="privacyNote">
-          Saved names and manual labels stay visible. Wi-Fi network names,
-          connection details, receiver details and floor plans stay hidden.
-          Click a masked address to show it for 10 seconds. Anyone watching
-          or recording can see it during that time. Press Escape to hide it.
+          Saved names and manual labels stay visible. Viewers can see which clients
+          used each access point and their upload activity. Check your labels before sharing.
+          Streamer mode hides Wi-Fi network names, radio addresses, receiver details
+          and floor plans. Click a masked address or Airtime SSID to reveal it for up to
+          10 seconds. Anyone watching or recording can see it. Press Escape to hide it.
           <span id="privacyScope">This setting reloads the dashboard and applies
           to this browser. Share just the tab to keep the address bar private.</span>
         </p>

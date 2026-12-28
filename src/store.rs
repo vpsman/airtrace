@@ -1,6 +1,6 @@
 use crate::*;
 use rusqlite::{params, Connection, OptionalExtension};
-pub struct Store(Connection);
+pub struct Store(pub(crate) Connection);
 impl Store {
     pub fn open(path: &str) -> Result<Self> {
         let c = Connection::open(path)?;
@@ -15,6 +15,8 @@ impl Store {
       CREATE TABLE IF NOT EXISTS events(t INTEGER NOT NULL,data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS by_time ON events(t);",
         )?;
+        c.execute_batch(airtime::SCHEMA)?;
+        c.execute_batch(wifi::roaming::SCHEMA)?;
         Ok(Self(c))
     }
     pub fn roaming(&self) -> Result<Option<String>> {
@@ -25,8 +27,10 @@ impl Store {
     }
     pub fn save_roaming(&self, data: Option<&str>) -> Result<()> {
         if let Some(data) = data {
-            self.0
-                .execute("INSERT OR REPLACE INTO roaming VALUES(1, ?)", [data])?;
+            self.0.execute(
+                "INSERT INTO roaming VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+                [data],
+            )?;
         } else {
             self.0.execute("DELETE FROM roaming WHERE id=1", [])?;
         }
@@ -50,17 +54,33 @@ impl Store {
         )?;
         self.0.execute(
             "DELETE FROM wifi WHERE t<?",
-            [cutoff.max(now().saturating_sub(86400000))],
+            [cutoff.max(now().saturating_sub(wifi::RETENTION_MS))],
         )?;
+        self.0.execute("DELETE FROM airtime WHERE t<?", [cutoff])?;
+        self.0.execute("DELETE FROM uplinks WHERE t<?", [cutoff])?;
         self.0.execute("DELETE FROM events WHERE t<?", [cutoff])?;
         self.0.execute("DELETE FROM frames WHERE t<?", [cutoff])?;
         Ok(())
     }
+    #[cfg(test)]
     pub fn save_wifi(&self, w: &wifi::Window) -> Result<()> {
-        self.0.execute(
+        self.save_tracked_wifi(w, None)
+    }
+    pub fn save_tracked_wifi(
+        &self,
+        w: &wifi::Window,
+        links: Option<&wifi::roaming::Uplinks>,
+    ) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO wifi VALUES(?,?,?)",
             params![w.at, w.rx, serde_json::to_string(w)?],
         )?;
+        w.record_history(&tx)?;
+        if let Some(links) = links {
+            links.save(&tx, w)?;
+        }
+        tx.commit()?;
         Ok(())
     }
     pub fn wifi(&self, after: u64) -> Result<Vec<String>> {
@@ -69,10 +89,15 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     pub fn save_audio(&self, w: &audio::Interval) -> Result<()> {
-        self.0.execute(
+        let tx = self.0.unchecked_transaction()?;
+        if tx.execute(
             "INSERT INTO audio_counts(t,ms,tx,ack) VALUES(?,?,?,?) ON CONFLICT(t) DO NOTHING",
             params![w.at, w.ms, w.tx, w.ack],
-        )?;
+        )? == 1
+        {
+            airtime::record_audio(&tx, w)?;
+        }
+        tx.commit()?;
         Ok(())
     }
     pub fn audio_counts(&self, after: u64, before: u64) -> Result<Value> {
@@ -95,13 +120,16 @@ impl Store {
         // the true sample time in the payload and disambiguate only the key.
         let data = serde_json::to_string(w)?;
         let mut key = w.at;
-        while self.0.execute(
+        let tx = self.0.transaction()?;
+        while tx.execute(
             "INSERT INTO listens VALUES(?,?) ON CONFLICT(t) DO NOTHING",
             params![key, data],
         )? == 0
         {
             key += 1;
         }
+        airtime::record_listen(&tx, w)?;
+        tx.commit()?;
         Ok(())
     }
     pub fn listens(&self, after: u64) -> Result<Vec<talkers::Window>> {

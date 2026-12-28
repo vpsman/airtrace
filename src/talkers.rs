@@ -119,6 +119,9 @@ pub struct Window {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel26: Option<bool>,
     pub at: u64,
+    // Written directly to the hourly summary, never needed for mesh replay.
+    #[serde(skip)]
+    pub airtime_us: BTreeMap<String, u64>,
     pub counts: BTreeMap<String, (usize, u64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub identity: BTreeMap<String, String>,
@@ -180,15 +183,17 @@ fn listen(a: &App, receiver: &Receiver, mhz: u16, ms: u64) -> Result<Window> {
         s.read_exact(&mut raw[previous..end])?;
         let hits = decode::batch(mhz, &raw[..end], previous, end == raw.len());
         previous = end;
-        for (i, id, meta, peer) in hits {
+        for hit in hits {
+            let (id, meta, peer) = hit.address;
             let ble = id.contains(':');
             if !ble && win.channel26 == Some(false) {
                 continue;
             }
-            let t = at + i as u64 / 4000;
+            let t = at + hit.offset as u64 / 4000;
             let v = win.counts.entry(id.clone()).or_default();
             v.0 += 1;
             v.1 = t;
+            *win.airtime_us.entry(id.clone()).or_default() += hit.us;
             if meta.is_some() {
                 let mut slot = win.identity.remove(&id);
                 merge(&mut slot, meta.as_deref(), ble);
@@ -347,15 +352,18 @@ pub async fn report(State(a): State<Shared>, Query(p): Query<QueryOptions>) -> W
     result["audio_configured"] = json!(audio_configured);
     if let Some(cfg) = &a.cfg.wifi {
         let data = a.db.lock().unwrap().wifi(after).map_err(fail)?;
+        // Cleanup may have run since the request began. Bound name visibility
+        // by the retention edge at read time without shortening frame counts.
+        let read_at = crate::now();
         let windows = data
             .iter()
             .map(|s| serde_json::from_str::<wifi::Window>(s))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| fail(e.into()))?;
         let wifi = wifi::summarize(
-            windows.iter().filter(|w| cfg.channels.contains(&w.ch)),
-            now,
-            false,
+            windows.iter(),
+            read_at,
+            wifi::Period::History(after, cfg),
             result["senders"].as_array_mut().unwrap(),
         );
         result["wifi"] = wifi;

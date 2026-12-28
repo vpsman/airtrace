@@ -64,14 +64,14 @@ function createDemo() {
     { activity: 25, id: "02:00:00:00:00:03", wifi: "ap", ssid: "Garden Wi-Fi", channel: 1, mhz: 2412 },
     { activity: 6, id: "02:00:00:00:00:04", wifi: "client", channel: 1, mhz: 2412 },
     { activity: 12, id: "02:00:00:00:00:05", wifi: "ap", ssid: "Guest", channel: 1, mhz: 2412 },
-    { activity: 28, id: "A132/8273", channel: 15, mhz: 2425 },
-    { activity: 5, id: "A132/313C", channel: 15, mhz: 2425 },
-    { activity: 9, id: "A132/12AB", channel: 15, mhz: 2425 },
-    { activity: 11, id: "A132/0000", channel: 15, mhz: 2425 },
-    { activity: 39, id: "DE:00:00:00:00:01", channel: 0, mhz: 2402 },
-    { activity: 18, id: "DE:00:00:00:00:02", channel: 0, mhz: 2426 },
-    { activity: 15, id: "DE:00:00:00:00:03", channel: 0, mhz: 2480, meta: "Kitchen speaker" },
-    { activity: 8, id: "DE:00:00:00:00:04", channel: 0, mhz: 2402 },
+    { activity: 28, id: "A132/8273", frameUs: 3040, channel: 15, mhz: 2425 },
+    { activity: 5, id: "A132/313C", frameUs: 1280, channel: 15, mhz: 2425 },
+    { activity: 9, id: "A132/12AB", frameUs: 2048, channel: 15, mhz: 2425 },
+    { activity: 11, id: "A132/0000", frameUs: 3328, channel: 15, mhz: 2425 },
+    { activity: 39, id: "DE:00:00:00:00:01", frameUs: 312, channel: 0, mhz: 2402 },
+    { activity: 18, id: "DE:00:00:00:00:02", frameUs: 216, channel: 0, mhz: 2426 },
+    { activity: 15, id: "DE:00:00:00:00:03", frameUs: 296, channel: 0, mhz: 2480, meta: "Kitchen speaker" },
+    { activity: 8, id: "DE:00:00:00:00:04", frameUs: 192, channel: 0, mhz: 2402 },
     { activity: 14, id: "02:00:00:00:00:06", wifi: "client", channel: 6, mhz: 2437 },
     { activity: 4, id: "02:00:00:00:00:07", wifi: "client", channel: 1, mhz: 2412 },
   ];
@@ -80,7 +80,7 @@ function createDemo() {
     const second = Math.floor(now / 1000);
     // Each station repeats a different pattern over 97 seconds. Count full
     // repeats in one pass, including for the 24-hour rankings.
-    const senders = stations.map(({ activity, ...station }, i) => {
+    const senders = stations.map(({ activity, frameUs, ...station }, i) => {
       const history = [];
       let count = 0,
         windows = 0,
@@ -219,7 +219,58 @@ function createDemo() {
       bins: state.map((r, i) => frame(r.start + scan).rows[i].bins.slice(0, r.progress)),
     };
   }
-  function read(path, { before = Date.now(), after = 0, minutes = 60 }) {
+  // Build each hour from its absolute index so the same hours agree across periods.
+  function airtime(now, days) {
+    const hour = 3600000, hours = days * 24;
+    const start = Math.floor(now / hour) * hour - (hours - 1) * hour;
+    const step = [1, 2, 3, 4, 6, 8, 12, 24].find((h) => hours <= 48 * h) * hour;
+    const origin = Math.floor(start / step) * step;
+    const size = Math.floor((now - origin) / step) + 1;
+    const coverage = [], senders = [];
+    const devices = [
+      ...stations,
+      { id: "tx", channel: 0, audio: "tx", activity: 800 },
+      { id: "rx", channel: 0, audio: "rx", activity: 690 },
+    ];
+    devices.forEach(({ activity, id, channel, wifi, ssid, audio, meta, frameUs = wifi === "ap" ? 1280 : wifi ? 416 : 0 }, i) => {
+      const band = audio ? "audio" : wifi ? "wifi" : channel ? "zigbee" : "ble";
+      const r = { id, band, channel, wifi, ssid, audio, meta, series: {}, count: 0, us: 0, ms: 0 };
+      const sample = { band, channel, ms: Array(size).fill(0) };
+      if (!coverage.some((c) => c.band === band && c.channel === channel)) coverage.push(sample);
+      for (let h = 0; h < hours; h++) {
+        const at = start + h * hour, slot = Math.floor((at - origin) / step);
+        const t = at / hour;
+        const ms = Math.floor(Math.min(hour, now - at) * (audio ? 1 : wifi ? 0.04 : channel ? 0.12 : 0.18));
+        const cycle = (1 + Math.sin(t * Math.PI / 12 + (audio ? 0 : i * 2))) / 2;
+        const burst = !audio && ((t * (i + 11) + 13 * i) % 43) < 4 ? 2.4 : 0;
+        const frames = Math.floor(ms / 1000 * (activity / (audio ? 1 : 8)) * (0.28 + cycle + burst));
+        const pair = (r.series[slot] ??= [0, 0]);
+        pair[0] += frames;
+        pair[1] += frameUs * frames;
+        r.count += frames;
+        r.us += frameUs * frames;
+        sample.ms[slot] += ms;
+        r.ms += ms;
+        if (frames) r.last = Math.min(now, at + hour) - (i + 1) * 1300;
+      }
+      if (wifi) {
+        r.timed = r.count;
+        r.timed_ms = r.ms;
+        r.timed_channel = channel;
+        sample.timed_ms = sample.ms;
+      }
+      if (!frameUs) r.us = null;
+      senders.push(r);
+    });
+    // The simulated clients stay on their assigned radio for this history.
+    for (const radio of senders.filter(r => r.wifi === "ap")) {
+      radio.clients = Object.fromEntries(senders
+        .filter(c => c.wifi === "client" && profile.networks.UniFi.links[c.id].bssid === radio.id)
+        .map(c => [c.id, c]));
+    }
+    return { start, origin, now, step, size, coverage, senders };
+  }
+  function read(path, { days, before = Date.now(), after = 0, minutes = 60 }) {
     const now = Date.now(),
       last = Math.floor(now / step) * step;
     const first = last - 86400000;
@@ -249,6 +300,8 @@ function createDemo() {
       }
       case "devices":
         return { enabled: true, devices: [], audio: audioAt(now) };
+      case "airtime":
+        return airtime(now, days);
       case "talkers":
         return {
           ...traffic(now, +minutes),

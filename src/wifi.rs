@@ -7,6 +7,9 @@ use std::{
     net::TcpStream,
 };
 
+const DWELL_MS: u16 = 400;
+pub const RETENTION_MS: u64 = 86_400_000;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -67,6 +70,10 @@ pub struct Window {
     pub ch: u8,
     ms: u16,
     dropped: u16,
+    #[serde(skip)]
+    timing: bool,
+    #[serde(skip)]
+    timing_errors: u16,
     rows: Vec<Entry>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -77,11 +84,49 @@ struct Entry {
     beacons: u16,
     retries: u16,
     offset: u16,
+    // Persist timing only in the hourly totals.
+    #[serde(skip)]
+    timed: u16,
+    #[serde(skip)]
+    us: u32,
     // None means there was no usable beacon. Empty means explicitly hidden.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ssid: Option<String>,
     #[serde(skip)]
     bssid: Option<String>,
+}
+
+impl Window {
+    // Dropping a channel from the plan must not bring an old SSID back.
+    // Retain only hidden markers from that channel for name resolution.
+    fn report_rows(&self, selected: bool) -> impl Iterator<Item = &Entry> {
+        self.rows
+            .iter()
+            .filter(move |r| selected || r.ssid.as_deref() == Some(""))
+    }
+
+    pub fn record_history(&self, db: &rusqlite::Connection) -> Result<()> {
+        let sample = airtime::Sample::wifi(
+            db,
+            self.at,
+            self.ch,
+            self.ms,
+            self.timing,
+            self.dropped,
+            self.timing_errors,
+        )?;
+        for row in &self.rows {
+            sample.add(
+                if row.ap { "ap" } else { "client" },
+                &row.id,
+                u64::from(row.data) + u64::from(row.beacons),
+                row.us.into(),
+                self.at + u64::from(row.offset),
+                Some(&row.timed.to_string()),
+            )?;
+        }
+        Ok(())
+    }
 }
 
 fn mac(bytes: &[u8]) -> String {
@@ -91,12 +136,21 @@ fn mac(bytes: &[u8]) -> String {
         .collect::<Vec<_>>()
         .join(":")
 }
+// v6 echoes the timing bit in the channel field. Keep each inventory
+// mode's marker and validation, including for batched replies.
+fn wire_channel(ch: u8, timing: bool) -> u8 {
+    if timing {
+        ch | 0x80
+    } else {
+        ch
+    }
+}
 fn word(b: &[u8], i: usize) -> u16 {
     u16::from_be_bytes([b[i], b[i + 1]])
 }
 #[cfg(test)]
 fn decode(s: &mut impl Read, rx: usize, ch: u8) -> Result<Window> {
-    decode_report(s, rx, ch, None, false)
+    decode_report(s, rx, ch, None, false, false)
 }
 fn decode_report(
     s: &mut impl Read,
@@ -104,6 +158,7 @@ fn decode_report(
     ch: u8,
     scope: Option<&roaming::Scope>,
     discover: bool,
+    timing: bool,
 ) -> Result<Window> {
     let mut buf = [0; 1440];
     s.read_exact(&mut buf[..12])?;
@@ -139,7 +194,7 @@ fn decode_report(
     let ms = word(&buf, 10);
     let count = word(&buf, 12);
     ensure!(
-        word(&buf, 8) == ch as u16 && ms == 400 && count <= 80,
+        word(&buf, 8) == u16::from(wire_channel(ch, timing)) && ms == DWELL_MS && count <= 80,
         "Invalid Wi-Fi report"
     );
     let mut w = Window {
@@ -148,6 +203,8 @@ fn decode_report(
         ch,
         ms,
         dropped: word(&buf, 14),
+        timing,
+        timing_errors: 0,
         rows: Vec::new(),
     };
     for _ in 0..count {
@@ -168,6 +225,24 @@ fn decode_report(
                 && (buf[6] == 1 || beacons == 0),
             "Invalid Wi-Fi counters"
         );
+        let (timed, us) = if timing {
+            s.read_exact(&mut buf[16..22])?;
+            let timed = word(&buf, 16);
+            let us = u32::from_be_bytes(buf[18..22].try_into().unwrap());
+            // The timing record is fixed-width. Discard an impossible
+            // estimate locally, preserving valid counts and subsequent rows.
+            if u32::from(timed) <= frames
+                && (u32::from(timed)..=u32::from(timed) * 33_000).contains(&us)
+                && us <= 500_000
+            {
+                (timed, us)
+            } else {
+                w.timing_errors += 1;
+                (0, 0)
+            }
+        } else {
+            (0, 0)
+        };
         let id = mac(&buf[..6]);
         let mut bssid = None;
         let ssid = match buf[7] {
@@ -220,6 +295,8 @@ fn decode_report(
             beacons,
             retries,
             offset,
+            timed,
+            us,
         });
     }
     Ok(w)
@@ -253,7 +330,7 @@ pub fn collect_channels(
     for (index, &ch) in channels.iter().enumerate() {
         let first = r.wifi_batch && index == 0 && channels.len() > 1;
         state.lock().unwrap().tuning = Some(2407 + 5 * ch as u16);
-        let sample = |s: &mut TcpStream, prefix: bool| -> Result<Window> {
+        let sample = |s: &mut TcpStream, prefix: bool| -> Result<_> {
             // Tracking may have stopped or changed while a failed batch was in flight.
             let scope = roaming::current(a);
             let discover = cfg.discover_receivers.contains(&r.name)
@@ -263,20 +340,22 @@ pub fn collect_channels(
             if prefix {
                 request.extend([0xe8, 0, 0, 0, channels.len() as u8]);
             }
+            let channel = wire_channel(ch, r.wifi_airtime);
             if let Some(scope) = &scope {
-                scope.send(&mut request, ch, discover)?;
+                scope.send(&mut request, channel, discover)?;
             } else {
-                request.extend([if cfg.broadcast_names { 0xe3 } else { 0xe2 }, 0, 0, 0, ch]);
+                request.extend([
+                    if cfg.broadcast_names { 0xe3 } else { 0xe2 },
+                    0,
+                    0,
+                    0,
+                    channel,
+                ]);
             }
             s.write_all(&request)?;
-            let mut w = decode_report(s, i, ch, scope.as_deref(), discover)?;
-            if let Some(scope) = scope {
-                roaming::record(a, &scope, &w);
-                for row in &mut w.rows {
-                    row.bssid = None;
-                }
-            }
-            Ok(w)
+            let mut w = decode_report(s, i, ch, scope.as_deref(), discover, r.wifi_airtime)?;
+            let links = scope.and_then(|scope| roaming::record(a, scope, &mut w));
+            Ok((w, links))
         };
         let result = (|| {
             if first || stream.is_some() {
@@ -296,7 +375,20 @@ pub fn collect_channels(
             sample(&mut connect(r.address)?, false)
         })();
         state.lock().unwrap().finish_window(result.is_ok());
-        let w = result.map_err(|e| anyhow::anyhow!("Wi-Fi ch {ch} · {e}"))?;
+        let (w, links) = result.map_err(|e| {
+            // Older firmware closes after the header. Unread inventory bytes
+            // can turn that close into a reset instead of an orderly EOF.
+            use std::io::ErrorKind::{ConnectionReset, UnexpectedEof};
+            let possible_mismatch = e
+                .downcast_ref::<std::io::Error>()
+                .is_none_or(|err| matches!(err.kind(), UnexpectedEof | ConnectionReset));
+            let hint = if r.wifi_airtime && possible_mismatch {
+                " · check for Wi-Fi counter firmware v6 when using wifi_airtime"
+            } else {
+                ""
+            };
+            anyhow::anyhow!("Wi-Fi ch {ch} · {e}{hint}")
+        })?;
         let mut live = a.live.lock().unwrap();
         while live.wifi.len() >= 512
             || live
@@ -304,13 +396,97 @@ pub fn collect_channels(
                 .front()
                 .is_some_and(|x| x.at + live::SENDER_MS < w.at)
         {
-            live.wifi.pop_front();
+            // Capacity eviction can precede the normal five-minute expiry.
+            let removed = live.wifi.pop_front().unwrap();
+            live.wifi_cutoff = live.wifi_cutoff.max(removed.at + 1);
         }
         live.wifi.push_back(Arc::new(w.clone()));
         drop(live);
-        submit(tx, Recording::Wifi(w));
+        submit(tx, Recording::Wifi(w, links));
     }
     Ok(())
+}
+
+// A report contains the last frame offset, not the beacon time. Rank a
+// hidden window at its last millisecond and a public one at its start.
+// This also makes a hidden observation win a one-millisecond overlap.
+#[derive(Default)]
+struct Broadcast {
+    latest: Option<(u64, String)>,
+}
+
+impl Broadcast {
+    fn observe(&mut self, w: &Window, r: &Entry) {
+        let Some(name) = &r.ssid else { return };
+        if !r.ap || r.beacons == 0 {
+            return;
+        }
+        let at = if name.is_empty() {
+            w.at.saturating_add(u64::from(w.ms.saturating_sub(1)))
+        } else {
+            w.at
+        };
+        if self
+            .latest
+            .as_ref()
+            .is_none_or(|(seen, old)| at > *seen || (at == *seen && name < old))
+        {
+            self.latest = Some((at, name.clone()));
+        }
+    }
+
+    fn visible_since(self, from: u64) -> Option<String> {
+        self.latest
+            .and_then(|(at, name)| (at >= from || name.is_empty()).then_some(name))
+    }
+}
+
+// The last window discarded by cleanup can still overlap the first
+// 399 ms retained. Only trust public names beyond that uncertain edge.
+fn safe_start(cutoff: u64) -> u64 {
+    if cutoff == 0 {
+        0
+    } else {
+        cutoff.saturating_add(u64::from(DWELL_MS - 1))
+    }
+}
+
+// Resolve only the APs in this report. Keep SSIDs in short-lived Wi-Fi
+// windows, never in the hourly history. A hidden beacon supersedes a name.
+pub fn broadcast_names<'a>(
+    db: &rusqlite::Connection,
+    cfg: &Settings,
+    start: u64,
+    now: u64,
+    aps: impl Iterator<Item = &'a str>,
+) -> Result<BTreeMap<&'a str, String>> {
+    let mut latest: BTreeMap<_, _> = aps.map(|id| (id, Broadcast::default())).collect();
+    if !cfg.broadcast_names || latest.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut stmt = db
+        .prepare("SELECT data FROM wifi WHERE t BETWEEN ? AND ? AND instr(data, '\"ssid\"') > 0")?;
+    // Include hidden windows crossing the report boundary. A public
+    // name from before the report cannot pass the visibility check.
+    let retained = now.saturating_sub(RETENTION_MS);
+    let from = start.max(safe_start(retained));
+    let mut rows = stmt.query([from.saturating_sub(u64::from(DWELL_MS - 1)), now])?;
+    while let Some(row) = rows.next()? {
+        let w: Window = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        for r in w.report_rows(cfg.channels.contains(&w.ch)) {
+            if let Some(name) = latest.get_mut(r.id.as_str()) {
+                name.observe(&w, r);
+            }
+        }
+    }
+    Ok(latest
+        .into_iter()
+        .filter_map(|(id, name)| {
+            name.visible_since(from)
+                .filter(|s| !s.is_empty())
+                .map(|s| (id, s))
+        })
+        .collect())
 }
 
 #[derive(Default)]
@@ -320,38 +496,57 @@ struct Totals {
     retries: u64,
     windows: u64,
     last: u64,
-    name: Option<(u64, String)>,
+    name: Broadcast,
     channels: BTreeMap<u8, u64>,
     older_channels: BTreeMap<u8, u64>,
     history: BTreeMap<u64, u64>,
 }
+pub enum Period<'a> {
+    Live(u64),                  // Earliest retained window after queue eviction.
+    History(u64, &'a Settings), // Start of the requested interval and current plan.
+}
+
 pub fn summarize<'a>(
     windows: impl Iterator<Item = &'a Window>,
     t: u64,
-    live: bool,
+    period: Period<'_>,
     out: &mut Vec<Value>,
 ) -> Value {
+    let (plan, from) = match period {
+        Period::Live(cutoff) => (
+            None,
+            safe_start(cutoff.max(t.saturating_sub(live::SENDER_MS - 1))),
+        ),
+        Period::History(start, cfg) => (
+            Some(cfg),
+            safe_start(start.max(t.saturating_sub(RETENTION_MS))),
+        ),
+    };
+    let live = plan.is_none();
+    let names = plan.is_none_or(|cfg| cfg.broadcast_names);
     let mut coverage = BTreeMap::<u8, u64>::new();
     let mut dropped = 0u64;
     let mut totals = BTreeMap::<(bool, &str), Totals>::new();
     for w in windows {
+        let selected = plan.is_none_or(|cfg| cfg.channels.contains(&w.ch));
         let active = !live || t.saturating_sub(w.at) < live::ACTIVITY_MS;
-        if active {
+        if selected && active {
             *coverage.entry(w.ch).or_default() += w.ms as u64;
             dropped += w.dropped as u64;
         }
-        for r in &w.rows {
+        for r in w.report_rows(selected) {
             let last = w.at + r.offset as u64;
             if live && t.saturating_sub(last) >= live::SENDER_MS {
                 continue;
             }
             let v = totals.entry((r.ap, &r.id)).or_default();
-            v.last = v.last.max(last);
-            if let Some(name) = &r.ssid {
-                if v.name.as_ref().is_none_or(|(seen, _)| last >= *seen) {
-                    v.name = Some((last, name.clone()));
-                }
+            if names {
+                v.name.observe(w, r);
             }
+            if !selected {
+                continue;
+            }
+            v.last = v.last.max(last);
             let count = r.data as u64 + r.beacons as u64;
             if !active {
                 *v.older_channels.entry(w.ch).or_default() += count;
@@ -374,13 +569,15 @@ pub fn summarize<'a>(
         } else {
             &v.channels
         };
-        let ch = *channels.iter().max_by_key(|(_, n)| *n).unwrap().0;
+        let Some((&ch, _)) = channels.iter().max_by_key(|(_, n)| *n) else {
+            continue; // Only hidden markers from disabled channels.
+        };
         // One identity across tunings. Include quiet windows on every channel
         // where this transmitter was actually heard.
         let ms: u64 = v.channels.keys().map(|k| coverage[k]).sum();
         out.push(
             json!({"id":id,"wifi":if ap{"ap"}else{"client"},"channel":ch,"mhz":2407+5*ch as u16,
-            "ssid":v.name.map(|(_,s)|s),
+            "ssid":v.name.visible_since(from),
             "ms":ms,"count":v.data+v.beacons,"data":v.data,"beacons":v.beacons,"retries":v.retries,
             "windows":v.windows,"last":v.last,"history":v.history.into_iter().collect::<Vec<_>>()}),
         );
@@ -405,6 +602,42 @@ mod tests {
         assert_eq!(w.rows[0].data, 2);
     }
     #[test]
+    fn timing_requires_a_matching_flag_and_preserves_counts_on_bad_estimates() {
+        let mut input = b"RTL0........AT-WIFI2".to_vec();
+        input.extend([0, 0x86, 1, 144, 0, 1, 0, 0]);
+        input.extend([2, 0, 0, 0, 0, 1, 1, 4, 0, 2, 0, 1, 0, 0, 0, 33]);
+        let report = |n: u16, us: u32| {
+            let mut bytes = input.clone();
+            bytes.extend(n.to_be_bytes());
+            bytes.extend(us.to_be_bytes());
+            bytes.extend(b"Test");
+            bytes
+        };
+        let timed = |b: &[u8]| decode_report(&mut &b[..], 0, 6, None, false, true);
+        let mut valid = report(2, 2000);
+        let w = timed(&valid).unwrap();
+        assert!(w.timing);
+        assert_eq!((w.rows[0].timed, w.rows[0].us), (2, 2000));
+        assert_eq!(w.rows[0].ssid.as_deref(), Some("Test"));
+        assert!(timed(&report(0, 0)).is_ok());
+        for (n, us) in [(4, 100), (1, 0), (0, 99), (1, 40000)] {
+            let mut mixed = report(n, us);
+            mixed[25] = 2;
+            mixed.extend_from_slice(&valid[28..]);
+            mixed[55] = 2;
+            let w = timed(&mixed).unwrap();
+            assert_eq!(w.timing_errors, 1);
+            assert_eq!((w.rows[0].timed, w.rows[0].us), (0, 0));
+            assert_eq!((w.rows[0].data, w.rows[0].beacons), (2, 1));
+            assert_eq!((w.rows[1].timed, w.rows[1].us), (2, 2000));
+        }
+        assert!(timed(&valid[..49]).is_err());
+        assert!(decode(&mut valid.as_slice(), 0, 6).is_err());
+        valid[21] = 6;
+        assert!(timed(&valid).is_err());
+    }
+
+    #[test]
     fn broadcast_hidden_missing_and_invalid_names() {
         let report = |role, beacons, len, tail: &[u8]| {
             let mut b = b"RTL0........AT-WIFI2".to_vec();
@@ -425,15 +658,90 @@ mod tests {
         let mut hidden = report(1, 1, 255, b"").unwrap();
         let mut missing = report(1, 0, 0, b"").unwrap();
         w.at = 1;
+        w.rows[0].offset = 390; // Later data does not make the named beacon newer.
         hidden.at = 2;
+        hidden.rx = 1;
         missing.at = 3;
         let mut out = vec![];
-        summarize([&missing, &hidden, &w].into_iter(), 100, true, &mut out);
+        summarize(
+            [&missing, &hidden, &w].into_iter(),
+            500,
+            Period::Live(0),
+            &mut out,
+        );
         assert_eq!(out[0]["ssid"], "");
         assert_eq!(out[0]["count"], 8);
+        // A recently evicted hidden window might still overlap this report.
+        w.at = 400;
+        let cfg = toml::from_str("channels=[6]\nbroadcast_names=true").unwrap();
+        for period in [Period::Live(2), Period::History(2, &cfg)] {
+            out.clear();
+            summarize([&w].into_iter(), 900, period, &mut out);
+            assert!(out[0]["ssid"].is_null());
+            assert_eq!(out[0]["count"], 3);
+        }
+        out.clear();
+        summarize([&w].into_iter(), 900, Period::Live(1), &mut out);
+        assert_eq!(out[0]["ssid"], "Test");
+        // A 24-hour Devices request can wait for cleanup before reading Wi-Fi.
+        // A hidden window at 100 could have overlapped the remaining name.
+        w.at = 450;
+        out.clear();
+        summarize(
+            [&w].into_iter(),
+            RETENTION_MS + 250,
+            Period::History(0, &cfg),
+            &mut out,
+        );
+        assert!(out[0]["ssid"].is_null());
+        assert_eq!(out[0]["count"], 3);
         let old = serde_json::to_string(&missing).unwrap();
         assert!(!old.contains("ssid"));
         assert!(serde_json::from_str::<Window>(&old).is_ok());
+    }
+
+    #[test]
+    fn changing_channels_keeps_hidden_markers_but_excludes_disabled_activity() {
+        let window = |at: u64, ch: u8, ssid: &str| -> Window {
+            serde_json::from_value(json!({
+                "at":at, "rx":0, "ch":ch, "ms":400, "dropped":2,
+                "rows":[{"id":"02:00:00:00:00:01","ap":true,"data":0,
+                    "beacons":1,"retries":0,"offset":10,"ssid":ssid}]
+            }))
+            .unwrap()
+        };
+        let public = window(1000, 1, "Public");
+        let hidden = window(2000, 6, "");
+        let other = window(3000, 6, "Off plan");
+        let mut cfg: Settings = toml::from_str("channels=[1]\nbroadcast_names=true").unwrap();
+        let mut out = vec![];
+        let coverage = summarize(
+            [&other, &hidden, &public].into_iter(),
+            4000,
+            Period::History(0, &cfg),
+            &mut out,
+        );
+        assert_eq!(coverage, json!({"coverage":{"1":400},"dropped":2}));
+        assert_eq!(out[0]["ssid"], "");
+        assert_eq!(out[0]["count"], 1);
+        assert_eq!(out[0]["last"], 1010);
+        out.clear();
+        summarize(
+            [&hidden].into_iter(),
+            4000,
+            Period::History(0, &cfg),
+            &mut out,
+        );
+        assert!(out.is_empty());
+        cfg.broadcast_names = false;
+        summarize(
+            [&public].into_iter(),
+            4000,
+            Period::History(0, &cfg),
+            &mut out,
+        );
+        assert!(out[0]["ssid"].is_null());
+        assert_eq!(out[0]["count"], 1);
     }
 
     #[test]
@@ -444,6 +752,8 @@ mod tests {
             ch: 1,
             ms: 400,
             dropped: 2,
+            timing: false,
+            timing_errors: 0,
             rows: vec![],
         };
         let quiet = w.clone();
@@ -455,6 +765,8 @@ mod tests {
                 beacons: if ap { 4 } else { 0 },
                 retries: 1,
                 offset: 300,
+                us: 0,
+                timed: 0,
                 ssid: None,
                 bssid: None,
             });
@@ -463,7 +775,12 @@ mod tests {
         b.rx = 1;
         b.ch = 6;
         let mut out = Vec::new();
-        let summary = summarize([&w, &b, &quiet].into_iter(), 2200, true, &mut out);
+        let summary = summarize(
+            [&w, &b, &quiet].into_iter(),
+            2200,
+            Period::Live(0),
+            &mut out,
+        );
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["wifi"], "client");
         assert_eq!(out[0]["count"], 6);
@@ -473,7 +790,7 @@ mod tests {
         assert_eq!(summary["dropped"], 6);
 
         out.clear();
-        let summary = summarize([&w].into_iter(), 301_299, true, &mut out);
+        let summary = summarize([&w].into_iter(), 301_299, Period::Live(0), &mut out);
         assert_eq!(out.len(), 2);
         assert_eq!(summary, json!({"coverage":{}, "dropped":0}));
         for row in &out {
@@ -484,9 +801,15 @@ mod tests {
             assert_eq!(row["history"], json!([]));
         }
         out.clear();
-        summarize([&w].into_iter(), 301_300, true, &mut out);
+        summarize([&w].into_iter(), 301_300, Period::Live(0), &mut out);
         assert!(out.is_empty());
-        summarize([&w].into_iter(), 301_300, false, &mut out);
+        let cfg = toml::from_str("channels=[1]").unwrap();
+        summarize(
+            [&w].into_iter(),
+            301_300,
+            Period::History(0, &cfg),
+            &mut out,
+        );
         assert_eq!(out[1]["count"], 7);
 
         // One frame on a later tuning should not determine a quiet AP's channel.
@@ -495,7 +818,7 @@ mod tests {
         b.rows[0].data = 1;
         for (now, channel, count) in [(3000, 1, 8), (61_500, 6, 1), (63_000, 1, 0)] {
             out.clear();
-            summarize([&w, &b].into_iter(), now, true, &mut out);
+            summarize([&w, &b].into_iter(), now, Period::Live(0), &mut out);
             assert_eq!(out[1]["last"], 2300);
             assert_eq!(out[1]["channel"], channel);
             assert_eq!(out[1]["count"], count);

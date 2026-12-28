@@ -1,6 +1,12 @@
 //! Decode hard differential decisions. Return link addresses and public identity fields of
 //! checksum-verified frames. No payloads or decryption.
-pub type Hit = (usize, String, Option<String>, Option<u16>);
+// Sample offset, identity, and complete on-air frame duration in µs.
+#[derive(Debug, PartialEq)]
+pub struct Hit {
+    pub offset: usize,
+    pub address: Address,
+    pub us: u64,
+}
 type Address = (String, Option<String>, Option<u16>);
 fn scan(mhz: u16, data: &[u8]) -> Vec<Hit> {
     let bits: Vec<u8> = data
@@ -115,7 +121,7 @@ fn symbol(bits: &[u8], idx: usize) -> Option<u32> {
             .fold(0u32, |w, &b| (w << 1) | b as u32),
     )
 }
-fn frame(bits: &[u8], start: usize, inv: u32) -> Option<Address> {
+fn frame(bits: &[u8], start: usize, inv: u32) -> Option<(Address, u64)> {
     let mut data = [0u8; 128];
     for n in 0..256 {
         let w = symbol(bits, start + n * 64)? ^ inv;
@@ -128,7 +134,8 @@ fn frame(bits: &[u8], start: usize, inv: u32) -> Option<Address> {
             return None;
         }
         if n % 2 == 1 && n / 2 == data[0] as usize {
-            return mac(&data[1..=n / 2]);
+            // 250 kb/s. Four preamble octets, SFD and PHR precede the PSDU (with FCS).
+            return Some((mac(&data[1..=n / 2])?, (6 + u64::from(data[0])) * 32));
         }
     }
     None
@@ -153,8 +160,12 @@ fn zigbee(bits: &[u8], out: &mut Vec<Hit>) {
         {
             continue;
         }
-        if let Some((id, meta, peer)) = frame(bits, i + 2, inv) {
-            out.push((i, id, meta, peer));
+        if let Some((address, us)) = frame(bits, i + 2, inv) {
+            out.push(Hit {
+                offset: i,
+                address,
+                us,
+            });
             ignore = i + 128
         }
     }
@@ -171,7 +182,7 @@ fn crc24(data: &[u8]) -> u32 {
     }
     reg
 }
-fn advert(bits: &[u8], channel: u8, inv: u8) -> Option<Address> {
+fn advert(bits: &[u8], channel: u8, inv: u8) -> Option<(Address, u64)> {
     let mut state = channel | 64;
     let mut p = [0u8; 42];
     for i in 0..42 {
@@ -193,14 +204,18 @@ fn advert(bits: &[u8], channel: u8, inv: u8) -> Option<Address> {
                 local_name(&p[8..i - 2])
             };
             return Some((
-                p[2..8]
-                    .iter()
-                    .rev()
-                    .map(|b| format!("{b:02X}"))
-                    .collect::<Vec<_>>()
-                    .join(":"),
-                name,
-                None,
+                (
+                    p[2..8]
+                        .iter()
+                        .rev()
+                        .map(|b| format!("{b:02X}"))
+                        .collect::<Vec<_>>()
+                        .join(":"),
+                    name,
+                    None,
+                ),
+                // LE 1M. Preamble, access address, two-byte header, payload and CRC.
+                (10 + u64::from(p[1])) * 8,
             ));
         }
     }
@@ -219,11 +234,15 @@ fn bluetooth(bits: &[u8], ch: u8, out: &mut Vec<Hit>) {
         if (3..=29).contains(&d) {
             continue;
         }
-        if let Some((id, meta, peer)) = bits
+        if let Some((address, us)) = bits
             .get(i + 4..)
             .and_then(|s| advert(s, ch, u8::from(d > 16)))
         {
-            out.push((i, id, meta, peer));
+            out.push(Hit {
+                offset: i,
+                address,
+                us,
+            });
             ignore = i + 128;
         }
     }
@@ -314,11 +333,9 @@ pub fn batch(mhz: u16, data: &[u8], previous: usize, finished: bool) -> Vec<Hit>
     let base = lo.saturating_sub(64);
     scan(mhz, &data[base..])
         .into_iter()
-        .filter_map(|(t, id, meta, peer)| {
-            let pos = t + base * 8;
-            (lo * 8..hi * 8)
-                .contains(&pos)
-                .then_some((pos, id, meta, peer))
+        .filter_map(|mut hit| {
+            hit.offset += base * 8;
+            (lo * 8..hi * 8).contains(&hit.offset).then_some(hit)
         })
         .collect()
 }
@@ -376,6 +393,7 @@ mod tests {
         stream.extend([0; 8]);
         let ok = scan(2402, &bytes(&stream));
         assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].us, 128);
         let packet = bytes(&stream);
         // A delimiter in either chunk, in the overlap or exactly on its edge.
         for pos in [100, 47439, 47440, 49981, 50000, 50100] {
@@ -386,7 +404,7 @@ mod tests {
             assert_eq!(hits, scan(2402, &data));
             assert_eq!(hits.len(), 1);
         }
-        assert_eq!(ok[0].1, "06:05:04:03:02:01");
+        assert_eq!(ok[0].address.0, "06:05:04:03:02:01");
         assert!(scan(2426, &bytes(&stream)).is_empty());
         for b in &mut stream[250..254] {
             *b ^= 1
@@ -425,8 +443,9 @@ mod tests {
         air.extend([0; 8]);
         let good = scan(2425, &bytes(&air));
         assert_eq!(good.len(), 1);
-        assert_eq!(good[0].1, "ABCD/1234");
-        assert_eq!(good[0].3, Some(0));
+        assert_eq!(good[0].address.0, "ABCD/1234");
+        assert_eq!(good[0].address.2, Some(0));
+        assert_eq!(good[0].us, 608);
         assert!(scan(2425, &bytes(&air[..air.len() - 32])).is_empty());
         let start = air.len() - 8 - 64;
         air[start..start + 64].fill(0);

@@ -1,4 +1,5 @@
 mod activity;
+mod airtime;
 mod audio;
 mod decode;
 mod inventory;
@@ -67,6 +68,8 @@ struct Receiver {
     whole_sweeps: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     wifi_batch: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wifi_airtime: bool,
 }
 fn one_round() -> usize {
     1
@@ -160,6 +163,7 @@ fn demo_config() -> &'static Config {
                 wideband_sweeps: None,
                 whole_sweeps: false,
                 wifi_batch: false,
+                wifi_airtime: false,
                 address: ([127, 0, 0, 1], 1234 + i as u16).into(),
             })
             .collect(),
@@ -213,6 +217,7 @@ struct Health {
 }
 struct App {
     cfg: Config,
+    airtime: airtime::Cache,
     db: Mutex<Store>,
     radios: Vec<Mutex<live::Radio>>,
     broker: AtomicBool,
@@ -228,7 +233,7 @@ type Shared = Arc<App>;
 enum Recording {
     Sweep(usize, Signal, Option<audio::Snapshot>),
     Listen(talkers::Window),
-    Wifi(wifi::Window),
+    Wifi(wifi::Window, Option<wifi::roaming::Uplinks>),
 }
 type Recorder = std::sync::mpsc::SyncSender<Recording>;
 fn submit(tx: &Recorder, item: Recording) {
@@ -439,13 +444,13 @@ fn collect(a: Shared) -> Result<()> {
             }) {
                 let t = now();
                 let result = match item {
-                    Recording::Wifi(w) => {
+                    Recording::Wifi(w, links) => {
                         // Only the recorder writes observations. Keep SQLite off the radio threads.
                         let db = a.db.lock().unwrap();
                         if let Err(e) = wifi::roaming::checkpoint(&a, &db) {
                             eprintln!("Roaming checkpoint failed: {e}");
                         }
-                        db.save_wifi(&w)
+                        db.save_tracked_wifi(&w, links.filter(|l| l.current(&a)).as_ref())
                     }
                     Recording::Listen(w) => a.db.lock().unwrap().save_listen(&w),
                     Recording::Sweep(i, row, audio) => {
@@ -504,10 +509,12 @@ async fn status(State(a): State<Shared>, Query(p): Query<Params>) -> Web {
         })));
     }
     let (first, last) = a.db.lock().unwrap().bounds().map_err(fail)?;
+    let zigbee2mqtt_channel = a.devices.lock().unwrap().channel;
     Ok(Json(json!({
         "now": now(), "demo": false, "first": first, "last": last,
         "receivers": a.cfg.receiver, "health": a.health(),
         "zigbee_channels": a.cfg.talkers.as_ref().map(|t| t.channels()),
+        "zigbee2mqtt_channel": zigbee2mqtt_channel,
         "zigbee_fixed_channels": a.cfg.talkers.as_ref().map(|t| t.fixed_channels()),
         "zigbee_survey_receivers": a.cfg.talkers.as_ref().map(|t| &t.survey_receivers),
         "roaming": a.roaming.lock().unwrap().is_some(),
@@ -659,11 +666,13 @@ fn router(a: Shared) -> Router {
  .route("/",get(||async{Html(include_str!("../web/index.html").replace(" data-standalone", ""))}))
  .route("/demo.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/demo.js"))}))
  .route("/topology.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/topology.js"))}))
+ .route("/airtime.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/airtime.js"))}))
  .route("/app.css",get(||async{([(header::CONTENT_TYPE,"text/css")],include_str!("../web/app.css"))}))
  .route("/profile.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/profile.js"))}))
  .route("/app.js",get(||async{([(header::CONTENT_TYPE,"text/javascript")],include_str!("../web/app.js"))}))
  .route("/api/live", get(live::stream))
  .route("/api/wifi/roaming", axum::routing::post(wifi::roaming::manage).layer(axum::extract::DefaultBodyLimit::max(16384)))
+ .route("/api/airtime",get(airtime::report))
  .route("/api/talkers",get(talkers::report)).route("/api/devices",get(devices)).route("/api/activity",get(activity))
  .route("/api/status",get(status)).route("/api/frames",get(data)).route("/api/events",get(events))
  .layer(axum::middleware::map_response(|mut r:axum::response::Response|async move{
@@ -702,6 +711,7 @@ async fn main() -> Result<()> {
         live.restore_mesh(&db, talkers.channels(), now())?;
     }
     let a = Arc::new(App {
+        airtime: Default::default(),
         db: Mutex::new(db),
         radios: cfg.receiver.iter().map(|_| Mutex::default()).collect(),
         cfg,

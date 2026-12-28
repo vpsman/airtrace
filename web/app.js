@@ -1,6 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const icons = {
+  bars: "M3 20h18M5 16v-5m5 5V4m5 12V8m5 8v-3",
   topology: "M9 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M2 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M16 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M10 8l-4 7m8-7 4 7M8 18h8",
   search: "M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5",
   expand: "M8 4H4v4m12-4h4v4M4 16v4h4m8 0h4v-4",
@@ -121,29 +122,115 @@ function opaqueToken(identity) {
 }
 let revealed = null,
   hideTimer;
-function streamName(value, fallback) {
-  // Some integrations use the MAC itself as the friendly name or a suffix.
-  const name = String(value || "")
-    .replace(
-      /(?:0x)?(?:[a-f\d]{2}[:-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}|[a-f\d]{4}\/(?:[a-f\d]{16}|[a-f\d]{4})\b|(?:0x)?[a-f\d]{12,16}|(?:PAN\s+|0x)[a-f\d]{4}\b|(?:\d{1,3}\.){3}\d{1,3}/gi,
-      "",
-    )
-    .replace(/^[\s_.:()·-]+|[\s_.:()·-]+$/g, "");
-  return name || fallback;
+function streamName(value, fallback, address, nwk) {
+  const name = String(value || "");
+  const short = String(nwk || address || "").toUpperCase();
+  // Remove PAN/address pairs together, including the device's own short
+  // address attached to a name. Keep ambiguous words and numeric ranges.
+  let clean = name.replace(
+    /(?:(?<![\p{L}\p{N}])PAN[\s:=_-]+)?(?:0x)?[a-f\d]{4}\s*\/\s*(?:NWK[\s:=_-]+)?(?:0x)?([a-f\d]{16}|[a-f\d]{4})(?![a-f\d])/giu,
+    (pair, id, offset) => {
+      // A slash can also separate two full addresses. Do not consume the
+      // last or first group of either as a short PAN or network ID.
+      if (/^(?:[:_.\s-][a-f\d]{4}){2}/i.test(name.slice(offset + pair.length))) return pair;
+      const removeId = id.length === 16 || id.toUpperCase() === short;
+      if (/(?:[a-f\d]{4}[:_.\s-]?){2}$|[a-f\d]{6}-[a-f\d]{2}$/i.test(name.slice(0, offset)))
+        return removeId ? pair.split("/")[0] : pair;
+      if (removeId) return "";
+      if (/[\p{L}\p{N}]/u.test(name[offset - 1] || "") ||
+          /[\p{L}\p{N}]/u.test(name[offset + pair.length] || "") ||
+          pair.split("/").every(part => /^(?:[A-F]?[a-f]+|\d+)$/.test(part.trim()))) return pair;
+      return "";
+    },
+  );
+  // A MAC written in octets has no four-digit group before the slash.
+  // Strip only this device's short suffix, leaving bare label text alone.
+  if (short.length === 4 && clean.includes("/")) {
+    clean = clean.replace(
+      /((?:[a-f\d]{2}[:_.\s-]){5,7}[a-f\d]{2})\s*\/\s*(?:NWK[\s:=_-]+)?(?:0x)?([a-f\d]{4})(?![a-f\d]|(?:[:_.\s-][a-f\d]{4}){2})/gi,
+      (pair, mac, id) => id.toUpperCase() === short ? mac + " " : pair,
+    );
+  }
+  // Prefer an exact match, even if the sender's address touches its name.
+  const compact = address?.replace(/[:.-]/g, "");
+  const known = /^[a-f\d]{12}(?:[a-f\d]{4})?$/i.test(compact);
+  if (known && name.length >= compact.length && /[^\p{L}\p{N}]/u.test(clean)) {
+    const separator = "[^\\p{L}\\p{N}]+";
+    const pairs = compact.match(/../g).join(separator);
+    const groups = compact.match(/..../g).join(separator);
+    // Consume the full IEEE address when it starts with this MAC. Avoid
+    // taking just the first two octets of another address that follows.
+    const tail = compact.length === 12
+      ? "(?:(?:(?:[:_.\\s-]+[a-f\\d]{2}){2}|(?<=[a-f\\d]{4})[:_.\\s-][a-f\\d]{4}|\\.[a-f\\d]{4})(?![a-z\\d]|[:_.\\s-]+[a-f\\d]{2}(?:[a-f\\d]{2})?(?![a-z\\d])))?"
+      : "";
+    const match = new RegExp("(?:0x)?(?:" + pairs + "|" + groups + ")" + tail + "([:_.-]?)", "giu");
+    clean = clean.replace(match, (_, separator, at, text) =>
+      at && !/\s/.test(text[at - 1]) ? separator : "");
+  }
+  // Match complete 6- or 8-octet tokens before the fallback for addresses
+  // attached to text. Otherwise "Office-" contributes an extra "ce-" octet.
+  clean = clean
+    // Examine a complete run before splitting it. Otherwise a second MAC
+    // or a two-digit suffix can make the match start halfway into the first.
+    .replace(/(?<![a-z\d])(?:0x)?[a-f\d]{2}(?:[:_.\s-][a-f\d]{2}){5,}(?![a-z\d])/gi, token => {
+      // Decimal runs with mixed separators can be dates and times.
+      if (!/[a-f]/i.test(token))
+        return token.replace(/(?:0x)?\d{2}([:_.\s-])(?:\d{2}\1){4}(?:(?:\d{2}\1){2})?\d{2}/gi, "");
+      // Addresses have an even number of octets. Preserve a separate
+      // two-character tag at one end when its position is unambiguous.
+      if (token.split(/[:_.\s-]/).length % 2) {
+        const first = token.match(/^([\da-f]{2})\s/i);
+        const last = token.match(/\s([\da-f]{2})$/i);
+        if (!first || !last) return first?.[1] || last?.[1] || "";
+      }
+      return "";
+    })
+    .replace(/(?<![a-z\d])(?:0x)?[a-f\d]{6}-[a-f\d]{6}(?![a-z\d])/gi,
+      token => /[a-f]/i.test(token) || token.replace("-", "") === compact ? "" : token)
+    // Switches also print addresses as groups of four. Keep decimal
+    // serials and avoid taking a leading label like "Cafe" as a group.
+    .replace(/(?<![a-z\d])(?:0x)?[a-f\d]{4}(?:[:_.\s-][a-f\d]{4}){2,}(?![a-z\d])/gi, token => {
+      const address = token.replace(/^[A-F][a-f]{3}\s|\s[A-F][a-f]{3}$/g, "");
+      if (address.length < 14 || !/[a-f.]/i.test(address)) return token;
+      return token.replace(address, "");
+    })
+    .replace(/(?:0x)?(?:[a-f\d]{2}[:_-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}/gi, "")
+    .replace(/(?<![\p{L}\p{N}])(?:(?:PAN|NWK)[\s:=_-]+(?:0x)?|0x)[a-f\d]{4}(?![\p{L}\p{N}])/giu, "")
+    .replace(/(?<!\d)0x([a-f\d]{4})(?![a-f\d])/gi, (token, id) => id.toUpperCase() === short ? "" : token)
+    .replace(/(?:0x)?[a-f\d]{12,}/gi, (token, offset, text) => {
+      if (/^0x/i.test(token)) return "";
+      if (known) {
+        const tail = compact.length === 12 ? "(?:[a-f\\d]{4}$)?" : "";
+        const rest = token.replace(new RegExp(compact + tail, "gi"), "");
+        if (rest !== token) return rest.replace(/[a-f\d]{12,}/gi, "");
+      }
+      // A complete hex word may be another sender's MAC or IEEE address.
+      // Preserve decimal serials and title-case names such as Cafe12345678.
+      const standalone = !/[\p{L}\p{N}]/u.test(text[offset - 1] || "") &&
+        !/[\p{L}\p{N}]/u.test(text[offset + token.length] || "");
+      if (standalone && (token.length === 12 || token.length === 16) &&
+          /[a-f]/i.test(token) && !/^[A-F][a-f]+\d+$/.test(token)) return "";
+      return /^[a-f]*\d+$/i.test(token) || /\d{12}/.test(token) ? token : "";
+    });
+  if (clean === name) return name || fallback;
+  if (/^[\s\p{P}|+]*$/u.test(clean)) return fallback;
+  return clean.replace(/\([\s,]*\)|\[[\s,]*\]/g, "").replace(/\s+_+|\s{2,}/g, " ")
+    .replace(/^[\s_./:·-]+|[\s_,./:·-]+$/g, "") || fallback;
 }
-function streamerTitle(r, label) {
+function streamerTitle(r, label, index) {
   const alias = senderAlias(r);
   return label && label.tag !== "Advertised name"
-    ? streamName(label.name, alias)
+    ? streamName(label.name, alias, label.device?.ieee || radioAddress(r, index),
+        radioId(r.id.split("/")[1], 4) || label.device?.nwk)
     : alias;
 }
-function radioAddress(r) {
+function radioAddress(r, index = identities) {
   if (r.wifi || !r.channel) return r.id;
   const short = r.id.split("/")[1];
   return (
     radioId(short, 16) ||
     radioId(r.meta, 16) ||
-    identities.get(senderKey(r)) ||
+    index.get(senderKey(r)) ||
     short
   );
 }
@@ -158,7 +245,7 @@ function maskButton(scope, key, address) {
       : "NWK";
   const action = open
     ? "Hide " + type + " address"
-    : "Reveal " + type + " address for 10 seconds";
+    : "Reveal " + type + " address for up to 10 seconds";
   // The blur is generated from a constant CSS placeholder. Never paint the
   // address (even under a filter) or put it in an attribute while concealed.
   return `<button type="button" class="addressMask" data-reveal="${token}" aria-pressed="${open}" aria-label="${action}${open ? " " + esc(address) : ""}">${open ? esc(address) : ""}</button>`;
@@ -166,46 +253,71 @@ function maskButton(scope, key, address) {
 function maskedTitle(name, scope, key, address) {
   return `<span class="senderTitle"><b>${esc(name)}</b>${maskButton(scope, key, address)}</span>`;
 }
-function setReveal(token) {
+function setReveal(token, button) {
   clearTimeout(hideTimer);
   revealed = token;
   if (token) hideTimer = setTimeout(() => setReveal(null), 10000);
+  if (page === "airtime") airtime.reveal(token ? button : null);
   if (progress) paintSenders(progress);
   if (counts) drawTalkers();
   else if (page === "devices") showInventory();
 }
+// Some browsers don't focus a summary during a pointer press. Chromium can
+// leave :active set on it after pressing Space on a nested button.
+let pressedSummary;
+document.addEventListener("pointerdown", e => { pressedSummary = e.target.closest?.("summary"); }, true);
+for (const event of ["pointerup", "pointercancel", "blur"])
+  window.addEventListener(event, () => { pressedSummary = null; });
+
 // Keep keyboard focus and expanded sections on the same items across polls.
-function refreshButtons(el, html) {
+function refreshButtons(el, html, options = {}) {
   cancelAnimationFrame(el.pendingRender);
   if (el.rendered === html) return;
   // Replacing a pressed button cancels its native click on release.
   // Never delay concealing a revealed address.
   const visible = el.querySelector('[data-reveal][aria-pressed="true"]');
-  if ((!visible || visible.dataset.reveal === revealed) && el.querySelector("button:active, summary:active")) {
-    el.pendingRender = requestAnimationFrame(() => refreshButtons(el, html));
+  if ((!visible || visible.dataset.reveal === revealed) &&
+      (el.contains(pressedSummary || null) || el.querySelector("button:active, summary:active:focus"))) {
+    el.pendingRender = requestAnimationFrame(() => refreshButtons(el, html, options));
     return;
   }
   const active = document.activeElement;
   // A signal's strongest sweep can change without changing its identity.
   const identity = (b) => b.dataset.signal ?? JSON.stringify(b.dataset);
   const key = el.contains(active) && active.matches("button, summary") && identity(active);
-  let follow = false;
-  if (key && active.matches(":focus-visible")) {
-    const row = active.getBoundingClientRect(), panel = el.getBoundingClientRect();
-    follow = row.bottom > Math.max(0, panel.top) && row.top < Math.min(innerHeight, panel.bottom);
+  const { restore, keepPosition } = options;
+  let top = null;
+  if (key && (keepPosition || active.matches(":focus-visible"))) {
+    const list = keepPosition && active.closest("ol");
+    const row = active.getBoundingClientRect(), panel = (list || el).getBoundingClientRect();
+    if (row.bottom > Math.max(0, panel.top) && row.top < Math.min(innerHeight, panel.bottom))
+      top = row.top;
   }
-  const expanded = new Set(
-    [...el.querySelectorAll("details[open] > summary[data-section]")].map(identity),
+  // A visible control elsewhere on the page (such as a chart bar) takes
+  // precedence over following a client list that changed rank.
+  const outside = restore && active !== document.body && !el.contains(active)
+    ? active.getBoundingClientRect() : null;
+  const anchored = top !== null || (outside && outside.bottom > 0 && outside.top < innerHeight);
+  const expanded = new Map(
+    [...el.querySelectorAll("details[open] > summary[data-section]")].map(s =>
+      [identity(s), restore?.(s.parentElement, anchored)]),
   );
   el.innerHTML = html;
   el.rendered = html;
   if (expanded.size)
-    for (const summary of el.querySelectorAll("summary[data-section]"))
-      if (expanded.has(identity(summary))) summary.parentElement.open = true;
+    for (const summary of el.querySelectorAll("summary[data-section]")) {
+      const id = identity(summary);
+      if (!expanded.has(id)) continue;
+      summary.parentElement.open = true;
+      expanded.get(id)?.(summary.parentElement);
+    }
+  options.afterRestore?.();
   if (!key) return;
   const next = [...el.querySelectorAll("button, summary")].find((b) => identity(b) === key);
   next?.focus({ preventScroll: true });
-  if (follow) next?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (!next || top === null) return;
+  if (keepPosition) window.scrollBy(0, next.getBoundingClientRect().top - top);
+  else next.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 function refreshMarkup(el, html) {
   const button = document.activeElement;
@@ -220,9 +332,10 @@ if (streamer) {
   document.addEventListener(
     "click",
     (e) => {
-      const token = e.target.closest("[data-reveal]")?.dataset.reveal;
+      const button = e.target.closest("[data-reveal]");
+      const token = button?.dataset.reveal;
       if (token || revealed)
-        setReveal(token && token !== revealed ? token : null);
+        setReveal(token && token !== revealed ? token : null, button);
     },
     true,
   );
@@ -363,6 +476,7 @@ window.addEventListener("storage", (e) => {
       }
     }
     if (page === "map") mapData();
+    if (page === "airtime") airtime.draw();
     if (page === "devices") {
       showDevices();
       drawTalkers();
@@ -394,6 +508,7 @@ const iso = (t) =>
     .slice(0, -1);
 const titles = {
   monitor: "Spectrum monitor",
+  airtime: "Airtime leaders",
   topology: "Network topology",
   devices: "Devices & signals",
   channels: "Channel health",
@@ -520,14 +635,14 @@ $("channelGuide").onclick = (e) => {
     .querySelector(`[data-range="${key}"]`)
     ?.focus({ preventScroll: true });
 };
-async function api(path, o = {}) {
+async function api(path, o = {}, headers) {
   let data;
   if (demo) {
     data = simulation.read(path, o);
   } else {
     const r = await fetch(
       "/api/" + path + "?" + new URLSearchParams({ demo, ...o }),
-      { cache: "no-store", signal: AbortSignal.timeout(8000) },
+      { cache: "no-store", headers, signal: AbortSignal.timeout(path === "airtime" ? 60000 : 8000) },
     );
     if (!r.ok) throw Error("HTTP " + r.status);
     data = await r.json();
@@ -557,10 +672,13 @@ function changePage(p) {
     stream = null;
     if (page === "topology") topology.leave();
   }
+  if (p === "airtime") window.scrollTo(0, 0);
   page = p;
+  if (p !== "airtime") airtime.refreshClients();
   $("topControls").hidden = p !== "topology";
+  $("airControls").hidden = p !== "airtime";
   syncStream();
-  const hash = ["devices", "topology"].includes(p) ? "#" + p : "";
+  const hash = ["devices", "topology", "airtime"].includes(p) ? "#" + p : "";
   if (location.hash !== hash)
     history.replaceState(null, "", location.href.split("#")[0] + hash);
   document
@@ -571,6 +689,7 @@ function changePage(p) {
   $("title").textContent = titles[p];
   document.title = "Airtrace · " + titles[p];
   if (info) {
+    if (p === "airtime") airtime.draw();
     render();
     if (p === "events") loadEvents(0);
   }
@@ -660,7 +779,7 @@ function showSystem() {
     : `<b>Data source</b><p>${demo ? "Simulated receivers and senders run in this tab. Reload to reset your changes." : info.receivers.some((r) => r.wideband_sweeps) ? "Wideband receivers use nine FFT tunings per quick sweep. Conventional I/Q sweeps sample 418 frequencies and measure burst duration. Short bursts can be missed." : "Live rtl_tcp · 250 kS/s per receiver. Each sweep samples 418 frequencies sequentially. Short bursts can be missed."}</p>
  <b>Receiver connections</b>${info.receivers.map((r, i) => `<p>${name(i)} · ${esc(r.address)}<br>${esc(info.health[i].error || (info.health[i].connected ? "Receiving" : "Waiting"))}</p>`).join("")}
  <b>Measurements</b><p>50 kHz bins · busy at +${info.busy} dB · alert at +${info.threshold} dB above the median of each sweep. Relative power only. Live receivers use automatic gain.</p>${demo ? "" : `<b>Home Assistant</b><p>MQTT · ${esc(info.mqtt)}. Change receiver addresses and MQTT settings in the server TOML configuration.</p>`}
- <b>History</b><p>${demo ? "One day of simulated history." : info.days + " days retained on the server."} Times use your browser’s local timezone.</p>`;
+ <b>History</b><p>${demo ? "One day of simulated sweeps and 30 days of sender history." : info.days + " days retained on the server."} Times use your browser’s local timezone.</p>`;
 }
 function stop() {
   playing = false;
@@ -783,7 +902,9 @@ function render() {
     : svg("pause") + "Pause";
   $("mode").textContent =
     "2.4 GHz  /  " +
-    (page === "topology"
+    (page === "airtime"
+      ? (demo ? "SIMULATED HISTORY" : "SENDER HISTORY")
+      : page === "topology"
       ? (demo ? "SIMULATED NETWORKS" : "RADIO NETWORKS")
       : paused
       ? "PLAYBACK"
@@ -815,6 +936,7 @@ function render() {
       : "Waiting for first sweep");
   if (
     !paused &&
+    page !== "airtime" &&
     !demo &&
     info.last &&
     (!online || info.now - info.last > 180000)
@@ -871,6 +993,7 @@ function render() {
   summary();
   if (page === "monitor") draw();
   if (page === "channels") channels();
+  if (page === "airtime") airtime.refresh();
   if (page === "devices") refreshDevices();
   if (page === "map") mapData();
 }
@@ -922,6 +1045,7 @@ async function tick() {
     }
     if (!paused || first) render();
     else if (page === "devices") refreshDevices();
+    else if (page === "airtime") airtime.refresh();
     if (
       page === "events" &&
       !oldest &&
@@ -1343,7 +1467,7 @@ function claimRoamingKey() {
   localStorage.setItem(roamKey, "pending:" + (Date.now() + 10000) + ":" + key);
   return key;
 }
-let roamError = "",
+let roamError = null,
   syncing = false,
   remoteRoaming = null;
 // Discovery never promotes a station into the managed inventory or backups.
@@ -1395,9 +1519,23 @@ function resolvedWifiLinks() {
   linkView = { profile, report, links };
   return links;
 }
+let trackingScope, trackedGuests = {};
 function paintDiscovery() {
   linkView = null;
   const r = remoteRoaming;
+  // Invalidate open private rankings on loss of ownership or tracking changes.
+  const scope = r && !r.stale && JSON.stringify([r.discover, r.clients, r.aps]);
+  const guests = r?.guests || {};
+  // New discoveries can wait for the next report. Revoke removed or
+  // replaced guests immediately, without interrupting unrelated lists.
+  if (scope !== trackingScope) airtime.refreshClients();
+  else {
+    const removed = Object.keys(trackedGuests).filter(id =>
+      !guests[id] || guests[id].since !== trackedGuests[id].since);
+    if (removed.length) airtime.refreshClients(removed);
+  }
+  trackingScope = scope;
+  trackedGuests = guests;
   const panel = $("discoveryPanel");
   panel.hidden = streamer || !r?.can_discover;
   const entries =
@@ -1485,6 +1623,7 @@ function enrolled() {
 }
 function roamStatus() {
   const { clients, aps } = enrolled();
+  const count = (n, unit) => n + " " + unit + (n === 1 ? "" : "s");
   const automatic = remoteRoaming?.can_discover ?? info?.can_discover;
   const problem =
     clients.length > 512 || aps.length > 64
@@ -1513,9 +1652,9 @@ function roamStatus() {
   if (remote) {
     parts.push(
       "24/7 on server",
-      remote.clients.length + " saved clients",
-      remote.aps.length + " APs",
-      remote.windows + " windows",
+      count(remote.clients.length, "saved client"),
+      count(remote.aps.length, "AP"),
+      count(remote.windows, "window"),
     );
     if (remote.sampled)
       parts.push(
@@ -1526,14 +1665,10 @@ function roamStatus() {
       parts.push("Select Discover new clients to learn links automatically.");
     if (changed)
       parts.push(
-        "Unsaved changes · " +
-          clients.length +
-          " clients · " +
-          aps.length +
-          " APs",
+        "Unsaved changes · " + count(clients.length, "client") + " · " + count(aps.length, "AP"),
       );
     if (changed && remote.can_discover === false)
-      parts.push("No discovery receivers configured. Applying changes clears any saved discovery preference and discovered clients.");
+      parts.push("No discovery receivers configured. Applying changes clears discovery settings, discovered clients and their discovery upload totals.");
   } else {
     parts.push(
       roamSession
@@ -1541,11 +1676,11 @@ function roamStatus() {
         : elsewhere
           ? "24/7 on server · Managed by another browser"
           : "Off",
-      clients.length + " clients",
-      aps.length + " APs",
+      count(clients.length, "client"),
+      count(aps.length, "AP"),
     );
   }
-  $("roamStatus").textContent = [...parts, problem, roamError]
+  $("roamStatus").textContent = [...parts, problem, roamError?.message]
     .filter(Boolean)
     .join(" · ");
 }
@@ -1652,6 +1787,9 @@ async function manageRoaming(action) {
         }
         if ((response.status === 409 && action === "status") ||
             (action === "start" && initialOwner === ownerValue())) {
+          // A status conflict confirms another owner, even if the last
+          // public status poll still showed tracking as inactive.
+          if (action === "status" && info) info.roaming = true;
           forget();
           paintDiscovery();
         }
@@ -1667,7 +1805,7 @@ async function manageRoaming(action) {
     }
     const report = await response.json();
     if (!current()) return false;
-    roamError = "";
+    roamError = null;
     if (info) info.roaming = report.active;
     if (!report.active) {
       if (action === "stop") {
@@ -1689,7 +1827,7 @@ async function manageRoaming(action) {
     paintDiscovery();
     return true;
   } catch (e) {
-    roamError = e.message;
+    roamError = { action, message: e.message };
     if (remoteRoaming) {
       // Discovery-only links are transient. Hide them until a fresh report
       // confirms the server still has them and discovery is still enabled.
@@ -1699,33 +1837,62 @@ async function manageRoaming(action) {
     return false;
   } finally {
     syncing = false;
+    // A rejected client request already cleared the tracking scope. When
+    // the check ends without a report, paintDiscovery sees no new scope.
+    if (action === "status" && !remoteRoaming) airtime.refreshClients();
     roamStatus();
   }
 }
+function resetRoamingOwner() {
+  roamSession = ownerSession();
+  remoteRoaming = null;
+  roamError = null;
+  paintDiscovery();
+  roamStatus();
+}
 function syncRoaming() {
-  if (demo || syncing || document.hidden) return;
+  if (demo) return;
+  // Clearing storage in this document doesn't fire a storage event here.
+  if (roamSession && roamSession !== ownerSession()) resetRoamingOwner();
+  if (syncing || document.hidden) return;
   if (!roamSession && (info?.roaming || ownerValue()?.startsWith("pending:")))
     roamSession = ownerSession();
   if (roamSession) return manageRoaming("status");
 }
-async function stopRoaming() {
+function confirmTrackingStop(action = "Stop Wi-Fi tracking") {
+  return !roamSession || !remoteRoaming?.active ||
+    confirm(action + "? This deletes all private client upload history.");
+}
+async function stopRoaming(action) {
   if (syncing || startPending())
     throw Error("Wait for tracking ownership to be confirmed before clearing connections.");
+  if (!confirmTrackingStop(action)) return false;
   if (roamSession && !(await manageRoaming("stop")))
-    throw Error(roamError || "Could not confirm stop. Retry before clearing connections.");
+    throw Error(roamError?.message || "Could not confirm stop. Retry before clearing connections.");
+  return true;
 }
-$("roamToggle").onclick = () => manageRoaming(roamSession ? "stop" : "start");
-$("roamApply").onclick = () => manageRoaming("set");
-$("discoverToggle").onclick = () => manageRoaming("discovery");
+$("roamToggle").onclick = () => {
+  if (!roamSession) return manageRoaming("start");
+  if (confirmTrackingStop()) return manageRoaming("stop");
+};
+$("roamApply").onclick = () => {
+  // Another tab may have added tracked devices since our last status poll.
+  const discovery = remoteRoaming?.can_discover === false
+    ? " This also clears discovered clients and their discovery upload totals." : "";
+  if (confirm("Replace the server inventory with this selection? Any clients or APs left out will lose their saved upload totals." + discovery))
+    return manageRoaming("set");
+};
+$("discoverToggle").onclick = () => {
+  if (!remoteRoaming?.discover || confirm("Turn off discovery? This deletes discovered clients and their discovery upload totals."))
+    return manageRoaming("discovery");
+};
 setInterval(syncRoaming, 10000);
 document.addEventListener("visibilitychange", syncRoaming);
 window.addEventListener("storage", (e) => {
-  if (e.key !== roamKey || demo) return;
-  // Events may be queued behind a newer start or stop.
-  roamSession = ownerSession();
-  remoteRoaming = null;
-  paintDiscovery();
-  roamStatus();
+  if (demo || (e.key !== null && e.key !== roamKey)) return;
+  // A storage clear has no key. Read the latest owner in case another
+  // tab has started a new session while this event was queued.
+  resetRoamingOwner();
   if (roamSession && ownerValue() === roamSession) syncRoaming();
 });
 window.addEventListener("load", () => {
@@ -2135,7 +2302,7 @@ $("linkFile").onchange = async (e) => {
 $("linkClear").onclick = async () => {
   if (demo || streamer || !saved.UniFi) return;
   try {
-    await stopRoaming();
+    if (!(await stopRoaming("Clear saved connections and stop Wi-Fi tracking"))) return;
     commitNetworks({ ...saved, UniFi: { devices: saved.UniFi.devices } });
     $("linkMessage").textContent =
       "Connection history cleared. Device names kept.";
@@ -2780,7 +2947,7 @@ function occupancy(fc, band, i) {
 function summary() {
   const zigbee = new Set([
     ...(info.zigbee_channels || []),
-    ...zigbeeSources.map(networkChannel).filter(Boolean),
+    ...zigbeeSources.map((src) => networkChannel(src)).filter(Boolean),
   ]);
   const selected = {
     wifi: [1, 6, 11],
@@ -3087,12 +3254,11 @@ let feed = {},
 const center = (ch) => 2405 + 5 * (ch - 11);
 const liveZigbee = () =>
   feed.devices?.filter((d) => d.source === "Zigbee2MQTT") || [];
-const networkChannel = (src) =>
+const networkChannel = (src, history) =>
   saved[src]?.channel ||
-  (src === "Zigbee2MQTT" && liveZigbee()[0]?.channel) ||
-  streamNetworks?.[src] ||
-  counts?.networks?.[src] ||
-  progress?.networks?.[src];
+  (src === "Zigbee2MQTT" && (info?.zigbee2mqtt_channel || liveZigbee()[0]?.channel)) ||
+  (history ? history.networks?.[src] :
+    streamNetworks?.[src] || counts?.networks?.[src] || progress?.networks?.[src]);
 const link = () => (paused ? cur()?.audio : feed.audio);
 const nearHop = (fc) => link()?.channels.some((v) => Math.abs(v - fc) <= 1);
 const channelNumber = (x) =>
@@ -3126,8 +3292,8 @@ function radioId(x, n) {
     return n === 12 ? h.match(/../g).join(":") : h;
 }
 const senderKey = (r) => (r.wifi || r.channel) + "-" + r.id;
-const networksFor = (ch) =>
-  ch ? zigbeeSources.filter((k) => networkChannel(k) === ch) : ["Bluetooth"];
+const networksFor = (ch, history) =>
+  ch ? zigbeeSources.filter((k) => networkChannel(k, history) === ch) : ["Bluetooth"];
 const groupTitle = (ch) =>
   ch ? [...networksFor(ch), "Ch " + ch].join(" · ") : "Bluetooth LE";
 // A live minute may contain only short addresses. Keep a separate, bounded
@@ -3175,34 +3341,42 @@ async function refreshIdentities() {
 // unique network observed for its imported IEEE addresses on this channel.
 // A short address from a neighbouring PAN must never inherit that name.
 const zigbeeSources = ["ZHA", "Zigbee2MQTT"];
-function observedPans() {
+function observedPans(history) {
   const result = new Map();
   for (const src of zigbeeSources) {
     const net = saved[src],
-      channel = networkChannel(src);
+      channel = networkChannel(src, history);
     if (!channel || !net) continue;
     if (net.pan) {
       if (net.pan !== "FFFF") result.set(src, net.pan);
       continue;
     }
+    // Omitted or conflicting IEEE observations can hide a second PAN.
+    // Direct IEEE matches and explicitly saved PANs remain usable.
+    if (history?.others?.some((r) => r.band === "zigbee" && r.channel === channel)) {
+      result.set(src, null);
+      continue;
+    }
     if (!net.devices) continue;
     const known = new Set(net.devices.map((d) => d.ieee).filter(Boolean));
-    if (!known.size) continue;
+    if (!known.size && !history) continue;
     const prefix = channel + "-";
-    const pans = new Set();
-    for (const [key, ieee] of identities) {
+    const pans = new Set(), conflicts = new Set();
+    for (const [key, ieee] of history?.identities ?? identities) {
       const pan = key.slice(prefix.length, prefix.length + 4);
-      if (key.startsWith(prefix) && pan !== "FFFF" && known.has(ieee))
-        pans.add(pan);
+      if (!key.startsWith(prefix) || pan === "FFFF") continue;
+      if (known.has(ieee)) pans.add(pan);
+      if (history && ieee === "") conflicts.add(pan);
     }
-    if (pans.size) result.set(src, pans.size === 1 ? [...pans][0] : null);
+    if ([...conflicts].some((pan) => !pans.has(pan))) result.set(src, null);
+    else if (pans.size) result.set(src, pans.size === 1 ? [...pans][0] : null);
   }
   return result;
 }
 // Classify the observed sender, independently of a channel's display name.
 // A different PAN is only meaningful if we know every local PAN on that channel.
-function describeSender(r, pans) {
-  const label = lookup(r, pans);
+function describeSender(r, pans, history) {
+  const label = lookup(r, pans, history);
   const known = isMatched(label) || label?.tag === "Label";
   if (r.wifi) {
     const role = r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client";
@@ -3220,7 +3394,7 @@ function describeSender(r, pans) {
     };
   }
   const pan = r.id.split("/")[0];
-  const sources = r.channel ? networksFor(r.channel) : [];
+  const sources = r.channel ? networksFor(r.channel, history) : [];
   const owners = sources.filter((src) => pans.get(src) === pan);
   const other =
     r.channel &&
@@ -3319,7 +3493,7 @@ function filterStatus(id, rows) {
   }
   return active ? rows.filter((r) => category(r) === active) : rows;
 }
-function associationReason(r, label) {
+function associationReason(r, label, history) {
   if (r.wifi && label?.src === "UniFi")
     return r.wifi === "ap"
       ? "Exact UniFi match on the transmitting BSSID."
@@ -3337,10 +3511,10 @@ function associationReason(r, label) {
       label.tag +
       (label.tag === "Possible match" ? " · No confirmed network ID." : "")
     );
-  const prior = identities.get(senderKey(r));
+  const prior = history ? undefined : identities.get(senderKey(r));
   if (r.channel && (prior === "" || r.meta === ""))
     return "Conflicting IEEE addresses for this sender. Automatic matching paused.";
-  const devices = networksFor(r.channel).flatMap(
+  const devices = networksFor(r.channel, history).flatMap(
     (src) => saved[src]?.devices || [],
   );
   if (!devices.some((d) => d.ieee || d.nwk || d.mac))
@@ -3351,7 +3525,7 @@ function associationReason(r, label) {
     return "Only a short address has been heard. Waiting for an IEEE address or a matching network entry.";
   return "No unique saved device matches this address and network. Check the channel and import.";
 }
-function lookup(r, pans = observedPans()) {
+function lookup(r, pans = observedPans(), history) {
   const manual = labels[senderKey(r)];
   if (r.wifi) {
     const device = UniFi.find(saved.UniFi?.devices, senderKey(r));
@@ -3360,26 +3534,26 @@ function lookup(r, pans = observedPans()) {
       ? { name: device.name, tag: "UniFi", src: "UniFi", device }
       : null;
   }
-  if (!manual) return automaticMatch(r, pans);
+  if (!manual) return automaticMatch(r, pans, history);
   // A manual name is an override on the same inventory entry. Keep its
   // counts attached when a user gives a matched device a custom name.
-  const candidates = networksFor(r.channel)
+  const candidates = networksFor(r.channel, history)
     .flatMap((src) => saved[src]?.devices || [])
     .filter((d) => d.name === manual);
   const device =
-    candidates.length === 1 ? candidates[0] : automaticMatch(r, pans)?.device;
+    candidates.length === 1 ? candidates[0] : automaticMatch(r, pans, history)?.device;
   return { name: manual, tag: "Label", device };
 }
-function automaticMatch(r, pans) {
+function automaticMatch(r, pans, history) {
   const [pan, short] = r.id.split("/");
-  const prior = identities.get(senderKey(r));
+  const prior = history ? undefined : identities.get(senderKey(r));
   if (r.channel && (r.meta === "" || prior === "")) return null;
   const direct = r.channel && (radioId(r.meta, 16) || radioId(short, 16));
   if (direct && prior && direct !== prior) return null;
   const ieee = r.channel && (direct || prior);
   const exact = [],
     possible = [];
-  for (const src of networksFor(r.channel)) {
+  for (const src of networksFor(r.channel, history)) {
     const net = saved[src];
     if (!net || (r.channel && net.pan && net.pan !== pan)) continue;
     for (const device of net.devices || []) {
@@ -3635,7 +3809,7 @@ function drawTalkers() {
       !saved[k].devices.some((x) => x.nwk || x.mac || x.ieee),
   );
   $("senderInfo").textContent = streamer
-    ? "Streamer mode · Select a masked address to reveal it for 10 seconds."
+    ? "Streamer mode · Select a masked address to reveal it for up to 10 seconds."
     : "Sorted by rate per second. Select an SDR sender to label it." +
       (missing.length
         ? " Saved without addresses · " +
@@ -3732,12 +3906,15 @@ $("liveRows").onclick = $("ranking").onclick = (e) => {
   const r = (
     e.currentTarget === $("liveRows") ? progress : counts
   )?.senders.find((x) => senderKey(x) === key);
-  if (!r) return;
+  if (r) openSender(r);
+};
+function openSender(r, history) {
+  const key = senderKey(r);
   selectedSender = key;
   $("senderHeading").textContent =
     r.wifi === "ap" ? "Wi-Fi access point" : "Name this sender";
   showApClients(r.wifi === "ap" ? r.id : null);
-  const sender = describeSender(r, observedPans());
+  const sender = describeSender(r, observedPans(history), history);
   $("senderId").textContent =
     (r.wifi === "ap" && sender.label?.name ? sender.label.name + " · " : "") +
     sender.group +
@@ -3746,11 +3923,11 @@ $("liveRows").onclick = $("ranking").onclick = (e) => {
     (wifiCaption(r) ? " · " + wifiCaption(r) : "") +
     (r.channel && r.meta
       ? " · IEEE " + r.meta
-      : r.channel && identities.get(key)
+      : !history && r.channel && identities.get(key)
         ? " · Recent IEEE " + identities.get(key)
         : "");
   $("deviceOptions").replaceChildren();
-  for (const k of r.wifi ? [] : networksFor(r.channel)) {
+  for (const k of r.wifi ? [] : networksFor(r.channel, history)) {
     for (const d of saved[k]?.devices || [])
       $("deviceOptions").append(new Option(d.model, d.name));
   }
@@ -3771,7 +3948,7 @@ $("liveRows").onclick = $("ranking").onclick = (e) => {
         ? "No AP link recorded. Waiting for a discovery receiver to hear a client uplink."
         : "No AP link recorded."
       : "",
-    status === "other" && !label ? "" : associationReason(r, label),
+    status === "other" && !label ? "" : associationReason(r, label, history),
   ]
     .filter(Boolean)
     .join(" ");
@@ -3782,7 +3959,7 @@ $("liveRows").onclick = $("ranking").onclick = (e) => {
     $("cancelLabel").focus();
     $("labelSender").scrollTop = 0;
   } else $("newName").select();
-};
+}
 function storeLabel(name) {
   const next = { ...labels };
   if (name) next[selectedSender] = name;
@@ -3799,6 +3976,7 @@ function storeLabel(name) {
     document.activeElement.blur();
     paintNow();
   }
+  if (page === "airtime") airtime.draw();
   drawTalkers();
 }
 $("labelForm").onsubmit = (e) => {
@@ -3972,7 +4150,8 @@ function commitNetworks(next) {
 }
 async function saveNetwork(src, data, suffix = "") {
   try {
-    if (src === "UniFi" && !data) await stopRoaming();
+    if (src === "UniFi" && !data &&
+        !(await stopRoaming("Clear the UniFi import and stop Wi-Fi tracking"))) return;
     commitNetworks({ ...saved, [src]: data });
     if ($("panSettings").open) loadPanFields(true);
     $("importStatus").textContent = data?.devices?.length
@@ -3990,8 +4169,10 @@ for (const src of sources) {
   $("networks").append(el);
   const select = el.querySelector("select");
   select.hidden = !zigbeeSources.includes(src);
-  if (src === "UniFi")
+  if (src === "UniFi") {
     el.querySelector(".upload").textContent = "Import CSV / JSON";
+    el.querySelector(".clear").setAttribute("aria-describedby", "unifiRetention");
+  }
   for (let n = 11; n <= 26; n++) select.add(new Option("Ch " + n, n));
   select.onchange = () =>
     saveNetwork(src, { ...saved[src], channel: channelNumber(select.value) });
@@ -4331,6 +4512,7 @@ function showInventory() {
         model: displayId(r),
         role: r.wifi,
         address: radioAddress(r),
+        shortId: id.split("/")[1],
         source: r.wifi
           ? r.wifi === "ap"
             ? "Wi-Fi AP"
@@ -4359,7 +4541,7 @@ function showInventory() {
   const q = $("deviceSearch").value.trim().toLowerCase();
   if (streamer)
     for (const d of devices) {
-      d.name = streamName(d.name, "Unnamed device");
+      d.name = streamName(d.name, "Unnamed device", d.mac || d.ieee || d.address, d.nwk || d.shortId);
     }
   if (!streamer)
     for (const d of devices) {
@@ -4465,7 +4647,7 @@ function showDevices() {
     select.parentNode.querySelector(".clear").disabled = !saved[src];
   }
   $("feedHint").textContent = streamer
-    ? "Names are visible. Select a masked address to reveal it for 10 seconds."
+    ? "Names are visible. Select a masked address to reveal it for up to 10 seconds."
     : demo
       ? "Simulated audio and signals. Local imports and live feeds are hidden."
       : `MQTT · ${info.mqtt}. Saved devices and manual names share one profile. Back it up in Settings. Sender counts come directly from the radio.`;
@@ -4591,9 +4773,10 @@ const plotObserver = new ResizeObserver(() => draw());
 plotObserver.observe($("spectrum"));
 plotObserver.observe($("waterfall"));
 const topology = createTopology();
+const airtime = createAirtime();
 function openPage() {
   const target = location.hash.slice(1);
-  changePage(["devices", "topology"].includes(target) ? target : "monitor");
+  changePage(["devices", "topology", "airtime"].includes(target) ? target : "monitor");
 }
 window.addEventListener("hashchange", openPage);
 openPage();

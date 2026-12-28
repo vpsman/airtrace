@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub struct Devices {
     zigbee: Vec<Value>,
-    channel: Option<u64>,
+    pub(super) channel: Option<u64>,
     bluetooth: BTreeMap<String, Value>,
 }
 

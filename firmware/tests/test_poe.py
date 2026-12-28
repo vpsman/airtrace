@@ -71,6 +71,17 @@ class PoeCapture(unittest.TestCase):
                             '-o', binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
 
+    def test_wifi_report(self):
+        src = (ROOT / 'main/poe/wifi_counts.c').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            (tmp / 'report.h').write_text(src[src.index('static portMUX_TYPE'):])
+            binary = tmp / 'wifi'
+            subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Werror', '-fsanitize=undefined',
+                            '-fno-sanitize-recover=all', '-I', tmp, '-I', ROOT / 'main/poe',
+                            ROOT / 'tests/wifi_report.c', '-o', binary], check=True)
+            subprocess.run([binary], check=True, timeout=10)
+
     def test_transport(self):
         src = (ROOT / 'main/poe/network.c').read_text()
         with tempfile.TemporaryDirectory() as directory:

@@ -48,6 +48,22 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ota.wifi_probe("unit", 6, 5)
 
+    def test_wifi_timing_probe(self):
+        header = b"RTL0" + bytes(8) + b"AT-WIFI5" + struct.pack(">HHHH", 0x86, 400, 1, 0)
+        client = struct.pack(">6sBBHHHH", bytes.fromhex("020000000001"), 2, 6, 3, 0, 0, 100)
+        ap = bytes.fromhex("020000000002")
+        with patch.object(socket, "create_connection") as conn:
+            sock = conn.return_value.__enter__.return_value
+            def probe(tail):
+                sock.makefile.return_value = io.BytesIO(header + client + tail)
+                return ota.wifi_probe("unit", 6, 6)
+            self.assertEqual(probe(struct.pack(">HI", 2, 712) + ap), 2)
+            sock.sendall.assert_called_once_with(bytes([0xe6, 0, 0, 0, 0x86]))
+            self.assertEqual(probe(bytes(6) + ap), 0)
+            for tail in [bytes(5), struct.pack(">HI", 4, 500) + ap, struct.pack(">HI", 0, 5) + ap]:
+                with self.assertRaises(ValueError):
+                    probe(tail)
+
     def test_merged_layout(self):
         image, elf = ota.read_image(APP)
         self.assertEqual(elf, hashlib.sha256((BUILD / "sdr_poe.elf").read_bytes()).hexdigest())
