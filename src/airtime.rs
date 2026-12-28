@@ -446,6 +446,8 @@ pub struct Period {
     days: u64,
     #[serde(default)]
     demo: bool,
+    #[serde(default)]
+    mask_ssids: bool,
 }
 
 // Share the latest serialized report across tabs for the current minute.
@@ -455,6 +457,45 @@ pub struct Cached {
     days: u64,
     minute: u64,
     body: Bytes,
+    masked: Bytes,
+}
+
+impl Cached {
+    // Both views use one snapshot. Switching privacy mode must never reuse
+    // a named response for a masked request or force a second history scan.
+    fn new(days: u64, minute: u64, mut report: Value) -> Result<Self> {
+        let body = Bytes::from(serde_json::to_vec(&report)?);
+        let mut changed = false;
+        for row in report["senders"]
+            .as_array_mut()
+            .context("Missing senders")?
+        {
+            let fields = row.as_object_mut().context("Invalid sender")?;
+            if fields.remove("ssid").is_some() {
+                fields.insert("ssid_masked".into(), Value::Bool(true));
+                changed = true;
+            }
+        }
+        let masked = if changed {
+            Bytes::from(serde_json::to_vec(&report)?)
+        } else {
+            body.clone()
+        };
+        Ok(Self {
+            days,
+            minute,
+            body,
+            masked,
+        })
+    }
+
+    fn response(&self, mask_ssids: bool) -> Bytes {
+        if mask_ssids {
+            self.masked.clone()
+        } else {
+            self.body.clone()
+        }
+    }
 }
 
 fn snapshot(
@@ -484,7 +525,7 @@ pub async fn report(
         .as_ref()
         .filter(|c| c.days == p.days && c.minute == minute)
     {
-        return Ok((headers, hit.body.clone()));
+        return Ok((headers, hit.response(p.mask_ssids)));
     }
     let body = tokio::task::spawn_blocking(move || -> Result<Bytes> {
         let path = &a.cfg.database;
@@ -498,12 +539,9 @@ pub async fn report(
             let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             read(&db)?
         };
-        let body = Bytes::from(serde_json::to_vec(&value)?);
-        *cache = Some(Cached {
-            days: p.days,
-            minute,
-            body: body.clone(),
-        });
+        let report = Cached::new(p.days, minute, value)?;
+        let body = report.response(p.mask_ssids);
+        *cache = Some(report);
         Ok(body)
     })
     .await
@@ -515,6 +553,25 @@ pub async fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_reports_only_mark_aps_with_public_names() {
+        let report = json!({"senders":[
+            {"wifi":"ap","ssid":"Garden"},
+            {"wifi":"ap"},
+            {"wifi":"client"},
+            {"band":"ble"}
+        ]});
+        let cache = Cached::new(7, 1, report.clone()).unwrap();
+        let mut masked = report.clone();
+        masked["senders"][0] = json!({"wifi":"ap","ssid_masked":true});
+        for hide in [true, false, true] {
+            let body: Value = serde_json::from_slice(&cache.response(hide)).unwrap();
+            assert_eq!(&body, if hide { &masked } else { &report });
+        }
+        let empty = Cached::new(7, 1, json!({"senders":[]})).unwrap();
+        assert_eq!(empty.response(true), empty.response(false));
+    }
 
     #[test]
     fn rolling_period_preserves_complete_intervals_and_clips_edges() {

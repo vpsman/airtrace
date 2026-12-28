@@ -69,7 +69,7 @@ function createAirtime() {
     next = Infinity;
     const request = ++seq;
     try {
-      const result = await api("airtime", { days });
+      const result = await api("airtime", { days, mask_ssids: streamer });
       if (request !== seq) return;
       data = result;
       next = Date.now() + 60000;
@@ -141,7 +141,7 @@ function createAirtime() {
   }
 
   function network(r) {
-    if (r.wifi !== "ap" || !r.ssid) return "";
+    if (r.wifi !== "ap" || !(r.ssid || (streamer && r.ssid_masked))) return "";
     // Blur a constant placeholder. The broadcast name never enters the masked DOM.
     if (streamer) return '<bdi class="airMasked" role="img" aria-label="SSID concealed"></bdi>';
     const text = r.name === r.ssid ? displayId(r) : r.ssid;

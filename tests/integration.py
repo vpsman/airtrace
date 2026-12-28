@@ -597,7 +597,15 @@ def run():
             again = fetch('airtime?days=7')
             if history['now'] // 60000 == again['now'] // 60000:
                 assert again == history
-            assert fetch('airtime?days=1')['size'] == 24
+            # Switch modes on a warm cache, then populate it masked first.
+            for days in (7, 1):
+                masked = fetch(f'airtime?days={days}&mask_ssids=true')
+                assert all('ssid' not in row for row in masked['senders'])
+                assert [row['wifi'] for row in masked['senders'] if row.get('ssid_masked')] == ['ap']
+                normal = fetch(f'airtime?days={days}')
+                assert all('ssid_masked' not in row for row in normal['senders'])
+                assert [row['ssid'] for row in normal['senders'] if 'ssid' in row] == ['Test']
+            assert normal['size'] == 24
             adv = next(r for r in history['senders'] if r['band'] == 'ble')
             assert adv['us'] == adv['count'] * 128 > 0
             assert sum(pair[1] for pair in adv['series'].values()) == adv['us']

@@ -389,6 +389,24 @@ try {
   await p.waitForSelector('.airWinner b:text("1,999 frames")');
   assert.equal(await p.innerText(".airRing strong"), ">99.9%");
   assert.equal(await rows.first().locator(".airMeter b").innerText(), ">99.9%");
+  // The server can indicate a broadcast without sending its name to the tab.
+  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
+    start: now - 3600000, now, size: 1, step: 3600000, networks: {},
+    coverage: [{ band: "wifi", channel: 1, ms: [1000], timed_ms: [1000] }],
+    senders: [1, 2].map(i => ({
+      band: "wifi", wifi: "ap", id: "02:00:00:00:00:0" + i, channel: 1, timed_channel: 1,
+      count: 1, timed: 1, us: 2000 / i, ms: 1000, timed_ms: 1000, last: now,
+      series: [[1, 2000 / i]], ...(i === 1 ? { ssid_masked: true } : {}),
+    })),
+  } }));
+  await p.evaluate(() => localStorage.setItem("airtrace.streamer", "on"));
+  const request = p.waitForRequest(r => r.url().includes("/api/airtime?"));
+  await p.reload();
+  assert.equal(new URL((await request).url()).searchParams.get("mask_ssids"), "true");
+  await rows.first().waitFor();
+  assert.equal(await rows.count(), 2);
+  assert.equal(await rows.locator(".airMasked").count(), 1);
+  assert.equal(await p.locator(".airWinner .airMasked").count(), 1);
   assert.deepEqual(errors, []);
   console.log("PASS airtime ranking, trends, periods, search, labels, navigation and privacy");
 } finally {
