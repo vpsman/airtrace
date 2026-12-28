@@ -44,7 +44,7 @@ const standalone = document.documentElement.hasAttribute("data-standalone"),
     "#6cbfff",
     "#fc80aa",
     "#f3e580",
-    "#bbb",
+    "#bbbbbb",
     "#80a7ff",
   ];
 const { sources } = Profiles;
@@ -592,7 +592,8 @@ $("wifiWidth").onclick = (event) => {
       preferences: { ...profile.preferences, wifiWidth: button.value },
     });
   } catch {
-    problem(Error("Unable to save Wi-Fi width."));
+    $("notice").textContent = "Unable to save Wi-Fi width. Check your browser profile and storage.";
+    $("notice").hidden = false;
     return;
   }
   refreshWifiWidth();

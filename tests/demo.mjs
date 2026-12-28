@@ -196,6 +196,9 @@ try {
     assert(await p.isVisible("#spectrum"));
     assert.equal(await p.evaluate(() => localStorage.getItem("airtrace.profile.v1")), "untouched");
     assert(await p.isHidden("#notice"));
+    await p.reload();
+    await p.waitForSelector(".rx");
+    assert.equal(await p.getAttribute("#wifiWidth [aria-pressed=true]", "value"), "20");
     await p.click("[data-page=topology]");
     await p.waitForSelector("#topGraph .topEdge");
     assert.equal(await p.locator("#topGraph [data-node]").count(), 11);

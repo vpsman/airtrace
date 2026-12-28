@@ -388,6 +388,25 @@ try {
   assert.deepEqual(await p.evaluate(() => span()), [540, 940]);
   assert.match(await p.innerText("#wifiWindow"), /A 25%/);
   assert.equal(await p.evaluate(() => paused && cur().t), recorded);
+  // Exercise every trace colour and wrap the readings on a narrow screen.
+  await p.setViewportSize({ width: 320, height: 900 });
+  const readings = await p.evaluate(() => {
+    const receivers = info.receivers, rows = frames[idx].rows;
+    try {
+      info.receivers = Array(8).fill(receivers[0]);
+      frames[idx].rows = Array(8).fill(rows.find(Boolean));
+      renderSpectrum();
+      const panel = $("wifiWindow");
+      return [panel.innerText, panel.scrollWidth <= panel.clientWidth];
+    } finally {
+      info.receivers = receivers;
+      frames[idx].rows = rows;
+      renderSpectrum();
+    }
+  });
+  assert.match(readings[0], /H 25%/);
+  assert(readings[1], "eight occupancy readings fit the panel");
+  await p.setViewportSize({ width: 1440, height: 900 });
   assert.deepEqual(await rows.allInnerTexts(), snapshot);
   await p.click("#liveBack");
   assert.match(await p.innerText("#liveRange"), /1–16 of 124/);

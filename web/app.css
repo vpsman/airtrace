@@ -1186,12 +1186,13 @@ dialog p {
   white-space: nowrap;
 }
 #wifiWindow span:first-child {margin-right: auto}
-#wifiWindow span + span + span {
-  padding-left: 10px;
-  border-left: 1px solid var(--line);
+#wifiWindow span:not(:first-child) {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  border-radius: 4px;
+  padding: 2px 5px;
 }
 #wifiWidth button {flex: 1; white-space: nowrap}
-#channels .cap, .heading:has(.tools #wifiWidth:not([hidden])) {
+#channels .cap:has(#wifiWidth:not([hidden])), .heading:has(.tools #wifiWidth:not([hidden])) {
   flex-wrap: wrap;
 }
 @media (max-width: 910px) {
