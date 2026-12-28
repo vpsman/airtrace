@@ -149,6 +149,18 @@ try {
   assert.doesNotMatch(await p.innerHTML("#airtime"), /020000000002|aabbccddeeff|DE-00-00-00|02:00:00:/i);
   assert.equal(await p.evaluate(() =>
     streamName("020000000002020000000009", "Hidden", "02:00:00:00:00:02")), "Hidden");
+  const cases = [
+    ["Desk A132/8273_sensor", "8273", "Desk sensor"],
+    ["Desk PAN A132/8273", "8273", "Desk"],
+    ["Desk PAN 0xA132 / NWK 0x8273", "8273", "Desk"],
+    ["Office-DE-00-00-00-00-02", "DE:00:00:00:00:01", "Office"],
+    ["Bed-00-12-4B-00-01-02-03-04", "1234", "Bed"],
+    ["Desk DE.00.00.00.00.01", "DE:00:00:00:00:01", "Desk"],
+    ["Desk DE 00 00 00 00 01", "DE:00:00:00:00:01", "Desk"],
+    ...["Device1234567890", "Coffee123456789", "Cafe12345678"].map(name => [name, "8273", name]),
+  ];
+  assert.deepEqual(await p.evaluate(examples => examples.map(([name, id]) =>
+    streamName(name, "Hidden", id)), cases), cases.map(([, , expected]) => expected));
   await p.evaluate(() => {
     for (const key of ["15-A132/8273", "0-DE:00:00:00:00:01", "ap-02:00:00:00:00:01", "client-02:00:00:00:00:02"])
       delete labels[key];
@@ -701,6 +713,26 @@ try {
   await refreshed;
   assert(Math.abs(await listTop() - beforeRefresh) < 1);
   await p.setViewportSize(viewport);
+  // Even with list focus, seeing a sliver doesn't mean the reader is
+  // following the AP. Scrolling back to the list should restore following.
+  await list.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().top - innerHeight + 8));
+  const focusedEdge = await p.evaluate(() => scrollY);
+  ahead = 26;
+  reportNow += 60000;
+  await advance();
+  assert(Math.abs(await p.evaluate(() => scrollY) - focusedEdge) < 1);
+  await list.evaluate(el => el.scrollIntoView({block:"center"}));
+  await masksByRank.first().focus();
+  await list.evaluate(el => el.scrollTop = 800);
+  for (const control of [masksByRank.first(), p.locator("#airSearch")]) {
+    await control.evaluate(el => el.focus({ preventScroll:true }));
+    const reading = await listTop();
+    ahead++;
+    reportNow += 60000;
+    await advance();
+    assert(Math.abs(await listTop() - reading) < 1);
+    assert(await list.evaluate(el => el.scrollTop === 800));
+  }
   // Other browsers may leave focus outside an open AP. Keep it expanded
   // across another batch boundary, without pulling focus back into the list.
   await clients.locator(".airClientHead").click();

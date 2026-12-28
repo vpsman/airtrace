@@ -123,33 +123,37 @@ function opaqueToken(identity) {
 let revealed = null,
   hideTimer;
 function streamName(value, fallback, address) {
-  // Some integrations use the MAC itself as the friendly name or a suffix.
   const name = String(value || "");
+  // Match full PAN/address pairs before individual identifiers. Underscores
+  // often separate identifiers from names in imported labels.
+  let clean = name.replace(
+    /(?:PAN[\s:_-]+)?(?:0x)?[a-f\d]{4}\s*\/\s*(?:NWK[\s:_-]+)?(?:0x)?(?:[a-f\d]{16}|[a-f\d]{4})(?![a-f\d])/gi, "",
+  );
+  // Prefer an exact match, even if the sender's address touches its name.
   const compact = address?.replace(/[:.-]/g, "");
-  // Match the actual address before looking for other radio identifiers.
-  // Otherwise "Office-" can contribute an extra octet ("ce-") to a MAC.
-  let clean = name;
   const known = /^[a-f\d]{12}(?:[a-f\d]{4})?$/i.test(compact);
-  if (known && /[:.-]/.test(name)) {
-    const pairs = compact.match(/../g).join("[:-]");
+  if (known && /[:.\s-]/.test(clean)) {
+    const pairs = compact.match(/../g).join("[:.\\s-]");
     const groups = compact.match(/..../g).join("\\.");
-    clean = name.replace(new RegExp("(?:0x)?(?:" + pairs + "|" + groups + ")", "gi"), "");
+    clean = clean.replace(new RegExp("(?:0x)?(?:" + pairs + "|" + groups + ")", "gi"), "");
   }
-  clean = clean.replace(
-    /(?:0x)?(?:[a-f\d]{2}[:-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}|[a-f\d]{4}\/(?:[a-f\d]{16}|[a-f\d]{4})\b|(?:0x)?[a-f\d]{12,}|(?:PAN\s+|0x)[a-f\d]{4}\b/gi,
-    token => {
-      if (!/^[a-f\d]+$/i.test(token)) return "";
+  // Match complete 6- or 8-octet tokens before the fallback for addresses
+  // attached to text. Otherwise "Office-" contributes an extra "ce-" octet.
+  clean = clean
+    .replace(/(?<![a-z\d])(?:0x)?(?:[a-f\d]{2}[:-]){5}(?:(?:[a-f\d]{2}[:-]){2})?[a-f\d]{2}(?![a-z\d])/gi, "")
+    .replace(/(?:0x)?(?:[a-f\d]{2}[:-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}/gi, "")
+    .replace(/(?:(?:PAN|NWK)[\s:_-]+(?:0x)?|0x)[a-f\d]{4}(?![a-f\d])/gi, "")
+    .replace(/(?:0x)?[a-f\d]{12,}/gi, token => {
+      if (/^0x/i.test(token)) return "";
       if (known) {
         const rest = token.replace(new RegExp(compact, "gi"), "");
-        // Strip adjoining addresses too, keeping short name fragments.
         if (rest !== token) return rest.replace(/[a-f\d]{12,}/gi, "");
       }
-      // Decimal serials also occur on devices with only a short Zigbee ID.
-      return /\d{12}/.test(token) ? token : "";
-    },
-  );
+      // Letters at the end of a name can run into a decimal serial number.
+      return /^[a-f]*\d+$/i.test(token) || /\d{12}/.test(token) ? token : "";
+    });
   if (clean === name) return name || fallback;
-  return clean.replace(/\(\s*\)/g, "").replace(/^[\s_.:·-]+|[\s_.:·-]+$/g, "") || fallback;
+  return clean.replace(/\(\s*\)/g, "").replace(/\s+_+/g, " ").replace(/^[\s_.:·-]+|[\s_.:·-]+$/g, "") || fallback;
 }
 function streamerTitle(r, label, index) {
   const alias = senderAlias(r);
@@ -228,7 +232,7 @@ function refreshButtons(el, html, options = {}) {
   }
   const expanded = new Map(
     [...el.querySelectorAll("details[open] > summary[data-section]")].map(s =>
-      [identity(s), restore?.(s.parentElement)]),
+      [identity(s), restore?.(s.parentElement, top !== null)]),
   );
   el.innerHTML = html;
   el.rendered = html;
