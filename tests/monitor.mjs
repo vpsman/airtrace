@@ -429,7 +429,11 @@ try {
   assert.equal(await selectedWidth(), "5");
   assert.equal(await waterfall.getAttribute("title"), "");
   await waterfall.hover({ position: { ...position, x: position.x + 1 } });
-  assert.match(await waterfall.getAttribute("title"), /2435\.\d+ MHz/);
+  const tooltip = await waterfall.getAttribute("title");
+  assert.match(tooltip, /2435\.\d+ MHz/);
+  await p.keyboard.press("Enter");
+  assert.equal(await waterfall.getAttribute("title"), tooltip,
+    "reselecting the same width preserves the current reading");
   // The 5 MHz window has half-MHz edges on both plots.
   const labels = await p.evaluate(() => {
     const ticks = { spectrum: [], waterfall: [] };

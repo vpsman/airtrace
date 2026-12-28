@@ -581,9 +581,7 @@ if (!demo) {
   window.addEventListener("storage", (event) => {
     if (event.key !== wifiWidthKey && event.key !== null) return;
     // Read the latest value in case a queued event predates our own write.
-    const width = storedWifiWidth();
-    if (width !== wifiWidth) refreshWifiWidth(width);
-    else dismissWifiWidthError();
+    refreshWifiWidth(storedWifiWidth());
   });
 }
 const wifiSelected = () => range.value.startsWith("wifi");
@@ -629,6 +627,7 @@ $("wifiWidth").onclick = (event) => {
   }
 };
 function refreshWifiWidth(width) {
+  if (width === wifiWidth) return dismissWifiWidthError();
   wifiWidth = width;
   for (const button of $("wifiWidth").children)
     button.setAttribute("aria-pressed", Number(button.value) === wifiWidth);
