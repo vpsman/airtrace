@@ -501,15 +501,13 @@ function createAirtime() {
       if (visible >= Math.min(box.height, innerHeight) / 2 && distance < reading.distance) {
         reading.distance = distance;
         reading.list = list;
+        reading.top = box.top;
       }
     }
     return details => {
       details.querySelector(".airClients").replaceWith(panel);
       if (list) list.scrollTop = scroll;
       if (focused) list.focus({ preventScroll: true });
-      // Follow a moving AP without snapping a partly visible list into view.
-      if (list && reading.list === list)
-        window.scrollBy(0, list.getBoundingClientRect().top - box.top);
     };
   }
 
@@ -679,7 +677,15 @@ function createAirtime() {
     const reading = { distance: Infinity };
     refreshButtons($("airRows"), found.slice(0, limit).map(row).join("") ||
       '<p class="hint">No matching senders.</p>',
-      { restore: (details, anchored) => preserveClients(details, reading, anchored), keepPosition: true });
+      {
+        keepPosition: true,
+        restore: (details, anchored) => preserveClients(details, reading, anchored),
+        afterRestore() {
+          // Until every open AP is back, the shorter document can clamp scrollY.
+          if (reading.list?.isConnected)
+            window.scrollBy(0, reading.list.getBoundingClientRect().top - reading.top);
+        },
+      });
     if (active && !active.button.isConnected) setReveal(null);
     // Replaced rows receive native toggle events when reopened.
     if (previous === $("airRows").firstElementChild)

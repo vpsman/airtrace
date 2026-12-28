@@ -90,6 +90,24 @@ try {
   await p.fill("#airSearch", "garden wi-fi");
   assert.equal(await rows.count(), 2);
   assert.deepEqual(await rows.locator(".airIdentity b").allTextContents(), ["Studio AP", "Loft AP"]);
+  // Restoring the first list before reopening the second AP used to
+  // clamp the scroll position to the temporarily shorter document.
+  await rows.first().click();
+  await rows.last().click();
+  const firstList = p.locator("#airRows details[open] .airClients ol").first();
+  await firstList.waitFor();
+  const shift = await firstList.evaluate(el => {
+    el.focus({preventScroll:true});
+    window.scrollBy(0, el.getBoundingClientRect().top - 400);
+    const top = el.getBoundingClientRect().top;
+    document.getElementById("airRows").rendered = null;
+    airtime.draw();
+    return el.getBoundingClientRect().top - top;
+  });
+  assert(Math.abs(shift) < 1);
+  assert(await firstList.evaluate(el => el === document.activeElement));
+  await rows.last().click();
+  await rows.first().click();
   await p.fill("#airSearch", "");
   await rows.first().click();
   const clients = p.locator("#airRows details[open] .airClients");
@@ -154,6 +172,9 @@ try {
     ["Desk PAN A132/8273", "8273", "Desk"],
     ["Desk PAN 0xA132 / NWK 0x8273", "8273", "Desk"],
     ["Desk PAN=A132 NWK=8273", "8273", "Desk"],
+    ["Desk (PAN A132, NWK 8273)", "8273", "Desk"],
+    ...["Coffee / Beef", "Coffee / Cafe area", "Decade / 2024", "Camera 12.06.24 10.15.30",
+      "Screen 1920x1080"].map(name => [name, "8273", name]),
     ["Laptop_02_00_00_00_00_02", "02:00:00:00:00:02", "Laptop"],
     ["Bed [DE:00:00:00:00:02]", "1234", "Bed"],
     ...["DE0000000002", "ab1234567890", "BCDDC2123458", "ACDE48001122",
@@ -168,6 +189,9 @@ try {
   ];
   assert.deepEqual(await p.evaluate(examples => examples.map(([name, id]) =>
     streamName(name, "Hidden", id)), cases), cases.map(([, , expected]) => expected));
+  assert.equal(await p.evaluate(() => streamerTitle(
+    {channel:15, id:"1234/8273"}, {name:"Desk 1234 / 8273", device:{ieee:"00124B0001020304"}},
+  )), "Desk");
   await p.evaluate(() => {
     for (const key of ["15-A132/8273", "0-DE:00:00:00:00:01", "ap-02:00:00:00:00:01", "client-02:00:00:00:00:02"])
       delete labels[key];
@@ -691,6 +715,18 @@ try {
   await advance();
   await p.waitForFunction(() => document.querySelectorAll(".airClients li").length === 39);
   assert(await list.evaluate(el => el.matches(":focus-visible")));
+  // A visible control outside the rankings takes precedence over a
+  // client list when a refresh moves its AP down the page.
+  const chartButton = p.locator(".airBars button").first();
+  await chartButton.evaluate(el => {
+    el.focus({preventScroll:true});
+    window.scrollBy(0, el.getBoundingClientRect().top - 40);
+  });
+  ahead = 2;
+  reportNow += 60000;
+  await advance();
+  assert(await chartButton.evaluate(el => el === document.activeElement && el.getBoundingClientRect().top >= 0));
+  await list.focus();
   // A focused list follows its AP past the first 25 rows, even when the
   // reader hasn't clicked More.
   await list.evaluate(el => el.scrollIntoView({block:"center"}));

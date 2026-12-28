@@ -122,16 +122,19 @@ function opaqueToken(identity) {
 }
 let revealed = null,
   hideTimer;
-function streamName(value, fallback, address) {
+function streamName(value, fallback, address, nwk) {
   const name = String(value || "");
   // Match full PAN/address pairs before individual identifiers. A marker
   // can follow an underscore but must not be part of a word like "Japan".
   let clean = name.replace(
-    /(?:(?<![\p{L}\p{N}])PAN[\s:=_-]+)?(?:0x)?[a-f\d]{4}\s*\/\s*(?:NWK[\s:=_-]+)?(?:0x)?(?:[a-f\d]{16}|[a-f\d]{4})(?![a-f\d])/giu,
+    /(?:(?<![\p{L}\p{N}])(?:PAN[\s:=_-]+)?(?:0x)?[a-f\d]{4}\s*\/\s*(?:NWK[\s:=_-]+)?(?:0x)?(?:[a-f\d]{16}|[a-f\d]{4})|[a-f\d]{4}\/[a-f\d]{16})(?![\p{L}\p{N}])/giu,
     pair => {
-      // An unmarked range of years or apartment numbers is a label.
-      const range = /^\d{4}\s*\/\s*\d{4}$/.test(pair);
-      if (range && /\s/.test(pair) && pair.split("/")[1].trim() !== address) return pair;
+      // A spaced numeric range can be a label. Check the short network
+      // address even when the device also has a known IEEE address.
+      if (/^\d{4}\s*\/\s*\d{4}$/.test(pair) && /\s/.test(pair)) {
+        const short = pair.split("/")[1].trim();
+        if (short !== address && short !== nwk) return pair;
+      }
       return "";
     },
   );
@@ -147,9 +150,9 @@ function streamName(value, fallback, address) {
   // Match complete 6- or 8-octet tokens before the fallback for addresses
   // attached to text. Otherwise "Office-" contributes an extra "ce-" octet.
   clean = clean
-    .replace(/(?<![a-z\d])(?:0x)?(?:[a-f\d]{2}[:_.\s-]){5}(?:(?:[a-f\d]{2}[:_.\s-]){2})?[a-f\d]{2}(?![a-z\d])/gi, "")
+    .replace(/(?<![a-z\d])(?:0x)?[a-f\d]{2}([:_.\s-])(?:[a-f\d]{2}\1){4}(?:(?:[a-f\d]{2}\1){2})?[a-f\d]{2}(?![a-z\d])/gi, "")
     .replace(/(?:0x)?(?:[a-f\d]{2}[:_-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}/gi, "")
-    .replace(/(?:(?<![\p{L}\p{N}])(?:PAN|NWK)[\s:=_-]+(?:0x)?|0x)[a-f\d]{4}(?![\p{L}\p{N}])/giu, "")
+    .replace(/(?<![\p{L}\p{N}])(?:(?:PAN|NWK)[\s:=_-]+(?:0x)?|0x)[a-f\d]{4}(?![\p{L}\p{N}])/giu, "")
     .replace(/(?:0x)?[a-f\d]{12,}/gi, (token, offset, text) => {
       if (/^0x/i.test(token)) return "";
       if (known) {
@@ -165,12 +168,14 @@ function streamName(value, fallback, address) {
       return /^[a-f]*\d+$/i.test(token) || /\d{12}/.test(token) ? token : "";
     });
   if (clean === name) return name || fallback;
-  return clean.replace(/\(\s*\)|\[\s*\]/g, "").replace(/\s+_+/g, " ").replace(/^[\s_.:·-]+|[\s_.:·-]+$/g, "") || fallback;
+  return clean.replace(/\([\s,]*\)|\[[\s,]*\]/g, "").replace(/\s+_+|\s{2,}/g, " ")
+    .replace(/^[\s_.:·-]+|[\s_.:·-]+$/g, "") || fallback;
 }
 function streamerTitle(r, label, index) {
   const alias = senderAlias(r);
   return label && label.tag !== "Advertised name"
-    ? streamName(label.name, alias, label.device?.ieee || radioAddress(r, index))
+    ? streamName(label.name, alias, label.device?.ieee || radioAddress(r, index),
+        r.id.split("/")[1] || label.device?.nwk)
     : alias;
 }
 function radioAddress(r, index = identities) {
@@ -242,9 +247,14 @@ function refreshButtons(el, html, options = {}) {
     if (row.bottom > Math.max(0, panel.top) && row.top < Math.min(innerHeight, panel.bottom))
       top = row.top;
   }
+  // A visible control elsewhere on the page (such as a chart bar) takes
+  // precedence over following a client list that changed rank.
+  const outside = restore && active !== document.body && !el.contains(active)
+    ? active.getBoundingClientRect() : null;
+  const anchored = top !== null || (outside && outside.bottom > 0 && outside.top < innerHeight);
   const expanded = new Map(
     [...el.querySelectorAll("details[open] > summary[data-section]")].map(s =>
-      [identity(s), restore?.(s.parentElement, top !== null)]),
+      [identity(s), restore?.(s.parentElement, anchored)]),
   );
   el.innerHTML = html;
   el.rendered = html;
@@ -255,6 +265,7 @@ function refreshButtons(el, html, options = {}) {
       summary.parentElement.open = true;
       expanded.get(id)?.(summary.parentElement);
     }
+  options.afterRestore?.();
   if (!key) return;
   const next = [...el.querySelectorAll("button, summary")].find((b) => identity(b) === key);
   next?.focus({ preventScroll: true });
@@ -4455,6 +4466,7 @@ function showInventory() {
         model: displayId(r),
         role: r.wifi,
         address: radioAddress(r),
+        shortId: id.split("/")[1],
         source: r.wifi
           ? r.wifi === "ap"
             ? "Wi-Fi AP"
@@ -4483,7 +4495,7 @@ function showInventory() {
   const q = $("deviceSearch").value.trim().toLowerCase();
   if (streamer)
     for (const d of devices) {
-      d.name = streamName(d.name, "Unnamed device", d.mac || d.ieee || d.address);
+      d.name = streamName(d.name, "Unnamed device", d.mac || d.ieee || d.address, d.nwk || d.shortId);
     }
   if (!streamer)
     for (const d of devices) {
