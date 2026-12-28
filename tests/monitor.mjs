@@ -243,6 +243,21 @@ async function pausedDemo(t) {
   return p;
 }
 
+test("Narrowing a Wi-Fi window keeps only pins inside the new span", async (t) => {
+  const p = await pausedDemo(t);
+  await p.selectOption("#range", "wifi6");
+  // A third of the way across 20 MHz is about 3.3 MHz below the centre.
+  const spectrum = p.locator("#spectrum");
+  const x = await spectrum.evaluate((el) => 62 + (el.clientWidth - 76) / 3);
+  await spectrum.click({ position: { x, y: 40 } });
+  const reading = await p.innerText("#cursor");
+  assert.match(reading, /2433\.\d+ MHz.*pinned/);
+  await p.click('#wifiWidth [value="10"]');
+  assert.equal(await p.innerText("#cursor"), reading);
+  await p.click('#wifiWidth [value="5"]');
+  assert.doesNotMatch(await p.innerText("#cursor"), /pinned/);
+});
+
 test("Wi-Fi keyboard zoom, waterfall readings and frequency labels", async (t) => {
   const p = await pausedDemo(t);
   // A keyboard zoom can leave the pointer over the same waterfall pixel.

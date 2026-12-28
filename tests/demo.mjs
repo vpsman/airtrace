@@ -197,6 +197,12 @@ try {
     assert(await p.isVisible("#spectrum"));
     assert.equal(await p.evaluate(() => localStorage.getItem("airtrace.profile.v1")), "untouched");
     assert.equal(await p.evaluate(() => localStorage.getItem("airtrace.wifiWidth")), "10");
+    // The demo must ignore a live tab's saved width, even on a cached restore.
+    await p.evaluate(() => {
+      dispatchEvent(new StorageEvent("storage", { key: "airtrace.wifiWidth", newValue: "10", storageArea: localStorage }));
+      dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    assert.deepEqual(await p.evaluate(() => span()), [690, 790]);
     assert(await p.isHidden("#notice"));
     await p.reload();
     await p.waitForSelector(".rx");
