@@ -126,13 +126,15 @@ try {
   assert(await p.evaluate(() => {
     const ap = { wifi: "ap", id: "02:00:00:00:00:01", ssid: "Café" };
     const alias = senderAlias(ap);
-    return ["Upstairs Cafe", "Upstairs Caf\u200bé", "Upstairs CAFE\u0301"].every(
+    return ["Upstairs Cafe", "Upstairs Caf\u200bé", "Upstairs CAFE\u0301", "Ca\u3164fe", "Ca\uffa0fe"].every(
       name => streamerTitle(ap, { name }) === alias,
     ) && streamerTitle({ ...ap, ssid: "Cafe." }, { name: "Cafe." }) === alias
+      && streamerTitle({ ...ap, ssid: "Café-Guest" }, { name: "Cafe Guest" }) === alias
       && streamerTitle(ap, { name: "Upstairs" }) === "Upstairs";
   }));
   await p.evaluate(() => {
-    labels["ap-02:00:00:00:00:01"] = "Garden Wi-Fi";
+    // HTML collapses consecutive spaces, so both labels display the SSID.
+    labels["ap-02:00:00:00:00:01"] = "Garden  Wi-Fi";
     labels["ap-02:00:00:00:00:03"] = "Upstairs GARDEN Wi-Fi";
     airtime.draw();
   });
@@ -140,7 +142,8 @@ try {
     await p.click('[data-metric="' + metric + '"]');
     await p.selectOption("#airBand", "wifi");
     await p.focus(".airBars button");
-    assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker|Garden Wi-Fi/i);
+    assert.doesNotMatch(await p.innerText("#airtime"), /Garden Wi-Fi/i);
+    assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker|Garden\s+Wi-Fi/i);
     assert.equal(await rows.locator(".airMasked").count(), 3);
     assert.equal(await p.locator(".airWinner .airMasked").evaluate(
       el => getComputedStyle(el, "::before").filter), "blur(3px)");

@@ -136,8 +136,9 @@ function streamName(value, fallback) {
 // lowercasing unifies both Greek sigmas and expands both forms of ß.
 function comparableName(text, mask = false) {
   let name = text.normalize("NFKD");
-  // Ignore accents and invisible formatting only for the privacy check.
-  if (mask) name = name.replace(/[\p{M}\p{Cf}]/gu, "").trim();
+  // HTML collapses spaces. For masking, also ignore punctuation, accents
+  // and invisible characters that can leave two labels looking identical.
+  if (mask) name = name.replace(/[\s\p{P}\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "");
   return name.toLowerCase().toUpperCase();
 }
 function streamerTitle(r, label) {
