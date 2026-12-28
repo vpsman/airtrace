@@ -601,10 +601,10 @@ $("wifiWidth").onclick = (event) => {
     updateProfile({
       preferences: { ...profile.preferences, wifiWidth: button.value },
     });
-  } catch {
+  } catch (error) {
     $("wifiWidthError").hidden = false;
     $("wifiWidthMessage").textContent =
-      "Unable to save Wi-Fi width. Check your browser profile and storage.";
+      "Unable to save Wi-Fi width. " + (profileError ? error.message : "Check browser storage.");
     $("wifiWidthError").scrollIntoView({ block: "nearest" });
     return;
   }
@@ -3065,7 +3065,7 @@ function channels() {
   const width = wifi ? wifiWidth() : 2;
   showWifiWidth(wifi);
   $("channelHint").textContent =
-    `Share of sampled 50 kHz bins at least ${info.busy} dB above each receiver’s floor over up to 20 sweeps. ${width} MHz ${wifi ? "Wi-Fi" : ble ? "Bluetooth LE" : "802.15.4"} windows show all energy in the channel, regardless of its source. Select Inspect to view the spectrum.`;
+    `Within each ${width} MHz ${wifi ? "Wi-Fi" : ble ? "Bluetooth LE" : "802.15.4"} window, occupancy is the share of sampled 50 kHz bins at least ${info.busy} dB above the receiver’s floor over up to 20 sweeps. Signals from any source count. Select Inspect to view the spectrum.`;
   const band = wifi ? "wifi" : ble ? "ble" : "zigbee";
   const html = channelPlans[band]
     .map(([ch, fc]) => {

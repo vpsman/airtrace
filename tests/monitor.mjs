@@ -207,6 +207,7 @@ try {
   await p.waitForResponse(r => r.url().includes("/api/status?") && r.ok());
   await p.waitForFunction(() => !busy);
   assert(await widthError.isVisible());
+  assert.match(await widthError.innerText(), /browser storage/i);
   assert.equal(await selectedWidth(), "20");
   await p.locator("#dismissWifiWidthError").press("Enter");
   assert(await widthError.isHidden());
@@ -455,6 +456,15 @@ try {
   await p.click("#pause");
   assert(await p.isHidden("#spectrum"));
   assert(await p.isVisible("#senderSnapshot"));
+  // A profile that failed to load must survive an attempted width change.
+  await p.evaluate(() => localStorage.setItem(Profiles.key, "unreadable"));
+  await p.reload({ waitUntil: "domcontentloaded" });
+  await p.waitForSelector("#profileWarning");
+  await p.click("[data-page=channels]");
+  await p.click('#wifiWidth [value="5"]');
+  assert.match(await widthError.innerText(), /settings could not be loaded/i);
+  assert.equal(await selectedWidth(), "20");
+  assert.equal(await p.evaluate(() => localStorage.getItem(Profiles.key)), "unreadable");
   await p.unrouteAll({ behavior: "wait" });
   assert.deepEqual(errors, []);
   console.log(
