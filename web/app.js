@@ -124,34 +124,19 @@ let revealed = null,
   hideTimer;
 function streamName(value, fallback) {
   // Some integrations use the MAC itself as the friendly name or a suffix.
-  const name = String(value || "")
-    .replace(
-      /(?:0x)?(?:[a-f\d]{2}[:-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}|[a-f\d]{4}\/(?:[a-f\d]{16}|[a-f\d]{4})\b|(?:0x)?[a-f\d]{12,16}|(?:PAN\s+|0x)[a-f\d]{4}\b|(?:\d{1,3}\.){3}\d{1,3}/gi,
-      "",
-    )
-    .replace(/^[\s_.:()·-]+|[\s_.:()·-]+$/g, "");
-  return name || fallback;
-}
-// Compare display variants without rewriting saved names. Uppercase after
-// lowercasing unifies both Greek sigmas and expands both forms of ß.
-function comparableName(text, mask = false) {
-  let name = text.normalize("NFKD");
-  // HTML collapses spaces. For masking, also ignore punctuation, accents
-  // and invisible characters that can leave two labels looking identical.
-  if (mask) name = name.replace(/[\s\p{P}\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "");
-  return name.toLowerCase().toUpperCase();
+  const name = String(value || "");
+  const clean = name.replace(
+    /(?:0x)?(?:[a-f\d]{2}[:-]){5,7}[a-f\d]{2}|(?:0x)?(?:[a-f\d]{4}\.){2,3}[a-f\d]{4}|[a-f\d]{4}\/(?:[a-f\d]{16}|[a-f\d]{4})\b|(?:0x)?[a-f\d]{12,16}|(?:PAN\s+|0x)[a-f\d]{4}\b|(?:\d{1,3}\.){3}\d{1,3}/gi,
+    "",
+  );
+  if (clean === name) return name || fallback;
+  return clean.replace(/\(\s*\)/g, "").replace(/^[\s_.:·-]+|[\s_.:·-]+$/g, "") || fallback;
 }
 function streamerTitle(r, label) {
   const alias = senderAlias(r);
-  if (!label || label.tag === "Advertised name") return alias;
-  const title = streamName(label.name, alias);
-  if (r.wifi === "ap" && r.ssid) {
-    const ssid = comparableName(r.ssid, true);
-    // Check both sides of the address and punctuation cleanup in streamName.
-    if ([label.name, title].some(name =>
-      name.includes(r.ssid) || comparableName(name, true).includes(ssid))) return alias;
-  }
-  return title;
+  return label && label.tag !== "Advertised name"
+    ? streamName(label.name, alias)
+    : alias;
 }
 function radioAddress(r) {
   if (r.wifi || !r.channel) return r.id;

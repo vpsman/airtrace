@@ -123,96 +123,42 @@ try {
   await p.evaluate(() => sessionStorage.setItem("airtrace.demo.streamer", "on"));
   await p.reload();
   await rows.first().waitFor();
-  assert(await p.evaluate(() => {
-    const ap = { wifi: "ap", id: "02:00:00:00:00:01", ssid: "Café" };
-    const alias = senderAlias(ap);
-    return ["Upstairs Cafe", "Upstairs Caf\u200bé", "Upstairs CAFE\u0301", "Ca\u3164fe", "Ca\uffa0fe"].every(
-      name => streamerTitle(ap, { name }) === alias,
-    ) && streamerTitle({ ...ap, ssid: "Cafe." }, { name: "Cafe." }) === alias
-      && streamerTitle({ ...ap, ssid: "Café-Guest" }, { name: "Cafe Guest" }) === alias
-      && streamerTitle(ap, { name: "Upstairs" }) === "Upstairs";
-  }));
+  // Saved names remain visible. The network mask contains only fixed dots,
+  // even if a viewer removes the blur or inspects the screenshot closely.
+  await p.selectOption("#airBand", "wifi");
+  assert.equal(await p.innerText(".airWinner h2"), "Studio AP");
   await p.evaluate(() => {
-    // HTML collapses consecutive spaces, so both labels display the SSID.
-    labels["ap-02:00:00:00:00:01"] = "Garden  Wi-Fi";
-    labels["ap-02:00:00:00:00:03"] = "Upstairs GARDEN Wi-Fi";
+    labels["ap-02:00:00:00:00:01"] = "Garden studio (02:00:00:00:00:01)";
     airtime.draw();
   });
   for (const metric of ["us", "count"]) {
     await p.click('[data-metric="' + metric + '"]');
-    await p.selectOption("#airBand", "wifi");
     await p.focus(".airBars button");
-    assert.doesNotMatch(await p.innerText("#airtime"), /Garden Wi-Fi/i);
-    assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker|Garden\s+Wi-Fi/i);
+    assert.equal(await p.innerText(".airWinner h2"), "Garden studio");
+    assert.match(await p.innerText("#airLegend"), /Garden studio/);
+    assert.match(await p.innerText("#airTip"), /Garden studio/);
+    assert.match(await p.innerText("#airRows"), /Loft AP/);
+    assert.match(await p.innerText("#airRows"), /Work laptop/);
     assert.equal(await rows.locator(".airMasked").count(), 3);
-    assert.equal(await p.locator(".airWinner .airMasked").evaluate(
-      el => getComputedStyle(el, "::before").filter), "blur(3px)");
-    await p.fill("#airSearch", "garden wi-fi");
-    assert.equal(await rows.count(), 0);
-    await p.fill("#airSearch", "");
-    await p.selectOption("#airBand", "");
-    assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker|Garden Wi-Fi/i);
+    const masks = await p.locator("#airtime .airMasked").evaluateAll(els =>
+      els.map(el => {
+        const style = getComputedStyle(el, "::before");
+        return [el.textContent, style.content, style.filter];
+      }));
+    assert.deepEqual(masks, Array(4).fill(["", '"••••••••••••"', "blur(3px)"]));
+    await rows.first().click();
+    assert.doesNotMatch(await p.innerHTML("#airtime"), /02:00:00:|Garden Wi-Fi/i);
     assert.equal(await p.locator("#airRows button").count(), 0);
-  }
-  // Accents, word-final sigma and compatibility spellings in saved AP labels.
-  await p.evaluate(() => {
-    labels["ap-02:00:00:00:00:01"] = "Upstairs CAFE\u0301";
-    labels["ap-02:00:00:00:00:03"] = "Upstairs ΦΩΣ.AP";
-    labels["ap-02:00:00:00:00:05"] = "Upstairs ＳＴＲＡＳＳＥ";
-    const original = api;
-    api = async (path, options) => {
-      const result = await original(path, options);
-      if (path === "airtime") {
-        result.senders.find(r => r.id === "02:00:00:00:00:01").ssid = "Café";
-        result.senders.find(r => r.id === "02:00:00:00:00:03").ssid = "ΦΩΣ";
-        result.senders.find(r => r.id === "02:00:00:00:00:05").ssid = "Straße";
-      }
-      return result;
-    };
-  });
-  await p.click('[data-days="1"]');
-  await rows.first().waitFor();
-  await p.selectOption("#airBand", "wifi");
-  for (const metric of ["us", "count"]) {
-    await p.click('[data-metric="' + metric + '"]');
-    await p.focus(".airBars button");
-    assert.equal(await rows.locator(".airMasked").count(), 3);
-    assert.doesNotMatch((await p.innerHTML("#airtime")).normalize("NFKC"), /Upstairs|Café|ΦΩΣ|Straße|Strasse/i);
-    for (const query of ["cafe\u0301", "φως", "strasse"]) {
+    for (const [query, count] of [["garden studio", 1], ["Loft AP", 2], ["garden wi-fi", 0], ["02:00:", 0]]) {
       await p.fill("#airSearch", query);
-      assert.equal(await rows.count(), 0);
+      assert.equal(await rows.count(), count);
     }
     await p.fill("#airSearch", "");
   }
-  // Lookalikes, visually blank symbols and an expired SSID must all keep
-  // the same AP numbers across both rankings.
-  const apNumbers = await p.evaluate(() => {
-    const ids = ["01", "03", "05"].map(n => "02:00:00:00:00:" + n);
-    const numbers = ids.map(id => senderAlias({ wifi: "ap", id }));
-    labels["ap-" + ids[0]] = "C\u0430fé"; // Cyrillic a
-    labels["ap-" + ids[1]] = "Φ\u2800ΩΣ";
-    labels["ap-" + ids[2]] = "Private office";
-    const original = api;
-    api = async (...args) => {
-      const result = await original(...args);
-      if (args[0] === "airtime") result.senders.find(r => r.id === ids[2]).ssid = null;
-      return result;
-    };
-    return numbers.sort();
-  });
-  await p.click('[data-days="7"]');
-  await rows.first().waitFor();
-  for (const metric of ["us", "count"]) {
-    await p.click('[data-metric="' + metric + '"]');
-    await p.focus(".airBars button");
-    assert.equal(await rows.locator(".airMasked").count(), 2);
-    const titles = rows.filter({ hasText: "Wi-Fi AP" }).locator(".airIdentity b");
-    assert.deepEqual((await titles.allTextContents()).sort(), apNumbers);
-    assert.doesNotMatch(await p.innerHTML("#airtime"), /C\u0430fé|Φ\u2800ΩΣ|Private office/);
-    await p.fill("#airSearch", "Private office");
-    assert.equal(await rows.count(), 0);
-    await p.fill("#airSearch", "");
-  }
+  await p.selectOption("#airBand", "");
+  assert.match(await p.innerText("#airRows"), /Desk lamp/);
+  assert.match(await p.innerText("#airRows"), /Headphones/);
+  assert.doesNotMatch(await p.innerHTML("#airtime"), /DE:00:|A132|02:00:00:|Kitchen speaker|Garden Wi-Fi/i);
   // A direct link has no live stream to supply the imported network's channel.
   await p.setViewportSize({ width: 1440, height: 900 });
   await p.addInitScript(() => localStorage.setItem("airtrace.networks.v1", JSON.stringify({
@@ -407,6 +353,19 @@ try {
   assert.equal(await rows.count(), 2);
   assert.equal(await rows.locator(".airMasked").count(), 1);
   assert.equal(await p.locator(".airWinner .airMasked").count(), 1);
+  assert.match(await p.innerText(".airWinner h2"), /^Sender \d+$/);
+  await p.evaluate(() => {
+    labels["ap-02:00:00:00:00:01"] = "Workshop";
+    labels["ap-02:00:00:00:00:02"] = "Office (west)";
+    airtime.draw();
+  });
+  for (const metric of ["us", "count"]) {
+    await p.click('[data-metric="' + metric + '"]');
+    assert.deepEqual((await rows.locator(".airIdentity b").allTextContents()).sort(), ["Office (west)", "Workshop"]);
+    assert.equal(await rows.filter({ hasText: "Office" }).locator(".airMasked").count(), 0);
+    assert.equal(await rows.filter({ hasText: "Workshop" }).locator(".airMasked").count(), 1);
+    assert.doesNotMatch(await p.innerHTML("#airtime"), /02:00:00:/);
+  }
   assert.deepEqual(errors, []);
   console.log("PASS airtime ranking, trends, periods, search, labels, navigation and privacy");
 } finally {

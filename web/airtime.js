@@ -125,8 +125,8 @@ function createAirtime() {
       r.key = "audio-" + r.audio;
       return;
     }
-    // An AP label can reveal a network even after the broadcast name expires.
-    const label = streamer && r.wifi === "ap" ? null : lookup(r, pans, data);
+    // Only saved labels can name APs in streamer mode. Never fall back to an SSID or MAC.
+    const label = lookup(r, pans, data);
     const ssid = !streamer && r.wifi === "ap" && r.ssid;
     r.name = streamer ? streamerTitle(r, label)
       : label?.name || ssid || displayId(r);
@@ -364,6 +364,8 @@ function createAirtime() {
       </div></details>`;
   }
 
+  // Normalize spellings for search without changing displayed labels.
+  const comparableName = text => text.normalize("NFKD").toLowerCase().toUpperCase();
   function rows() {
     const query = comparableName(search.value.trim());
     const found = !query ? ranked : ranked.filter((r) =>
