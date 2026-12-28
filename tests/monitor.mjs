@@ -209,8 +209,10 @@ test("Wi-Fi selection survives invalid profile data and Back navigation", async 
   assert.equal(await p.inputValue("#range"), "wifi6");
   assert(await p.isVisible("#wifiWidth"));
   assert.equal(await selectedWidth(p), "5");
-  // WebKit can restore values from dynamically inserted channel menus into
-  // unnamed selects, leaving both the signal filter and protocol blank.
+  // Chromium restores unnamed menus too. Check the names explicitly because
+  // WebKit can otherwise restore values from the dynamic channel menus here.
+  assert.equal(await p.getAttribute("#kind", "name"), "kind");
+  assert.equal(await p.getAttribute("#protocol", "name"), "protocol");
   assert.equal(await p.inputValue("#kind"), "all");
   await p.click("[data-page=channels]");
   assert.equal(await p.inputValue("#protocol"), "Wi-Fi");
