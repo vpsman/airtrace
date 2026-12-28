@@ -1,21 +1,289 @@
 // Run against a local Airtrace test instance with Playwright and Chromium.
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
+import { after, test } from "node:test";
+
 const url = process.argv[2] || "http://127.0.0.1:18787/";
 const browser = await chromium.launch();
-try {
+after(() => browser.close());
+
+async function newPage(t) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const p = await context.newPage();
   const errors = [];
-  p.on("pageerror", (err) => {
-    console.log(err.message);
-    errors.push(err.message);
+  context.on("weberror", (e) => errors.push(e.error().message));
+  context.setDefaultTimeout(5500);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, []);
   });
-  p.setDefaultTimeout(5500);
+  return p;
+}
+
+const selectedWidth = (p) => p.getAttribute("#wifiWidth [aria-pressed=true]", "value");
+
+test("Wi-Fi selection before the first receiver status", async (t) => {
+  const p = await newPage(t);
   let releaseStatus;
   const ready = new Promise((resolve) => { releaseStatus = resolve; });
-  await p.route(/\/api\/(status|frames)\?/, async (route) => {
+  await p.route(/\/api\/status\?/, async (route) => {
     await ready;
+    await route.continue();
+  });
+  await p.goto(url, { waitUntil: "domcontentloaded" });
+  // The user can choose a channel before the receiver list arrives.
+  await p.selectOption("#range", "wifi6");
+  assert(await p.isVisible("#wifiWidth"));
+  assert(await p.isHidden("#wifiWindow"));
+  await p.click("[data-page=channels]");
+  await p.selectOption("#protocol", "Bluetooth LE");
+  assert(await p.isHidden("#wifiWidth"));
+  await p.selectOption("#protocol", "Wi-Fi");
+  assert(await p.isVisible("#wifiWidth"));
+  await p.click("[data-page=monitor]");
+  releaseStatus();
+  await p.waitForSelector("#wifiWindow");
+  assert.match(await p.innerText("#wifiWindow"), /2427–2447 MHz/);
+});
+
+test("Wi-Fi storage failure, dismissal and retry", async (t) => {
+  const p = await newPage(t);
+  await p.goto(url);
+  await p.waitForSelector(".rx");
+  await p.click("[data-page=channels]");
+  assert.equal(await selectedWidth(p), "20");
+  // A healthy status poll must not dismiss a storage failure.
+  const failWidthSave = () => p.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    try {
+      Storage.prototype.setItem = () => { throw new DOMException("Full", "QuotaExceededError"); };
+      document.querySelector('#wifiWidth [value="10"]').click();
+    } finally {
+      Storage.prototype.setItem = save;
+    }
+  });
+  const widthError = p.getByText(/Unable to save Wi-Fi width/);
+  await failWidthSave();
+  await p.waitForResponse(r => r.url().includes("/api/status?") && r.ok());
+  await p.waitForFunction(() => !busy);
+  assert(await widthError.isVisible());
+  assert.match(await widthError.innerText(), /browser storage/i);
+  assert.match(await widthError.innerText(), /10 MHz applies only in this tab/);
+  assert.equal(await selectedWidth(p), "10");
+  assert.match(await p.innerText("#channelHint"), /10 MHz Wi-Fi/);
+  assert.equal(await p.evaluate(() => storedWifiWidth()), 20);
+  await p.locator("#dismissWifiWidthError").press("Enter");
+  assert(await widthError.isHidden());
+  assert(await p.evaluate(() => document.activeElement.matches("#wifiWidth [aria-pressed=true]")));
+  await failWidthSave();
+  await p.selectOption("#protocol", "Bluetooth LE");
+  assert(await widthError.isHidden());
+  await p.selectOption("#protocol", "Wi-Fi");
+  await failWidthSave();
+  await p.click("[data-page=monitor]");
+  assert(await widthError.isHidden());
+  await p.click("[data-page=channels]");
+  await failWidthSave();
+  assert(await widthError.isVisible());
+  await p.click('#wifiWidth [value="10"]');
+  assert(await widthError.isHidden());
+  assert.equal(await p.evaluate(() => storedWifiWidth()), 10);
+});
+
+test("Wi-Fi windows, cross-tab focus and map dragging", async (t) => {
+  const p = await newPage(t);
+  await p.goto(url);
+  await p.waitForSelector(".rx");
+  const initialProfile = await p.evaluate(() => localStorage.getItem(Profiles.key));
+  await p.click("[data-page=channels]");
+  await p.click('#wifiWidth [value="10"]');
+  await p.click("#channelsList [data-range=wifi6]");
+  assert.deepEqual(await p.evaluate(() => span()), [640, 840]);
+  assert.equal(await p.locator("#channelGuide .wifi button").count(), 3);
+  await p.evaluate(() => { window.beforeWidth = stream; });
+  await p.click('#wifiWidth [value="5"]');
+  assert(await p.evaluate(() => stream instanceof EventSource && stream === window.beforeWidth),
+    "changing Wi-Fi width keeps the existing live connection");
+  // A 0.25.0 tab rejects unknown profile keys. Width must not touch its data.
+  assert.equal(await p.evaluate(() => localStorage.getItem(Profiles.key)), initialProfile);
+  assert.deepEqual(await p.evaluate(() => span()), [690, 790]);
+  assert.equal(await p.locator("#channelGuide .wifi button").count(), 1);
+  assert.match(await p.innerText("#wifiWindow"), /2434\.5–2439\.5 MHz/);
+  // A delayed storage event from another tab must not override the last write.
+  await p.evaluate(() => {
+    dispatchEvent(new StorageEvent("storage", {
+      key: wifiWidthKey, newValue: "10", storageArea: localStorage,
+    }));
+  });
+  assert.equal(await selectedWidth(p), "5");
+  const other = await p.context().newPage();
+  await other.goto(url, { waitUntil: "domcontentloaded" });
+  await other.click("[data-page=channels]");
+  assert.equal(await other.getAttribute("#wifiWidth [aria-pressed=true]", "value"), "5");
+  const setOtherWidth = (width) => other.click(`#wifiWidth [value="${width}"]`);
+  await p.focus("#channelGuide [data-range=wifi6]");
+  await setOtherWidth("10");
+  await p.waitForFunction(() => span()[0] === 640);
+  assert.equal(await p.evaluate(() => document.activeElement.dataset.range), "wifi6");
+  await p.focus("#channelGuide [data-range=wifi5]");
+  await setOtherWidth("5");
+  await p.waitForFunction(() => span()[0] === 690);
+  assert.equal(await p.evaluate(() => document.activeElement.dataset.range), "wifi6");
+  await setOtherWidth("10");
+  await p.waitForFunction(() => span()[0] === 640);
+  await p.click("[data-page=map]");
+  const marker = p.locator("#pins button").first();
+  await marker.press("ArrowRight");
+  const beforeDrag = await p.evaluate(() => positions[0][0]);
+  await marker.hover();
+  await p.mouse.down();
+  const point = await marker.boundingBox();
+  await p.mouse.move(point.x + 75, point.y);
+  await setOtherWidth("5");
+  await p.waitForFunction(() => wifiWidth === 5);
+  await p.mouse.up();
+  assert(await p.evaluate((x) => Profiles.load().map.positions[0][0] > x, beforeDrag));
+  await other.close();
+  await p.click("[data-page=channels]");
+  assert.equal(await selectedWidth(p), "5");
+});
+
+test("Wi-Fi selection survives invalid profile data and Back navigation", async (t) => {
+  const p = await newPage(t);
+  await p.goto(url);
+  // Width is independent of the profile. Ignore invalid saved widths.
+  await p.evaluate(() => {
+    localStorage.setItem(Profiles.key, "unreadable");
+    localStorage.setItem(wifiWidthKey, "40");
+  });
+  await p.reload({ waitUntil: "domcontentloaded" });
+  await p.waitForSelector("#profileWarning");
+  await p.selectOption("#range", "wifi6");
+  assert.equal(await selectedWidth(p), "20");
+  await p.click('#wifiWidth [value="5"]');
+  assert.equal(await selectedWidth(p), "5");
+  assert.equal(await p.evaluate(() => localStorage.getItem(Profiles.key)), "unreadable");
+  // Chromium restores the menu on Back without firing its change handler.
+  await p.goto(url + "?demo");
+  await p.goBack();
+  assert.equal(await p.inputValue("#range"), "wifi6");
+  assert(await p.isVisible("#wifiWidth"));
+  assert.equal(await selectedWidth(p), "5");
+});
+
+test("Back restores the demo channel and occupancy before the next refresh", async (t) => {
+  const p = await newPage(t);
+  await p.goto(url + "?demo");
+  await p.waitForSelector(".rx");
+  await p.selectOption("#range", "wifi6");
+  await p.goto("about:blank");
+  await p.goBack();
+  assert.equal(await p.inputValue("#range"), "wifi6");
+  assert(await p.isVisible("#wifiWidth"));
+  assert(await p.isVisible("#wifiWindow"));
+  assert.match(await p.innerText("#wifiWindow"), /2427–2447 MHz/);
+});
+
+async function pausedDemo(t) {
+  const p = await newPage(t);
+  await p.goto(url + "?demo");
+  await p.waitForSelector("#liveRows .heard");
+  await p.click("#pause");
+  await p.click("#prev");
+  return p;
+}
+
+test("Wi-Fi keyboard zoom, waterfall readings and frequency labels", async (t) => {
+  const p = await pausedDemo(t);
+  // A keyboard zoom can leave the pointer over the same waterfall pixel.
+  await p.selectOption("#range", "wifi6");
+  await p.click('#wifiWidth [value="20"]');
+  await p.focus('#wifiWidth [value="5"]');
+  const waterfall = p.locator("#waterfall");
+  const position = await waterfall.evaluate((el) => ({ x: 62 + (el.clientWidth - 76) / 4, y: 25 }));
+  await waterfall.hover({ position });
+  assert.match(await waterfall.getAttribute("title"), /243[12]\.\d+ MHz/);
+  await p.keyboard.press("Enter");
+  assert.equal(await selectedWidth(p), "5");
+  assert.equal(await waterfall.getAttribute("title"), "");
+  await waterfall.hover({ position: { ...position, x: position.x + 1 } });
+  const tooltip = await waterfall.getAttribute("title");
+  assert.match(tooltip, /2435\.\d+ MHz/);
+  await p.keyboard.press("Enter");
+  assert.equal(await waterfall.getAttribute("title"), tooltip,
+    "reselecting the same width preserves the current reading");
+  // The 5 MHz window has half-MHz edges on both plots.
+  const labels = await p.evaluate(() => {
+    const ticks = { spectrum: [], waterfall: [] };
+    const proto = CanvasRenderingContext2D.prototype;
+    const original = proto.fillText;
+    try {
+      proto.fillText = function (value, ...args) {
+        ticks[this.canvas.id]?.push(String(value));
+        return original.call(this, value, ...args);
+      };
+      draw();
+    } finally {
+      proto.fillText = original;
+    }
+    return ticks;
+  });
+  for (const [plot, ticks] of Object.entries(labels)) {
+    const axis = ticks.map(Number).filter((n) => n > 2400).sort((a, b) => a - b);
+    assert(axis.includes(2437), plot + " missing centre frequency");
+    assert.deepEqual(axis, axis.map((_, i) => 2434.5 + i * 5 / (axis.length - 1)),
+      plot + " ticks run evenly between both edges");
+  }
+});
+
+test("Wi-Fi occupancy across widths on the same recorded sweeps", async (t) => {
+  const p = await pausedDemo(t);
+  // Place a 5 MHz signal on channel 6 in the paused history. All three
+  // windows must use those same bins, without advancing the playback cursor.
+  const recorded = await p.evaluate(() => {
+    for (const f of frames)
+      for (const r of f.rows)
+        if (r) r.bins.fill(r.floor).fill(r.floor + info.busy, 690, 790);
+    return cur().t;
+  });
+  await p.click("[data-page=channels]");
+  for (const [width, percent] of [[5, 100], [20, 25], [10, 50]]) {
+    await p.click(`#wifiWidth [value="${width}"]`);
+    assert.match(await p.innerText("#channelHint"), new RegExp(width + " MHz Wi-Fi"));
+    const row = p.locator(".chan:has([data-range=wifi6])");
+    assert.equal(await row.locator(".between span:last-child").first().innerText(), percent + "%");
+    assert.equal(await p.innerText("#summary [data-range=wifi6] > span:last-child"), percent + "%");
+  }
+  await p.click("#channelsList [data-range=wifi6]");
+  assert.match(await p.innerText("#wifiWindow"), /A 50%/);
+  await p.click('#wifiWidth [value="20"]');
+  assert.equal(await selectedWidth(p), "20");
+  assert.deepEqual(await p.evaluate(() => span()), [540, 940]);
+  assert.match(await p.innerText("#wifiWindow"), /A 25%/);
+  assert.equal(await p.evaluate(() => paused && cur().t), recorded);
+  // Exercise every trace colour and wrap the readings on a narrow screen.
+  await p.setViewportSize({ width: 320, height: 900 });
+  const readings = await p.evaluate(() => {
+    const receivers = info.receivers, rows = frames[idx].rows;
+    try {
+      info.receivers = Array(8).fill(receivers[0]);
+      frames[idx].rows = Array(8).fill(rows.find(Boolean));
+      renderSpectrum();
+      const panel = $("wifiWindow");
+      return [panel.innerText, panel.scrollWidth <= panel.clientWidth];
+    } finally {
+      info.receivers = receivers;
+      frames[idx].rows = rows;
+      renderSpectrum();
+    }
+  });
+  assert.match(readings[0], /H 25%/);
+  assert(readings[1], "eight occupancy readings fit the panel");
+});
+
+test("Monitor sizing, paging, focus, responsive layout, saved settings and playback", async (t) => {
+  const p = await newPage(t);
+  await p.route(/\/api\/(status|frames)\?/, async (route) => {
     const r = await route.fetch({
       url: route.request().url().replace("demo=false", "demo=true"),
     });
@@ -111,20 +379,6 @@ try {
     };
   });
   await p.goto(url, { waitUntil: "domcontentloaded" });
-  // The user can choose a channel before the receiver list arrives.
-  await p.selectOption("#range", "wifi6");
-  assert(await p.isVisible("#wifiWidth"));
-  assert(await p.isHidden("#wifiWindow"));
-  await p.click("[data-page=channels]");
-  await p.selectOption("#protocol", "Bluetooth LE");
-  assert(await p.isHidden("#wifiWidth"));
-  await p.selectOption("#protocol", "Wi-Fi");
-  assert(await p.isVisible("#wifiWidth"));
-  await p.click("[data-page=monitor]");
-  releaseStatus();
-  await p.waitForSelector("#wifiWindow");
-  assert.match(await p.innerText("#wifiWindow"), /2427–2447 MHz/);
-  await p.selectOption("#range", "0");
   await p.waitForSelector("#liveRows .heard");
   const rows = p.locator("#liveRows .heard");
   async function aligned() {
@@ -207,93 +461,6 @@ try {
   assert.equal(await p.inputValue("#range"), "zigbee11");
   await p.click("[data-page=channels]");
   assert(await p.isHidden("#liveInterval"));
-  const selectedWidth = () => p.getAttribute("#wifiWidth [aria-pressed=true]", "value");
-  assert.equal(await selectedWidth(), "20");
-  const initialProfile = await p.evaluate(() => localStorage.getItem(Profiles.key));
-  // A healthy status poll must not dismiss a storage failure.
-  const failWidthSave = () => p.evaluate(() => {
-    const save = Storage.prototype.setItem;
-    try {
-      Storage.prototype.setItem = () => { throw new DOMException("Full", "QuotaExceededError"); };
-      document.querySelector('#wifiWidth [value="10"]').click();
-    } finally {
-      Storage.prototype.setItem = save;
-    }
-  });
-  const widthError = p.getByText(/Unable to save Wi-Fi width/);
-  await failWidthSave();
-  await p.waitForResponse(r => r.url().includes("/api/status?") && r.ok());
-  await p.waitForFunction(() => !busy);
-  assert(await widthError.isVisible());
-  assert.match(await widthError.innerText(), /browser storage/i);
-  assert.match(await widthError.innerText(), /10 MHz applies only in this tab/);
-  assert.equal(await selectedWidth(), "10");
-  assert.match(await p.innerText("#channelHint"), /10 MHz Wi-Fi/);
-  assert.equal(await p.evaluate(() => storedWifiWidth()), 20);
-  await p.locator("#dismissWifiWidthError").press("Enter");
-  assert(await widthError.isHidden());
-  assert(await p.evaluate(() => document.activeElement.matches("#wifiWidth [aria-pressed=true]")));
-  await failWidthSave();
-  await p.selectOption("#protocol", "Bluetooth LE");
-  assert(await widthError.isHidden());
-  await p.selectOption("#protocol", "Wi-Fi");
-  await failWidthSave();
-  await p.click("[data-page=monitor]");
-  assert(await widthError.isHidden());
-  await p.click("[data-page=channels]");
-  await failWidthSave();
-  assert(await widthError.isVisible());
-  await p.click('#wifiWidth [value="10"]');
-  assert(await widthError.isHidden());
-  assert.equal(await p.evaluate(() => storedWifiWidth()), 10);
-  await p.click("#channelsList [data-range=wifi6]");
-  assert.deepEqual(await p.evaluate(() => span()), [640, 840]);
-  assert.equal(await p.locator("#channelGuide .wifi button").count(), 3);
-  await p.evaluate(() => { window.beforeWidth = stream; });
-  await p.click('#wifiWidth [value="5"]');
-  assert(await p.evaluate(() => stream === window.beforeWidth));
-  // A 0.25.0 tab rejects unknown profile keys. Width must not touch its data.
-  assert.equal(await p.evaluate(() => localStorage.getItem(Profiles.key)), initialProfile);
-  assert.deepEqual(await p.evaluate(() => span()), [690, 790]);
-  assert.equal(await p.locator("#channelGuide .wifi button").count(), 1);
-  assert.match(await p.innerText("#wifiWindow"), /2434\.5–2439\.5 MHz/);
-  // A delayed storage event from another tab must not override the last write.
-  await p.evaluate(() => {
-    dispatchEvent(new StorageEvent("storage", {
-      key: wifiWidthKey, newValue: "10", storageArea: localStorage,
-    }));
-  });
-  assert.equal(await selectedWidth(), "5");
-  const other = await context.newPage();
-  await other.goto(url, { waitUntil: "domcontentloaded" });
-  await other.click("[data-page=channels]");
-  assert.equal(await other.getAttribute("#wifiWidth [aria-pressed=true]", "value"), "5");
-  const setOtherWidth = (width) => other.click(`#wifiWidth [value="${width}"]`);
-  await p.focus("#channelGuide [data-range=wifi6]");
-  await setOtherWidth("10");
-  await p.waitForFunction(() => span()[0] === 640);
-  assert.equal(await p.evaluate(() => document.activeElement.dataset.range), "wifi6");
-  await p.focus("#channelGuide [data-range=wifi5]");
-  await setOtherWidth("5");
-  await p.waitForFunction(() => span()[0] === 690);
-  assert.equal(await p.evaluate(() => document.activeElement.dataset.range), "wifi6");
-  await setOtherWidth("10");
-  await p.waitForFunction(() => span()[0] === 640);
-  await p.click("[data-page=map]");
-  const marker = p.locator("#pins button").first();
-  await marker.press("ArrowRight");
-  const beforeDrag = await p.evaluate(() => positions[0][0]);
-  await marker.hover();
-  await p.mouse.down();
-  const point = await marker.boundingBox();
-  await p.mouse.move(point.x + 75, point.y);
-  await setOtherWidth("5");
-  await p.waitForFunction(() => wifiWidth === 5);
-  await p.mouse.up();
-  assert(await p.evaluate((x) => Profiles.load().map.positions[0][0] > x, beforeDrag));
-  await other.close();
-  await p.click("[data-page=channels]");
-  assert.equal(await selectedWidth(), "5");
   await p.selectOption("#protocol", "Bluetooth LE");
   assert(await p.isHidden("#wifiWidth"));
   await p.focus("#channelsList [data-fc='2480']");
@@ -312,6 +479,7 @@ try {
   await p.click("#channelGuide [data-range=zigbee26]");
   assert.equal(await p.inputValue("#range"), "zigbee26");
   await p.selectOption("#range", "wifi13");
+  await p.click('#wifiWidth [value="5"]');
   assert.deepEqual(await p.evaluate(() => span()), [1390, 1490]);
   await p.evaluate(() => window.scrollTo(0, 0));
   const widths = [1440, 1280, 1080, 1024, 1000, 820, 620, 390, 320];
@@ -395,7 +563,7 @@ try {
   await p.waitForSelector(".heard", { timeout: 11000 });
   assert.equal(await p.inputValue("#liveSize"), "16");
   assert.equal(await p.inputValue("#liveInterval"), "2000");
-  assert.equal(await selectedWidth(), "5");
+  assert.equal(await selectedWidth(p), "5");
   assert(await p.isHidden("#wifiWidth"));
   assert.equal(await p.evaluate(() => stream.url), "/api/live?interval_ms=2000");
   assert.equal(await rows.count(), 16);
@@ -417,87 +585,8 @@ try {
     $("date").value = iso(t);
     return $("date").validity.stepMismatch || Date.parse($("date").value) !== t;
   }), false, "History preserves the exact sweep time");
-  // A keyboard zoom can leave the pointer over the same waterfall pixel.
-  await p.selectOption("#range", "wifi6");
-  await p.click('#wifiWidth [value="20"]');
-  await p.focus('#wifiWidth [value="5"]');
-  const waterfall = p.locator("#waterfall");
-  const position = await waterfall.evaluate((el) => ({ x: 62 + (el.clientWidth - 76) / 4, y: 25 }));
-  await waterfall.hover({ position });
-  assert.match(await waterfall.getAttribute("title"), /243[12]\.\d+ MHz/);
-  await p.keyboard.press("Enter");
-  assert.equal(await selectedWidth(), "5");
-  assert.equal(await waterfall.getAttribute("title"), "");
-  await waterfall.hover({ position: { ...position, x: position.x + 1 } });
-  const tooltip = await waterfall.getAttribute("title");
-  assert.match(tooltip, /2435\.\d+ MHz/);
-  await p.keyboard.press("Enter");
-  assert.equal(await waterfall.getAttribute("title"), tooltip,
-    "reselecting the same width preserves the current reading");
-  // The 5 MHz window has half-MHz edges on both plots.
-  const labels = await p.evaluate(() => {
-    const ticks = { spectrum: [], waterfall: [] };
-    const proto = CanvasRenderingContext2D.prototype;
-    const original = proto.fillText;
-    try {
-      proto.fillText = function (value, ...args) {
-        ticks[this.canvas.id]?.push(String(value));
-        return original.call(this, value, ...args);
-      };
-      draw();
-    } finally {
-      proto.fillText = original;
-    }
-    return ticks;
-  });
-  for (const [plot, ticks] of Object.entries(labels)) {
-    const axis = ticks.map(Number).filter((n) => n > 2400).sort((a, b) => a - b);
-    assert(axis.includes(2437), plot + " missing centre frequency");
-    assert.deepEqual(axis, axis.map((_, i) => 2434.5 + i * 5 / (axis.length - 1)),
-      plot + " ticks run evenly between both edges");
-  }
-  // Place a 5 MHz signal on channel 6 in the paused history. All three
-  // windows must use those same bins, without advancing the playback cursor.
-  const recorded = await p.evaluate(() => {
-    for (const f of frames)
-      for (const r of f.rows)
-        if (r) r.bins.fill(r.floor).fill(r.floor + info.busy, 690, 790);
-    return cur().t;
-  });
   await p.click("[data-page=channels]");
-  for (const [width, percent] of [[5, 100], [20, 25], [10, 50]]) {
-    await p.click(`#wifiWidth [value="${width}"]`);
-    assert.match(await p.innerText("#channelHint"), new RegExp(width + " MHz Wi-Fi"));
-    const row = p.locator(".chan:has([data-range=wifi6])");
-    assert.equal(await row.locator(".between span:last-child").first().innerText(), percent + "%");
-    assert.equal(await p.innerText("#summary [data-range=wifi6] > span:last-child"), percent + "%");
-  }
-  await p.click("#channelsList [data-range=wifi6]");
-  assert.match(await p.innerText("#wifiWindow"), /A 50%/);
-  await p.click('#wifiWidth [value="20"]');
-  assert.equal(await selectedWidth(), "20");
-  assert.deepEqual(await p.evaluate(() => span()), [540, 940]);
-  assert.match(await p.innerText("#wifiWindow"), /A 25%/);
-  assert.equal(await p.evaluate(() => paused && cur().t), recorded);
-  // Exercise every trace colour and wrap the readings on a narrow screen.
-  await p.setViewportSize({ width: 320, height: 900 });
-  const readings = await p.evaluate(() => {
-    const receivers = info.receivers, rows = frames[idx].rows;
-    try {
-      info.receivers = Array(8).fill(receivers[0]);
-      frames[idx].rows = Array(8).fill(rows.find(Boolean));
-      renderSpectrum();
-      const panel = $("wifiWindow");
-      return [panel.innerText, panel.scrollWidth <= panel.clientWidth];
-    } finally {
-      info.receivers = receivers;
-      frames[idx].rows = rows;
-      renderSpectrum();
-    }
-  });
-  assert.match(readings[0], /H 25%/);
-  assert(readings[1], "eight occupancy readings fit the panel");
-  await p.setViewportSize({ width: 1440, height: 900 });
+  await p.click("[data-page=monitor]");
   assert.deepEqual(await rows.allInnerTexts(), snapshot);
   await p.click("#liveBack");
   assert.match(await p.innerText("#liveRange"), /1–16 of 124/);
@@ -513,29 +602,5 @@ try {
   await p.click("#pause");
   assert(await p.isHidden("#spectrum"));
   assert(await p.isVisible("#senderSnapshot"));
-  // Width is independent of the profile. Ignore invalid saved widths.
-  await p.evaluate(() => {
-    localStorage.setItem(Profiles.key, "unreadable");
-    localStorage.setItem(wifiWidthKey, "40");
-  });
-  await p.reload({ waitUntil: "domcontentloaded" });
-  await p.waitForSelector("#profileWarning");
-  await p.selectOption("#range", "wifi6");
-  assert.equal(await selectedWidth(), "20");
-  await p.click('#wifiWidth [value="5"]');
-  assert.equal(await selectedWidth(), "5");
-  assert.equal(await p.evaluate(() => localStorage.getItem(Profiles.key)), "unreadable");
   await p.unrouteAll({ behavior: "wait" });
-  // Chromium restores the menu on Back without firing its change handler.
-  await p.goto(url + "?demo");
-  await p.goBack();
-  assert.equal(await p.inputValue("#range"), "wifi6");
-  assert(await p.isVisible("#wifiWidth"));
-  assert.equal(await selectedWidth(), "5");
-  assert.deepEqual(errors, []);
-  console.log(
-    "PASS monitor sizing, paging, focus, responsive layout, saved settings and playback",
-  );
-} finally {
-  await browser.close();
-}
+});

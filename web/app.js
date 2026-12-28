@@ -601,8 +601,11 @@ function updateWifiWidthVisibility() {
   $("wifiWidth").hidden = !visible;
   $("wifiWidthError").hidden = true;
 }
-// Back navigation can restore the frequency menu without firing change.
-window.addEventListener("pageshow", updateWifiWidthVisibility);
+// Back can restore the menu without firing change, after the demo has drawn.
+window.addEventListener("pageshow", () => {
+  updateWifiWidthVisibility();
+  if (info && page === "monitor") renderSpectrum();
+});
 function dismissWifiWidthError() {
   if (document.activeElement === $("dismissWifiWidthError"))
     $("wifiWidth").querySelector('[aria-pressed="true"]').focus();

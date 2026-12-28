@@ -2582,7 +2582,7 @@ body:has(#airtime:not([hidden])) .heading {flex-wrap:wrap}
   border:0;
   border-radius:6px;
 }
-.airSwitch button:where(:enabled):hover {color:white}
+.airSwitch button:hover {color:white}
 .airSwitch button[aria-pressed=true] {color:var(--mint);background:#1a3938}
 #airPeriod button[aria-pressed=true] {background:#303b4f;color:white}
 #airBand {height:38px;max-width:100%;font-size:13px}
