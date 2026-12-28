@@ -79,7 +79,7 @@ sudo apt install build-essential dpkg-dev python3
 sudo apt install -t trixie-backports rustc cargo
 bash packaging/build.sh
 (cd dist && sha256sum -c SHA256SUMS)
-sudo apt install "./dist/airtrace_0.25.0_$(dpkg --print-architecture).deb"
+sudo apt install "./dist/airtrace_0.26.0_$(dpkg --print-architecture).deb"
 sudoedit /etc/airtrace/airtrace.toml
 sudo systemctl enable --now airtrace
 sudo systemctl restart airtrace
@@ -87,7 +87,7 @@ sudo systemctl restart airtrace
 
 The service runs as the `airtrace` user. Its default database is `/var/lib/airtrace/airtrace.sqlite3`. Check `systemctl status airtrace` and `journalctl -u airtrace` if a receiver stays offline. The Ethernet receiver accepts one client at a time.
 
-The installed documentation under `/usr/share/doc/airtrace/` includes the README, user guide and project licence. Links to the firmware, its Apache notice, example configuration, source directories and tests refer to the source tree. To follow them, open the README in the checkout or the extracted `dist/airtrace-0.25.0-source.tar.gz` archive.
+The installed documentation under `/usr/share/doc/airtrace/` includes the README, user guide and project licence. Links to the firmware, its Apache notice, example configuration, source directories and tests refer to the source tree. To follow them, open the README in the checkout or the extracted `dist/airtrace-0.26.0-source.tar.gz` archive.
 
 Removing or purging the Debian package leaves the database in place. When retiring a server, review the configured database path, SQLite side files and backups for saved device and network data.
 
@@ -119,6 +119,14 @@ npm install --no-save --package-lock=false playwright@1.66.1
 npx playwright install chromium
 for test in tests/*.mjs; do node "$test" http://127.0.0.1:8787/ || exit 1; done
 ```
+
+To check Wi-Fi width on Back in Chromium, Firefox or WebKit, open the live example dashboard in two tabs of a fresh browser profile. No receiver is needed.
+
+1. In the first tab, select Wi-Fi channel 6 and 5 MHz in Monitor. Open `/?demo` in that tab.
+2. In the second tab, choose 10 MHz in Channels. Return to the first tab and use the browser's Back button.
+3. If the browser reset the channel on reload, select Wi-Fi channel 6 again. Check that Monitor shows 10 MHz and 2432–2442 MHz. Open Channels and check that Wi-Fi is selected and the hint describes a 10 MHz window.
+
+To distinguish a cached restore from a reload, run `addEventListener("pageshow", e => console.log(e.persisted))` in the first tab's console before opening the demo. A cached restore logs `true`. A reload discards the listener.
 
 The Debian recipe is for local installation. Review dependency licences and include the required sources and notices before redistributing any binaries.
 

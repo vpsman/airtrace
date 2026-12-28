@@ -494,7 +494,7 @@ footer {
   padding: 20px 0 28px;
   gap: 12px;
 }
-#notice {
+#notice, #wifiWidthError {
   padding: 10px 14px;
   margin-top: 16px;
   border: 1px solid #594632;
@@ -1172,6 +1172,41 @@ dialog p {
   gap: 3px;
   container-type: inline-size;
 }
+#wifiWindow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 4px 16px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+#wifiWindow span {
+  font: 12px var(--mono);
+  white-space: nowrap;
+}
+#wifiWindow span:first-child {margin-right: auto}
+#wifiWindow span:not(:first-child) {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  border-radius: 4px;
+  padding: 2px 5px;
+}
+#wifiWidth button {flex: 1; white-space: nowrap}
+#channels .cap:has(#wifiWidth:not([hidden])), .heading:has(.tools #wifiWidth:not([hidden])) {
+  flex-wrap: wrap;
+}
+@media (max-width: 910px) {
+  .tools #wifiWidth {
+    grid-column: 1 / -1;
+    flex-basis: 100%;
+  }
+}
+@media (max-width: 620px) {
+  .tools:has(#wifiWidth:not([hidden])) {width: 100%}
+  #channels #wifiWidth {flex-basis: 100%}
+  #wifiWindow {padding-inline: 12px; gap: 4px 8px}
+  #wifiWindow span:first-child {flex-basis: 100%}
+}
 .bandTrack {
   position: relative;
   height: 19px;
@@ -1265,7 +1300,7 @@ body:has(#monitor:not([hidden])) .heading {
   gap: 6px;
 }
 #monitor.senderFocus:has(#airNow:not([hidden])) #instruments,
-body:has(#monitor.senderFocus:not([hidden])) #range {
+body:has(#monitor.senderFocus:not([hidden])) :is(#range, #wifiWidth) {
   display: none;
 }
 @media (min-width: 1000px) {

@@ -4,7 +4,43 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 const url = process.argv[2] || "http://127.0.0.1:18787/";
 const browser = await chromium.launch();
+
+// CI supplies the 0.25.0 web directory. Serve it only in the tab left open
+// across the upgrade so both versions share browser storage and the same API.
+async function checkUpgrade(directory) {
+  const context = await browser.newContext();
+  const old = await context.newPage(), current = await context.newPage();
+  const errors = [];
+  context.on("weberror", (e) => errors.push(e.error().message));
+  const html = await readFile(directory + "/index.html", "utf8");
+  await old.route(url, (route) => route.fulfill({
+    contentType: "text/html", body: html.replace(" data-standalone", ""),
+  }));
+  await old.route(/\/[a-z]+\.(css|js)$/, (route) =>
+    route.fulfill({ path: directory + new URL(route.request().url()).pathname }));
+  await old.goto(url);
+  await old.waitForSelector(".rx");
+  assert.equal(await old.locator("#wifiWidth").count(), 0);
+  await current.goto(url);
+  await current.waitForSelector(".rx");
+  await current.click("[data-page=channels]");
+  for (const [width, rows] of [["5", "16"], ["10", "24"], ["20", "12"]]) {
+    await current.click(`#wifiWidth [value="${width}"]`);
+    const room = "Studio " + width;
+    await current.evaluate((name) => updateProfile({ receiverDescriptions: { A: name } }), room);
+    await old.waitForFunction((name) => profile.receiverDescriptions?.A === name, room);
+    await old.selectOption("#liveSize", rows, { force: true });
+    await current.waitForFunction((size) => profile.preferences.liveSize === size, rows);
+    assert.equal(await current.evaluate(() => Profiles.load().receiverDescriptions.A), room);
+    assert.equal(await current.getAttribute("#wifiWidth [aria-pressed=true]", "value"), width);
+  }
+  assert.deepEqual(errors, []);
+  await context.close();
+  console.log("PASS: edits survive across 0.25.0 and current tabs at all Wi-Fi widths");
+}
+
 try {
+  if (process.argv[3]) await checkUpgrade(process.argv[3]);
   const context = await browser.newContext();
   const p = await context.newPage();
   const errors = [];
@@ -206,12 +242,15 @@ try {
     { id: "home", name: "IoT", aps: [ap] },
     { id: "1234567890abcdef", name: "Phones", aps: [ap] },
   ]), radio);
+  await p.selectOption("#range", "wifi6");
+  await p.click('#wifiWidth [value="5"]');
   await p.click("#settings");
   assert.equal(await p.isChecked("#privacyToggle"), false);
   const down = p.waitForEvent("download");
   await p.click("#backupExport");
   const bytes = await readFile(await (await down).path());
   const original = JSON.parse(bytes);
+  assert(!("wifiWidth" in original.preferences), "Backups must remain readable by 0.25.0");
   assert.deepEqual(original.receiverDescriptions, { "Demo B": "Bedroom" });
   assert(!bytes.toString().includes("Living room"));
   assert.deepEqual(original.apGroups.map((g) => g.aps), [[radio], [radio]]);
@@ -251,6 +290,7 @@ try {
   assert(await p.isHidden("#restorePanel"));
   await p.click("#close");
   await p.selectOption("#liveInterval", "250");
+  await p.click('#wifiWidth [value="10"]');
   await p.click("#settings");
   await load(bytes);
   await p.click("#cancelRestore");
@@ -261,6 +301,7 @@ try {
     await p.waitForSelector(".rx");
   };
   await reload("#restoreBackup");
+  assert.equal(await p.getAttribute("#wifiWidth [aria-pressed=true]", "value"), "10");
   assert.equal(await p.inputValue("#liveInterval"), "5000");
   assert.deepEqual(await p.locator("#liveGroup optgroup option").allTextContents(),
     ["IoT", "Phones", "Ungrouped"]);

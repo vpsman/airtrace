@@ -44,7 +44,7 @@ const standalone = document.documentElement.hasAttribute("data-standalone"),
     "#6cbfff",
     "#fc80aa",
     "#f3e580",
-    "#bbb",
+    "#bbbbbb",
     "#80a7ff",
   ];
 const { sources } = Profiles;
@@ -565,6 +565,101 @@ const channelPlans = {
 const channelNames = { wifi: "Wi-Fi", zigbee: "Zigbee", ble: "BLE" };
 const bleAt = new Map(channelPlans.ble.map(([ch, fc]) => [fc, ch]));
 const range = $("range");
+// Older tabs reject unknown profile fields and can overwrite newer edits.
+// Keep this display preference independent of profile saves and restores.
+const wifiWidthKey = "airtrace.wifiWidth";
+let wifiWidth, savedWidthAtFailure;
+function storedWifiWidth() {
+  try {
+    const value = localStorage.getItem(wifiWidthKey);
+    return value === "5" || value === "10" ? Number(value) : 20;
+  } catch {
+    return 20;
+  }
+}
+function syncStoredWifiWidth() {
+  // Keep a tab-only choice if storage hasn't changed since the failed write.
+  const stored = storedWifiWidth();
+  if (stored !== savedWidthAtFailure) refreshWifiWidth(stored);
+}
+if (!demo) {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== wifiWidthKey && event.key !== null) return;
+    // Read the latest value in case a queued event predates our own write.
+    syncStoredWifiWidth();
+  });
+}
+const wifiSelected = () => range.value.startsWith("wifi");
+const compactTools = matchMedia("(max-width: 910px)");
+function positionWifiWidth() {
+  const control = $("wifiWidth");
+  const previous = page === "channels" ? $("protocol") : compactTools.matches ? $("pause") : range;
+  if (control.previousElementSibling === previous) return;
+  const focused = document.activeElement;
+  previous.after(control);
+  if (control.contains(focused)) focused.focus({ preventScroll: true });
+}
+compactTools.addEventListener("change", positionWifiWidth);
+function updateWifiWidthVisibility() {
+  const visible = page === "monitor" ? wifiSelected() :
+    page === "channels" && $("protocol").value === "Wi-Fi";
+  $("wifiWidth").hidden = !visible;
+  if (!visible) $("wifiWidthError").hidden = true;
+}
+// Back can restore the menu without firing change, after the demo has drawn.
+window.addEventListener("pageshow", (event) => {
+  updateWifiWidthVisibility();
+  const previousWidth = wifiWidth;
+  if (event.persisted && !demo) syncStoredWifiWidth();
+  // A changed width already redrew the restored channel.
+  if (info && page === "monitor" && previousWidth === wifiWidth) renderSpectrum();
+});
+function dismissWifiWidthError() {
+  if (document.activeElement === $("dismissWifiWidthError"))
+    $("wifiWidth").querySelector('[aria-pressed="true"]').focus();
+  $("wifiWidthError").hidden = true;
+}
+$("dismissWifiWidthError").onclick = dismissWifiWidthError;
+$("wifiWidth").onclick = (event) => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  const width = Number(button.value);
+  // Apply locally even when the browser is out of storage. Clicking the
+  // selected width again retries a failed save.
+  refreshWifiWidth(width);
+  if (demo) return;
+  const stored = storedWifiWidth();
+  if (width === stored) return;
+  try {
+    localStorage.setItem(wifiWidthKey, button.value);
+  } catch {
+    savedWidthAtFailure = stored;
+    $("wifiWidthError").hidden = false;
+    $("wifiWidthMessage").textContent =
+      `Unable to save Wi-Fi width. ${width} MHz applies only in this tab. Check browser storage and select it again to retry.`;
+    $("wifiWidthError").scrollIntoView({ block: "nearest" });
+  }
+};
+function refreshWifiWidth(width) {
+  savedWidthAtFailure = undefined;
+  // A successful save in another tab can resolve our warning without a redraw.
+  if (width === wifiWidth) return dismissWifiWidthError();
+  wifiWidth = width;
+  for (const button of $("wifiWidth").children)
+    button.setAttribute("aria-pressed", Number(button.value) === wifiWidth);
+  dismissWifiWidthError();
+  if (wifiSelected()) {
+    const [lo, hi] = span();
+    if (pin !== null && (pin < lo || pin >= hi)) pin = null;
+    clearPlotHover();
+  }
+  if (info) {
+    summary();
+    if (page === "channels") channels();
+    if (page === "monitor") renderSpectrum();
+  }
+}
+refreshWifiWidth(demo ? 20 : storedWifiWidth());
 for (const [band, plan] of Object.entries(channelPlans)) {
   const group = document.createElement("optgroup");
   group.label = {
@@ -584,20 +679,22 @@ for (const [band, plan] of Object.entries(channelPlans)) {
   }
   range.append(group);
 }
+function windowBins(fc, width) {
+  return [
+    Math.max(0, Math.round((fc - 2400 - width / 2) * 20)),
+    Math.min(1670, Math.round((fc - 2400 + width / 2) * 20)),
+  ];
+}
 function span() {
   const fc = +range.selectedOptions[0]?.dataset.fc;
-  if (!fc) return [0, 1670];
-  const half = range.value.startsWith("wifi") ? 10 : 5;
-  return [
-    Math.max(0, (fc - 2400 - half) * 20),
-    Math.min(1670, (fc - 2400 + half) * 20),
-  ];
+  return fc ? windowBins(fc, wifiSelected() ? wifiWidth : 10) : [0, 1670];
 }
 function channelGuide() {
   const guide = $("channelGuide");
-  if (guide.dataset.range === range.value) return;
-  guide.dataset.range = range.value;
   const [lo, hi] = span();
+  const key = `${range.value}:${lo}:${hi}`;
+  if (guide.dataset.span === key) return;
+  guide.dataset.span = key;
   const full = range.value === "0";
   const tracks = Object.entries(channelPlans).map(([band, plan]) => {
     const track = document.createElement("div");
@@ -624,7 +721,13 @@ function channelGuide() {
     }
     return track;
   });
+  const focused = guide.contains(document.activeElement) && document.activeElement.dataset.range;
   guide.replaceChildren(...tracks);
+  if (focused) {
+    const tick = guide.querySelector(`[data-range="${focused}"]`) ||
+      guide.querySelector('[aria-pressed="true"]');
+    tick?.focus({ preventScroll: true });
+  }
 }
 $("channelGuide").onclick = (e) => {
   const key = e.target.dataset.range;
@@ -686,6 +789,8 @@ function changePage(p) {
     .forEach((b) => b.classList.toggle("active", p === b.dataset.page));
   for (const k in titles) $(k).hidden = k !== page;
   $("range").hidden = page !== "monitor";
+  positionWifiWidth();
+  updateWifiWidthVisibility();
   $("title").textContent = titles[p];
   document.title = "Airtrace · " + titles[p];
   if (info) {
@@ -709,11 +814,15 @@ if (standalone) {
 $("demo").onclick = () => location.assign("/?demo");
 $("range").onchange = () => {
   pin = null;
-  hover = null;
-  draw();
+  clearPlotHover();
+  updateWifiWidthVisibility();
+  renderSpectrum();
 };
 $("layer").onchange = draw;
-$("protocol").onchange = channels;
+$("protocol").onchange = () => {
+  updateWifiWidthVisibility();
+  if (info) channels();
+};
 $("close").onclick = () => $("dialog").close();
 function showReceiverFields() {
   $("receiverMessage").textContent = "";
@@ -991,7 +1100,7 @@ function render() {
       .join("") || '<p class="hint">No events in these sweeps.</p>';
   refreshButtons($("recent"), recent);
   summary();
-  if (page === "monitor") draw();
+  if (page === "monitor") renderSpectrum();
   if (page === "channels") channels();
   if (page === "airtime") airtime.refresh();
   if (page === "devices") refreshDevices();
@@ -1135,6 +1244,7 @@ function firstVisibleSender() {
 function focusSenders(on) {
   if ($("monitor").classList.contains("senderFocus") === on) return;
   $("monitor").classList.toggle("senderFocus", on);
+  if (on) $("wifiWidthError").hidden = true;
   const toggle = $("liveFocus");
   toggle.setAttribute("aria-pressed", String(on));
   toggle.title = on ? "Show spectrum and waterfall" : "Expand live senders";
@@ -2610,6 +2720,25 @@ function displayId(r) {
   return r.channel ? "PAN " + r.id.replace("/", " · 0x") : r.id;
 }
 
+function clearPlotHover() {
+  hover = null;
+  $("waterfall").title = "";
+}
+function renderSpectrum() {
+  const wifi = wifiSelected();
+  $("wifiWindow").hidden = !wifi || !info;
+  if (wifi && info) {
+    const fc = +range.selectedOptions[0].dataset.fc;
+    const width = wifiWidth;
+    const values = info.receivers.map((r, i) => {
+      const v = occupancy(fc, width, i);
+      return box(i, letter(i) + " " + (v == null ? "—" : v + "%"));
+    });
+    $("wifiWindow").innerHTML =
+      `<span>${fc - width / 2}–${fc + width / 2} MHz</span> Occupancy ${values.join(" ")}`;
+  }
+  draw();
+}
 function draw(liveOnly = false) {
   if (!info || page !== "monitor") return;
   channelGuide();
@@ -2757,31 +2886,29 @@ function draw(liveOnly = false) {
         text(v, left - 8, y(v) + 4, "right");
       }
     }
-    const step =
-      hi - lo === 1670
-        ? W > 720
-          ? 10
-          : 20
-        : hi - lo <= 200
-          ? W > 600
-            ? 1
-            : W > 360
-              ? 2
-              : 5
-          : W > 520
-            ? 5
-            : 10;
-    for (
-      let v = Math.ceil((2400 + lo / 20) / step) * step;
-      v <= 2400 + hi / 20;
-      v += step
-    ) {
+    const tick = (v) => {
       const X = x((v - 2400) * 20);
-      if (X > right - 38) continue;
       line(X, top, X, base, water ? "#ffffff18" : "#27303d");
       text(v, X, base + 18, "center");
+    };
+    const low = 2400 + lo / 20, high = 2400 + hi / 20;
+    if (wifiSelected()) {
+      // Use an even number of equal intervals so both edges and the centre
+      // always have labels. Leave room for fractional MHz at the edges.
+      text("MHz", left - 9, base + 18, "right");
+      text(low, left, base + 18);
+      text(high, right, base + 18, "right");
+      const intervals = [20, 10, 4].find((n) => w / n >= 72) || 2;
+      for (let i = 1; i < intervals; i++)
+        tick(low + i * (high - low) / intervals);
+    } else {
+      const step = hi - lo === 1670 ? (W > 720 ? 10 : 20) :
+        W > 600 ? 1 : W > 360 ? 2 : 5;
+      for (let v = Math.ceil(low / step) * step; v <= high; v += step) {
+        if (x((v - 2400) * 20) <= right - 38) tick(v);
+      }
+      text("MHz", right, base + 18, "right");
     }
-    text("MHz", right, base + 18, "right");
     if (!water) {
       g.save();
       g.beginPath();
@@ -2892,7 +3019,7 @@ function draw(liveOnly = false) {
       }
     };
     el.onpointerleave = () => {
-      hover = null;
+      clearPlotHover();
       draw();
     };
     el.onclick = (e) => {
@@ -2929,9 +3056,8 @@ function draw(liveOnly = false) {
           .join("  ") +
         (pin !== null ? " · pinned" : "");
 }
-function occupancy(fc, band, i) {
-  const lo = Math.max(0, Math.round((fc - 2400 - band / 2) * 20)),
-    hi = Math.min(1670, Math.round((fc - 2400 + band / 2) * 20));
+function occupancy(fc, width, i) {
+  const [lo, hi] = windowBins(fc, width);
   let total = 0,
     hits = 0;
   for (let j = idx, n = 0; j >= 0 && n < 20; j--) {
@@ -2961,7 +3087,7 @@ function summary() {
           const center = channelPlans[band].find(([n]) => n === ch)?.[1];
           if (!center) return "";
           const vals = info.receivers
-            .map((_, i) => occupancy(center, band === "wifi" ? 20 : 2, i))
+            .map((_, i) => occupancy(center, band === "wifi" ? wifiWidth : 2, i))
             .filter((v) => v !== null);
           const v = vals.length ? Math.max(...vals) : null;
           return `<button class="quick ${band}" data-range="${band + ch}" data-fc="${center}" title="Inspect ${channelNames[band]} ${ch} · ${center} MHz"><span>${channelNames[band]} ${ch}</span><span class="line"><b style="width:${v || 0}%"></b></span><span>${v == null ? "—" : v + "%"}</span></button>`;
@@ -2969,20 +3095,21 @@ function summary() {
         return `<div>${entries.join("")}</div>`;
       })
       .join("") +
-    "<small>Highest occupancy across receivers · all signals</small>";
+    `<small>Highest occupancy across receivers · all signals · Wi-Fi ${wifiWidth} MHz</small>`;
   refreshButtons($("summary"), html);
 }
 function channels() {
   const wifi = $("protocol").value === "Wi-Fi",
     ble = $("protocol").value === "Bluetooth LE";
+  const width = wifi ? wifiWidth : 2;
   $("channelHint").textContent =
-    `Share of sampled 50 kHz bins at least ${info.busy} dB above each receiver’s floor over up to 20 sweeps. ${wifi ? "20 MHz Wi-Fi" : ble ? "2 MHz Bluetooth LE" : "2 MHz 802.15.4"} windows show all energy in the channel, regardless of its source. Select a row to inspect the spectrum.`;
+    `Within each ${width} MHz ${wifi ? "Wi-Fi" : ble ? "Bluetooth LE" : "802.15.4"} window, occupancy is the share of sampled 50 kHz bins at least ${info.busy} dB above the receiver’s floor over up to 20 sweeps. Signals from any source count. Select Inspect to view the spectrum.`;
   const band = wifi ? "wifi" : ble ? "ble" : "zigbee";
   const html = channelPlans[band]
     .map(([ch, fc]) => {
       return `<div class="chan"><div><b>Ch ${ch}${ble && ch >= 37 ? " · Adv" : ""}</b><div class="sub">${fc} MHz</div></div><div>${info.receivers
         .map((r, i) => {
-          const v = occupancy(fc, wifi ? 20 : 2, i);
+          const v = occupancy(fc, width, i);
           return `<div class="between" title="${name(i)}">${box(i, letter(i))}<div class="line"><b style="width:${v || 0}%;--c:${colors[i]}"></b></div><span>${v == null ? "—" : v + "%"}</span></div>`;
         })
         .join(

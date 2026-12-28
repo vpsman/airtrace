@@ -10,9 +10,21 @@ If you’re reading the Debian package’s installed copy, open this guide in th
 
 1. In Monitor, compare both traces and the waterfall. Click to pin a frequency, or select an event to freeze its sweep. The waterfall displays the last 120 sweeps newest first. Select a receiver to see only its recordings. The default shows each completed sweep in order. Rows are spaced by sweep, so check timestamps for gaps.
 2. In History, choose a local timestamp and press Go to load the latest sweep at or before it. Step or play through the record. Resume returns to current readings. Collection continues during playback. By default, Airtrace retains sweeps and events for 14 days. It clears expired records at startup and every hour, even when receivers are offline. SQLite reuses the freed pages. Allow about 1–2 GB for two receivers at the default timing.
-3. Channels reports the fraction of sampled 50 kHz bins at least 9 dB above each receiver's sweep median, across up to 20 sweeps. The overview shows the higher occupancy for each channel. Wi-Fi 1–13 uses nominal 20 MHz windows. Zigbee and Thread share the 2 MHz 802.15.4 windows for channels 11–26. This is an energy proxy. It cannot identify the transmitting protocol or measure true airtime.
+3. Channels reports the fraction of sampled 50 kHz bins at least 9 dB above each receiver's sweep median by default, across up to 20 sweeps. The overview shows the highest occupancy across receivers for each channel. Wi-Fi channels 1–13 use the [selected window width](#wi-fi-channel-width). Zigbee and Thread share the 2 MHz 802.15.4 windows for channels 11–26. Occupancy includes energy from all sources. It cannot identify the transmitting protocol or measure true airtime.
 4. Events records new peaks at least 17 dB above the median, groups neighbouring bins, suppresses persistent peaks from the preceding sweep of the same type on that receiver and keeps up to four candidates per receiver per sweep. The first sweep of each type can report existing signals. A persistent peak can trigger another event if at least three minutes have passed since the preceding sweep of that type. Use the CSV export to save the displayed page. A high reading alone does not prove harmful interference.
 5. In Location, add a PNG, JPEG or WebP floor plan and drag the markers. Click an event, then open Location to compare that frequency using each receiver’s most recent sweep at or before the selected time. The map shows timestamps and excludes readings more than 60 seconds behind the cursor. Use persistent sources for this comparison. Shading shows relative excess near the receiver positions. The app suggests an area only when one receiver exceeds the busy threshold and leads by at least 6 dB. Leave one fixed, move the other and repeat. Verify a suspected source by observing whether the signal disappears when the device is switched off.
+
+### Wi-Fi channel width
+
+In **Channels**, select **Wi-Fi** and choose **5 MHz**, **10 MHz** or **20 MHz** (default). Select **Inspect** to open that channel in Monitor. You can also choose a Wi-Fi channel in Monitor's frequency menu and change the width there. The spectrum and waterfall zoom around the same centre frequency. The occupancy figures below the spectrum and in the overview use the same width as Channels.
+
+For example, the 5 MHz window on channel 6 covers 2434.5–2439.5 MHz. A signal filling that window alone would occupy half of the 10 MHz window and a quarter of the 20 MHz window.
+
+Switching widths reuses existing sweeps, including during history playback. It adds no listening time and leaves Wi-Fi packet reception unchanged. The ESP32-S3 Wi-Fi counters cannot decode 5 MHz or 10 MHz networks.
+
+The browser remembers the width for this site and shares it across live dashboard tabs. If saving fails, the width still applies in the current tab. Free up browser storage and select the width again to retry.
+
+Like streamer mode, the width stays on this browser when you export or restore a JSON backup. Demo mode starts at 20 MHz and discards changes on reload. After upgrading, reload any open dashboard tabs to see the new controls. Version 0.25.0 ignores the width and can still use the same settings and backups.
 
 ### Measurement limits
 

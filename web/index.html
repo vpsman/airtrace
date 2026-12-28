@@ -66,6 +66,10 @@
         Existing data has been preserved.
       </p>
       <div id="notice" hidden></div>
+      <div id="wifiWidthError" class="between" hidden>
+        <span id="wifiWidthMessage" role="alert"></span>
+        <button id="dismissWifiWidthError">Dismiss</button>
+      </div>
       <div class="heading">
         <div>
           <div class="kicker" id="mode">2.4 GHz · ISM BAND</div>
@@ -87,6 +91,12 @@
           <select aria-label="Frequency range" id="range">
             <option value="0">Full band · 83.5 MHz</option>
           </select>
+          <div id="wifiWidth" class="airSwitch" role="group" aria-label="Wi-Fi analysis width"
+            title="Analyse existing sweeps at this width. Wi-Fi packet reception stays the same." hidden>
+            <button value="5">5 MHz</button>
+            <button value="10">10 MHz</button>
+            <button value="20">20 MHz</button>
+          </div>
           <label id="cadence" class="liveControl" hidden
             >Refresh
             <select id="liveInterval" aria-label="Live refresh interval">
@@ -233,6 +243,7 @@
                   ></canvas>
                 </div>
                 <div id="channelGuide" role="group" aria-label="Channel centres for spectrum and waterfall"></div>
+                <div id="wifiWindow" title="Occupancy includes all signals over up to 20 completed sweeps per receiver." hidden></div>
                 <div class="foot">
                   <span id="cursor">Hover to inspect · Click to pin</span
                   ><span id="stamp"></span>
@@ -668,7 +679,7 @@
             <article>
               <div class="cap">
                 <h2>Signal candidates</h2>
-                <select id="kind" aria-label="Signal type">
+                <select id="kind" name="kind" aria-label="Signal type">
                   <option value="all">All signals</option>
                   <option value="zigbee">Zigbee / Thread</option>
                   <option value="ble">Bluetooth LE</option>
@@ -695,7 +706,7 @@
           <article id="channels" hidden>
             <div class="cap">
               <h2>Channel occupancy</h2>
-              <select id="protocol" aria-label="Protocol">
+              <select id="protocol" name="protocol" aria-label="Protocol">
                 <option>Wi-Fi</option>
                 <option>Zigbee</option>
                 <option>Thread</option>

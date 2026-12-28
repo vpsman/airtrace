@@ -19,6 +19,7 @@ try {
   });
   await p.addInitScript(() => {
     localStorage.setItem("airtrace.profile.v1", "untouched");
+    localStorage.setItem("airtrace.wifiWidth", "10");
   });
   // Emulate a static project site under a subdirectory, with no backend.
   await p.route("https://example.test/**", (route) => {
@@ -190,10 +191,22 @@ try {
     await p.click("[data-page=map]");
     assert.match(await p.innerText("#area"), /dB above floor/);
     await p.click("[data-page=channels]");
+    await p.click('#wifiWidth [value="5"]');
     await p.click("#channelsList [data-fc='2437']");
+    assert.deepEqual(await p.evaluate(() => span()), [690, 790]);
     assert(await p.isVisible("#spectrum"));
     assert.equal(await p.evaluate(() => localStorage.getItem("airtrace.profile.v1")), "untouched");
+    assert.equal(await p.evaluate(() => localStorage.getItem("airtrace.wifiWidth")), "10");
+    // The demo must ignore a live tab's saved width, even on a cached restore.
+    await p.evaluate(() => {
+      dispatchEvent(new StorageEvent("storage", { key: "airtrace.wifiWidth", newValue: "10", storageArea: localStorage }));
+      dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    assert.deepEqual(await p.evaluate(() => span()), [690, 790]);
     assert(await p.isHidden("#notice"));
+    await p.reload();
+    await p.waitForSelector(".rx");
+    assert.equal(await p.getAttribute("#wifiWidth [aria-pressed=true]", "value"), "20");
     await p.click("[data-page=topology]");
     await p.waitForSelector("#topGraph .topEdge");
     assert.equal(await p.locator("#topGraph [data-node]").count(), 11);

@@ -1,6 +1,6 @@
 "use strict";
 // One versioned document for all persistently configured dashboard data.
-// Streamer mode belongs to the viewing browser and is deliberately independent.
+// Streamer mode and Wi-Fi analysis width stay local to the viewing browser.
 const Profiles = (() => {
   const key = "airtrace.profile.v1",
     privacyKey = "airtrace.streamer";
