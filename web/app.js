@@ -583,6 +583,7 @@ if (!demo) {
     // Read the latest value in case a queued event predates our own write.
     const width = storedWifiWidth();
     if (width !== wifiWidth) refreshWifiWidth(width);
+    else dismissWifiWidthError();
   });
 }
 const wifiSelected = () => range.value.startsWith("wifi");
@@ -602,6 +603,8 @@ function updateWifiWidthVisibility() {
   $("wifiWidth").hidden = !visible;
   $("wifiWidthError").hidden = true;
 }
+// Back navigation can restore the frequency menu without firing change.
+window.addEventListener("pageshow", updateWifiWidthVisibility);
 function dismissWifiWidthError() {
   if (document.activeElement === $("dismissWifiWidthError"))
     $("wifiWidth").querySelector('[aria-pressed="true"]').focus();
@@ -610,17 +613,20 @@ function dismissWifiWidthError() {
 $("dismissWifiWidthError").onclick = dismissWifiWidthError;
 $("wifiWidth").onclick = (event) => {
   const button = event.target.closest("button");
-  if (!button || Number(button.value) === wifiWidth) return;
+  if (!button) return;
+  const width = Number(button.value);
+  // Apply locally even when the browser is out of storage. Clicking the
+  // selected width again retries a failed save.
+  refreshWifiWidth(width);
+  if (demo || width === storedWifiWidth()) return;
   try {
-    if (!demo) localStorage.setItem(wifiWidthKey, button.value);
+    localStorage.setItem(wifiWidthKey, button.value);
   } catch {
     $("wifiWidthError").hidden = false;
     $("wifiWidthMessage").textContent =
-      "Unable to save Wi-Fi width. Check browser storage.";
+      `Unable to save Wi-Fi width. ${width} MHz applies only in this tab. Check browser storage and select it again to retry.`;
     $("wifiWidthError").scrollIntoView({ block: "nearest" });
-    return;
   }
-  refreshWifiWidth(Number(button.value));
 };
 function refreshWifiWidth(width) {
   wifiWidth = width;
@@ -2872,19 +2878,14 @@ function draw(liveOnly = false) {
     };
     const low = 2400 + lo / 20, high = 2400 + hi / 20;
     if (wifiSelected()) {
-      // Anchor ticks at the channel centre. Reserve space for both edge labels.
+      // Use an even number of equal intervals so both edges and the centre
+      // always have labels. Leave room for fractional MHz at the edges.
       text("MHz", left - 9, base + 18, "right");
       text(low, left, base + 18);
       text(high, right, base + 18, "right");
-      const centre = (low + high) / 2;
-      const pixelsPerMHz = w / (high - low);
-      const step = [1, 2, 5, 10].find((n) => n * pixelsPerMHz >= 44) || 10;
-      tick(centre);
-      for (let offset = step; offset < wifiWidth / 2; offset += step) {
-        if ((wifiWidth / 2 - offset) * pixelsPerMHz < 60) break;
-        tick(centre - offset);
-        tick(centre + offset);
-      }
+      const intervals = [20, 10, 4].find((n) => w / n >= 72) || 2;
+      for (let i = 1; i < intervals; i++)
+        tick(low + i * (high - low) / intervals);
     } else {
       const step = hi - lo === 1670 ? (W > 720 ? 10 : 20) :
         W > 600 ? 1 : W > 360 ? 2 : 5;

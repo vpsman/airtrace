@@ -226,7 +226,10 @@ try {
   await p.waitForFunction(() => !busy);
   assert(await widthError.isVisible());
   assert.match(await widthError.innerText(), /browser storage/i);
-  assert.equal(await selectedWidth(), "20");
+  assert.match(await widthError.innerText(), /10 MHz applies only in this tab/);
+  assert.equal(await selectedWidth(), "10");
+  assert.match(await p.innerText("#channelHint"), /10 MHz Wi-Fi/);
+  assert.equal(await p.evaluate(() => storedWifiWidth()), 20);
   await p.locator("#dismissWifiWidthError").press("Enter");
   assert(await widthError.isHidden());
   assert(await p.evaluate(() => document.activeElement.matches("#wifiWidth [aria-pressed=true]")));
@@ -242,6 +245,7 @@ try {
   assert(await widthError.isVisible());
   await p.click('#wifiWidth [value="10"]');
   assert(await widthError.isHidden());
+  assert.equal(await p.evaluate(() => storedWifiWidth()), 10);
   await p.click("#channelsList [data-range=wifi6]");
   assert.deepEqual(await p.evaluate(() => span()), [640, 840]);
   assert.equal(await p.locator("#channelGuide .wifi button").count(), 3);
@@ -442,9 +446,12 @@ try {
     }
     return ticks;
   });
-  for (const [plot, ticks] of Object.entries(labels))
-    for (const mhz of ["2434.5", "2437", "2439.5"])
-      assert(ticks.includes(mhz), plot + " missing " + mhz + " MHz");
+  for (const [plot, ticks] of Object.entries(labels)) {
+    const axis = ticks.map(Number).filter((n) => n > 2400).sort((a, b) => a - b);
+    assert(axis.includes(2437), plot + " missing centre frequency");
+    assert.deepEqual(axis, axis.map((_, i) => 2434.5 + i * 5 / (axis.length - 1)),
+      plot + " ticks run evenly between both edges");
+  }
   // Place a 5 MHz signal on channel 6 in the paused history. All three
   // windows must use those same bins, without advancing the playback cursor.
   const recorded = await p.evaluate(() => {
@@ -515,6 +522,12 @@ try {
   assert.equal(await selectedWidth(), "5");
   assert.equal(await p.evaluate(() => localStorage.getItem(Profiles.key)), "unreadable");
   await p.unrouteAll({ behavior: "wait" });
+  // Chromium restores the menu on Back without firing its change handler.
+  await p.goto(url + "?demo");
+  await p.goBack();
+  assert.equal(await p.inputValue("#range"), "wifi6");
+  assert(await p.isVisible("#wifiWidth"));
+  assert.equal(await selectedWidth(), "5");
   assert.deepEqual(errors, []);
   console.log(
     "PASS monitor sizing, paging, focus, responsive layout, saved settings and playback",

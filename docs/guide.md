@@ -22,7 +22,9 @@ For example, the 5 MHz window on channel 6 covers 2434.5–2439.5 MHz. A signal 
 
 Switching widths reuses existing sweeps, including during history playback. It adds no listening time and leaves Wi-Fi packet reception unchanged. The ESP32-S3 Wi-Fi counters cannot decode 5 MHz or 10 MHz networks.
 
-The browser remembers the width for this site and shares it across live dashboard tabs. Like streamer mode, the width stays on this browser when you export or restore a JSON backup. Demo mode starts at 20 MHz and discards changes on reload. After upgrading, reload any open dashboard tabs to see the new controls. Version 0.25.0 ignores the width and can still use the same settings and backups.
+The browser remembers the width for this site and shares it across live dashboard tabs. If saving fails, the width still applies in the current tab. Free up browser storage and select the width again to retry.
+
+Like streamer mode, the width stays on this browser when you export or restore a JSON backup. Demo mode starts at 20 MHz and discards changes on reload. After upgrading, reload any open dashboard tabs to see the new controls. Version 0.25.0 ignores the width and can still use the same settings and backups.
 
 ### Measurement limits
 
