@@ -366,7 +366,7 @@ try {
   // the only key that can manage the existing record once it resumes.
   await pollingTab.route("**/api/wifi/roaming", (route) => route.fulfill({ status: 404 }));
   await pollingTab.reload({ waitUntil: "domcontentloaded" });
-  await pollingTab.waitForFunction(() => !syncing && roamError.includes("Enable roaming"));
+  await pollingTab.waitForFunction(() => !syncing && roamError?.message.includes("Enable roaming"));
   await assert.rejects(pollingTab.evaluate(() => stopRoaming()), /Enable roaming/);
   assert.equal(await pollingTab.evaluate(() => ownerValue()), restarted);
   await pollingTab.close();

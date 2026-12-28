@@ -159,7 +159,7 @@ function maskButton(scope, key, address) {
       : "NWK";
   const action = open
     ? "Hide " + type + " address"
-    : "Reveal " + type + " address for 10 seconds";
+    : "Reveal " + type + " address for up to 10 seconds";
   // The blur is generated from a constant CSS placeholder. Never paint the
   // address (even under a filter) or put it in an attribute while concealed.
   return `<button type="button" class="addressMask" data-reveal="${token}" aria-pressed="${open}" aria-label="${action}${open ? " " + esc(address) : ""}">${open ? esc(address) : ""}</button>`;
@@ -1370,7 +1370,7 @@ function claimRoamingKey() {
   localStorage.setItem(roamKey, "pending:" + (Date.now() + 10000) + ":" + key);
   return key;
 }
-let roamError = "",
+let roamError = null,
   syncing = false,
   remoteRoaming = null;
 // Discovery never promotes a station into the managed inventory or backups.
@@ -1586,7 +1586,7 @@ function roamStatus() {
       aps.length + " APs",
     );
   }
-  $("roamStatus").textContent = [...parts, problem, roamError]
+  $("roamStatus").textContent = [...parts, problem, roamError?.message]
     .filter(Boolean)
     .join(" · ");
 }
@@ -1711,7 +1711,7 @@ async function manageRoaming(action) {
     }
     const report = await response.json();
     if (!current()) return false;
-    roamError = "";
+    roamError = null;
     if (info) info.roaming = report.active;
     if (!report.active) {
       if (action === "stop") {
@@ -1733,7 +1733,7 @@ async function manageRoaming(action) {
     paintDiscovery();
     return true;
   } catch (e) {
-    roamError = e.message;
+    roamError = { action, message: e.message };
     if (remoteRoaming) {
       // Discovery-only links are transient. Hide them until a fresh report
       // confirms the server still has them and discovery is still enabled.
@@ -1752,7 +1752,7 @@ async function manageRoaming(action) {
 function resetRoamingOwner() {
   roamSession = ownerSession();
   remoteRoaming = null;
-  roamError = "";
+  roamError = null;
   paintDiscovery();
   roamStatus();
 }
@@ -1769,7 +1769,7 @@ async function stopRoaming() {
   if (syncing || startPending())
     throw Error("Wait for tracking ownership to be confirmed before clearing connections.");
   if (roamSession && !(await manageRoaming("stop")))
-    throw Error(roamError || "Could not confirm stop. Retry before clearing connections.");
+    throw Error(roamError?.message || "Could not confirm stop. Retry before clearing connections.");
 }
 $("roamToggle").onclick = () => manageRoaming(roamSession ? "stop" : "start");
 $("roamApply").onclick = () => manageRoaming("set");
@@ -3697,7 +3697,7 @@ function drawTalkers() {
       !saved[k].devices.some((x) => x.nwk || x.mac || x.ieee),
   );
   $("senderInfo").textContent = streamer
-    ? "Streamer mode · Select a masked address to reveal it for 10 seconds."
+    ? "Streamer mode · Select a masked address to reveal it for up to 10 seconds."
     : "Sorted by rate per second. Select an SDR sender to label it." +
       (missing.length
         ? " Saved without addresses · " +
@@ -4531,7 +4531,7 @@ function showDevices() {
     select.parentNode.querySelector(".clear").disabled = !saved[src];
   }
   $("feedHint").textContent = streamer
-    ? "Names are visible. Select a masked address to reveal it for 10 seconds."
+    ? "Names are visible. Select a masked address to reveal it for up to 10 seconds."
     : demo
       ? "Simulated audio and signals. Local imports and live feeds are hidden."
       : `MQTT · ${info.mqtt}. Saved devices and manual names share one profile. Back it up in Settings. Sender counts come directly from the radio.`;

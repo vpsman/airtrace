@@ -146,7 +146,7 @@ function createAirtime() {
     if (streamer) {
       const token = opaqueToken("ssid|" + scope + "|" + r.key);
       return `<button type="button" class="airMasked" data-reveal="${token}" data-ap="${esc(r.key)}"
-        aria-pressed="false" aria-label="Reveal SSID for 10 seconds" dir="auto"></button>`;
+        aria-pressed="false" aria-label="Reveal SSID for up to 10 seconds" dir="auto"></button>`;
     }
     const text = r.name === r.ssid ? displayId(r) : r.ssid;
     return `<bdi class="airNetwork">${esc(text)}</bdi>`;
@@ -490,12 +490,14 @@ function createAirtime() {
     const list = panel.querySelector("ol");
     const scroll = list?.scrollTop;
     const focused = list === document.activeElement;
-    const follow = focused && list.matches(":focus-visible") && visibleInList(list);
+    const top = focused && list.matches(":focus-visible") && visibleInList(list)
+      ? list.getBoundingClientRect().top : null;
     return details => {
       details.querySelector(".airClients").replaceWith(panel);
       if (list) list.scrollTop = scroll;
       if (focused) list.focus({ preventScroll: true });
-      if (follow) list.scrollIntoView({ block: "nearest", inline: "nearest" });
+      // Follow a moving AP without snapping a partly visible list into view.
+      if (top !== null) window.scrollBy(0, list.getBoundingClientRect().top - top);
     };
   }
 
@@ -513,7 +515,8 @@ function createAirtime() {
     const session = ownerSession();
     if (!session || !remoteRoaming?.active || remoteRoaming.stale || session !== roamSession) {
       const checking = session && session === roamSession;
-      return clearClients(panel, remoteRoaming?.stale || (checking && roamError) ? "Tracking status unavailable." :
+      const unavailable = remoteRoaming?.stale || (checking && roamError?.action === "status");
+      return clearClients(panel, unavailable ? "Tracking status unavailable." :
         checking ? "Checking Wi-Fi tracking access…" :
         info?.roaming ? "Open Airtime in the browser that manages Wi-Fi tracking to see client activity." :
         "To rank clients, start 24/7 tracking in Devices → Wi-Fi networks.");

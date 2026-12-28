@@ -362,6 +362,19 @@ try {
   await p.click("#airRows button[data-sender]");
   assert.match(await p.innerText("#senderId"), /Wi-Fi AP · Ch 6 ·/);
   await p.click("#cancelLabel");
+  // A start conflict can mean another tab just started tracking with
+  // our key. Only a failed status check makes tracking unavailable.
+  await p.route("**/api/wifi/roaming", r => r.fulfill({ status:409 }), { times:1 });
+  assert.equal(await p.evaluate(() => manageRoaming("start")), false);
+  await p.evaluate(() => airtime.refreshClients());
+  assert.match(await clients.innerText(), /Checking Wi-Fi tracking access/);
+  await p.route("**/api/wifi/roaming", r => r.fulfill({ status:500 }), { times:1 });
+  await p.evaluate(() => syncRoaming());
+  assert.match(await clients.innerText(), /Tracking status unavailable/);
+  await p.evaluate(() => {
+    localStorage.removeItem(roamKey);
+    resetRoamingOwner();
+  });
   // A near-total share must stay distinct from a sole sender's 100%.
   await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
     start: now - 3600000, now, size: 1, step: 3600000, networks: {},
@@ -584,6 +597,19 @@ try {
     const box = el.getBoundingClientRect();
     return el === document.activeElement && box.top < innerHeight && box.bottom > 0;
   }));
+  // A normal refresh must not snap a partially visible list to the top.
+  const viewport = p.viewportSize();
+  await p.setViewportSize({width:viewport.width, height:400});
+  const listTop = () => list.evaluate(el => Math.round(el.getBoundingClientRect().top));
+  await list.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().top + 80));
+  const beforeRefresh = await listTop();
+  assert(beforeRefresh < 0 && beforeRefresh > -100);
+  const refreshed = nextClients();
+  reportNow += 60000;
+  await advance(11);
+  await refreshed;
+  assert.equal(await listTop(), beforeRefresh);
+  await p.setViewportSize(viewport);
   ahead = 0;
   removeClient = false;
   reportNow += 60000;
