@@ -184,7 +184,7 @@ for (const event of ["pointerup", "pointercancel", "blur"])
   window.addEventListener(event, () => { pressedSummary = null; });
 
 // Keep keyboard focus and expanded sections on the same items across polls.
-function refreshButtons(el, html, restore) {
+function refreshButtons(el, html, options = {}) {
   cancelAnimationFrame(el.pendingRender);
   if (el.rendered === html) return;
   // Replacing a pressed button cancels its native click on release.
@@ -192,17 +192,20 @@ function refreshButtons(el, html, restore) {
   const visible = el.querySelector('[data-reveal][aria-pressed="true"]');
   if ((!visible || visible.dataset.reveal === revealed) &&
       (el.contains(pressedSummary || null) || el.querySelector("button:active, summary:active:focus"))) {
-    el.pendingRender = requestAnimationFrame(() => refreshButtons(el, html, restore));
+    el.pendingRender = requestAnimationFrame(() => refreshButtons(el, html, options));
     return;
   }
   const active = document.activeElement;
   // A signal's strongest sweep can change without changing its identity.
   const identity = (b) => b.dataset.signal ?? JSON.stringify(b.dataset);
   const key = el.contains(active) && active.matches("button, summary") && identity(active);
-  let follow = false;
-  if (key && active.matches(":focus-visible")) {
-    const row = active.getBoundingClientRect(), panel = el.getBoundingClientRect();
-    follow = row.bottom > Math.max(0, panel.top) && row.top < Math.min(innerHeight, panel.bottom);
+  const { restore, keepPosition } = options;
+  let top = null;
+  if (key && (keepPosition || active.matches(":focus-visible"))) {
+    const list = keepPosition && active.closest("ol");
+    const row = active.getBoundingClientRect(), panel = (list || el).getBoundingClientRect();
+    if (row.bottom > Math.max(0, panel.top) && row.top < Math.min(innerHeight, panel.bottom))
+      top = row.top;
   }
   const expanded = new Map(
     [...el.querySelectorAll("details[open] > summary[data-section]")].map(s =>
@@ -220,7 +223,9 @@ function refreshButtons(el, html, restore) {
   if (!key) return;
   const next = [...el.querySelectorAll("button, summary")].find((b) => identity(b) === key);
   next?.focus({ preventScroll: true });
-  if (follow) next?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (!next || top === null) return;
+  if (keepPosition) window.scrollBy(0, next.getBoundingClientRect().top - top);
+  else next.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 function refreshMarkup(el, html) {
   const button = document.activeElement;

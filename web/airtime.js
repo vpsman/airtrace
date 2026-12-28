@@ -275,7 +275,7 @@ function createAirtime() {
       ? "Only timed sender" : "Only sender heard";
     const comparison = !second ? single : ratio === 1 ? "Tied for first" :
       ratio < 1.05 ? "Just ahead of #2" : +ratio.toFixed(1) + "× the runner-up";
-    $("airLeader").innerHTML = `
+    refreshButtons($("airLeader"), `
       <div class="airRing">
         <svg viewBox="0 0 180 180" fill="none" stroke-width="14" aria-hidden="true">
           <circle cx="90" cy="90" r="87" pathLength="100" stroke="#435863" stroke-width="3" stroke-dasharray=".21 1.79"/>
@@ -291,7 +291,7 @@ function createAirtime() {
         <span>${svg(first.icon)}${esc(first.subtitle)}</span>
         <b>${value(first[metric])}${metric === "count" ? " frames" : ""}</b>
         <small>${comparison}</small>
-      </div>`;
+      </div>`, { keepPosition: true });
   }
 
   const plot = $("airChart"), tip = $("airTip");
@@ -444,7 +444,7 @@ function createAirtime() {
     delete list.previousScroll;
     list.scrollTop = scroll;
     if (focused && document.activeElement === document.body) list.focus({ preventScroll: true });
-    if (follow && list.contains(document.activeElement))
+    if (follow && list.contains(document.activeElement) && !visibleInList(document.activeElement, list))
       document.activeElement.scrollIntoView({ block: "nearest", inline: "nearest" });
     panel.querySelectorAll(".addressMask").forEach((button, i) => clientAddresses.set(button, clients[i].id));
     if (showing) {
@@ -490,7 +490,7 @@ function createAirtime() {
     const list = panel.querySelector("ol");
     const scroll = list?.scrollTop;
     const focused = list === document.activeElement;
-    const top = focused && list.matches(":focus-visible") && visibleInList(list)
+    const top = focused && visibleInList(list)
       ? list.getBoundingClientRect().top : null;
     return details => {
       details.querySelector(".airClients").replaceWith(panel);
@@ -657,7 +657,7 @@ function createAirtime() {
     search.placeholder = senderCount > ranked.length ? "Search top " + ranked.length : "Find sender";
     const previous = $("airRows").firstElementChild;
     refreshButtons($("airRows"), found.slice(0, limit).map(row).join("") ||
-      '<p class="hint">No matching senders.</p>', preserveClients);
+      '<p class="hint">No matching senders.</p>', { restore: preserveClients, keepPosition: true });
     if (active && !active.button.isConnected) setReveal(null);
     // Replaced rows receive native toggle events when reopened.
     if (previous === $("airRows").firstElementChild)

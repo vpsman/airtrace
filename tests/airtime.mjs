@@ -160,6 +160,18 @@ try {
     await leaderMask.click();
     assert.equal(await leaderMask.textContent(), "Garden Wi-Fi");
     assert.equal(await rowMask.textContent(), "");
+    // Keep focus on the same leader, without carrying a reveal across a redraw.
+    await leaderMask.focus();
+    const leaderToken = await leaderMask.getAttribute("data-reveal");
+    await p.evaluate(() => {
+      document.getElementById("airLeader").rendered = null;
+      airtime.draw();
+    });
+    assert.equal(await leaderMask.getAttribute("data-reveal"), leaderToken);
+    assert(await leaderMask.evaluate(el => el === document.activeElement));
+    assert.equal(await leaderMask.textContent(), "");
+    await p.keyboard.press("Space");
+    assert.equal(await leaderMask.textContent(), "Garden Wi-Fi");
     await rowMask.click();
     assert.equal(await leaderMask.textContent(), "");
     assert.equal(await rowMask.textContent(), "Garden Wi-Fi");
@@ -174,7 +186,22 @@ try {
     await p.fill("#airSearch", "Phone");
     assert.equal(await rows.count(), 1);
     await p.fill("#airSearch", "");
-    await rows.first().locator(".airChevron").click();
+    // While reading the client list only the bottom of the AP header
+    // might be on screen. Redrawing the row should not scroll it to the top.
+    await rows.first().focus();
+    await p.keyboard.press("Enter");
+    await clients.locator("li").first().waitFor();
+    const headerTop = await rows.first().evaluate(el => {
+      window.scrollBy(0, el.getBoundingClientRect().bottom - 10);
+      return el.getBoundingClientRect().top;
+    });
+    assert(headerTop < 0);
+    await p.evaluate(() => {
+      document.getElementById("airRows").rendered = null;
+      airtime.draw();
+    });
+    assert(await rows.first().evaluate((el, top) => el === document.activeElement &&
+      Math.abs(el.getBoundingClientRect().top - top) < 1, headerTop));
     const address = p.locator("#airRows details[open] .airDetail .addressMask");
     const clientMask = clients.locator(".addressMask").first();
     await clientMask.click();
@@ -589,10 +616,13 @@ try {
   assert(await list.evaluate(el => el.matches(":focus-visible")));
   // A focused list follows its AP down the parent ranking.
   await list.evaluate(el => el.scrollIntoView({block:"center"}));
+  const listTop = () => list.evaluate(el => el.getBoundingClientRect().top);
+  const beforeRerank = await listTop();
   ahead = 19;
   reportNow += 60000;
   await advance(10);
   await p.waitForSelector("#airRows details[open] summary .airRank:text-is('20')");
+  assert(Math.abs(await listTop() - beforeRerank) < 1);
   assert(await list.evaluate(el => {
     const box = el.getBoundingClientRect();
     return el === document.activeElement && box.top < innerHeight && box.bottom > 0;
@@ -600,7 +630,6 @@ try {
   // A normal refresh must not snap a partially visible list to the top.
   const viewport = p.viewportSize();
   await p.setViewportSize({width:viewport.width, height:400});
-  const listTop = () => list.evaluate(el => Math.round(el.getBoundingClientRect().top));
   await list.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().top + 80));
   const beforeRefresh = await listTop();
   assert(beforeRefresh < 0 && beforeRefresh > -100);
@@ -608,7 +637,7 @@ try {
   reportNow += 60000;
   await advance(11);
   await refreshed;
-  assert.equal(await listTop(), beforeRefresh);
+  assert(Math.abs(await listTop() - beforeRefresh) < 1);
   await p.setViewportSize(viewport);
   ahead = 0;
   removeClient = false;
