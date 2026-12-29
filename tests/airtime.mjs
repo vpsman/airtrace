@@ -146,6 +146,7 @@ try {
   assert.equal(await rows.first().innerText(), before);
   await p.selectOption("#airBand", { label: "Zigbee · Ch 25" });
   assert(await p.isHidden("#airReport"));
+  assert(await p.isHidden("#airWifi"));
   assert.match(await p.innerText("#airMessage"), /No senders/);
   await p.selectOption("#airBand", "wifi");
   // The current hour may have no samples yet. Both roles share Wi-Fi coverage.
@@ -157,6 +158,7 @@ try {
     assert.equal(await rows.filter({ hasText: subtitle }).count(), count);
     assert.equal(await p.locator("#airLegend span").count(), count);
     assert.deepEqual(await gapBuckets(), wifiGaps);
+    assert(await p.isVisible("#airWifi"), label + " timing note should be visible");
     assert((await p.innerText("#airWifi")).startsWith(label));
   }
   await p.click('[data-metric="count"]');
@@ -692,6 +694,7 @@ try {
   await p.selectOption("#airBand", "client");
   assert(await p.isHidden("#airReport"));
   assert.match(await p.innerText("#airMessage"), /Choose Frames/);
+  assert(await p.isVisible("#airWifi"));
   const clientNote = await p.innerText("#airWifi");
   assert.match(clientNote, /0 of 100 frames timed\. Untimed frames contribute counts only\./);
   assert.match(clientNote, /Across all Wi-Fi, receiver limits dropped 3 frames and Airtrace ignored 2 invalid timing records/);
@@ -759,6 +762,7 @@ try {
   await p.selectOption("#airBand", "ap");
   assert(await p.isHidden("#airReport"));
   assert.equal(await p.innerText("#airMessage"), "No frames recorded from Wi-Fi APs in this period.");
+  assert(await p.isVisible("#airWifi"));
   assert.match(await p.innerText("#airWifi"),
     /^Across all Wi-Fi, receiver limits dropped 1 frame and Airtrace ignored 1 invalid timing record\./);
   // With no senders, the warning identifies Wi-Fi in All radios.
