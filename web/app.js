@@ -2584,15 +2584,16 @@ function syncSenderClock(next) {
     senderEpoch = offset;
     senderShift = null;
   }
-  // Only the freshest snapshot in a frame can confirm a clock change.
-  // A proxy may release a backlog in one burst or split it across frames.
+  // Only fresh snapshots can adjust the clock, never a repaint. Sample
+  // the latest delivery per frame and require agreement over at least a
+  // second so a short train of buffered packets can't reverse the trace.
   requestAnimationFrame(() => {
     if (progress !== next) return;
     if (Math.abs(offset - senderEpoch) <= 2000) {
       senderShift = null;
     } else if (!senderShift || Math.abs(offset - senderShift.offset) > 500) {
       senderShift = { at, offset, count: 1 };
-    } else if (at - senderShift.at >= 125) {
+    } else if (at - senderShift.at >= 500) {
       senderShift.at = at;
       if (++senderShift.count === 3) {
         senderEpoch = offset;
