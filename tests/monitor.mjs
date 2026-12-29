@@ -447,6 +447,264 @@ test("Wi-Fi occupancy across widths on the same recorded sweeps", async (t) => {
   assert(readings[1], "eight occupancy readings fit the panel");
 });
 
+test("Monitor keeps a monotonic server clock across refresh changes", async (t) => {
+  const p = await newPage(t);
+  await p.goto(url);
+  await p.waitForFunction(() => Number.isFinite(progress?.monotonic_ms));
+  const first = await p.evaluate(() => progress.monotonic_ms);
+  await p.waitForFunction(t => progress.monotonic_ms > t, first);
+  const [last, anchor] = await p.evaluate(() => [progress.monotonic_ms, senderClock.start]);
+  await p.selectOption("#liveInterval", "500");
+  await p.waitForFunction(t => progress.monotonic_ms > t, last);
+  assert.equal(await p.evaluate(() => senderClock.start), anchor);
+});
+
+test("Live senders combines five minutes of captures with a rolling minute and respects pause", async (t) => {
+  const p = await newPage(t);
+  await p.addInitScript(() => {
+    window.EventSource = class { close() {} };
+  });
+  await p.goto(url);
+  await p.waitForSelector(".rx");
+  await p.evaluate(() => {
+    const start = Math.floor(Date.now() / 1000) * 1000;
+    window.sample = (ms, count, gap = 0, age = 10 + Math.floor(ms / 1000), stamp = ms) => {
+      const sender = {
+        id: "02:12:34:56:78:9A", channel: 0, mhz: 2402, count,
+        last: start + ms - ms % 1000 - age * 1000,
+        history: count ? [[age, count]] : [],
+      };
+      if (gap) {
+        sender.history.push([sender.history[0][0] + gap, count]);
+        sender.count += count;
+      }
+      const radios = [{ receiver: "Receiver A", enabled: true, connected: true, start }];
+      stream.onmessage({ data: JSON.stringify({
+        now: start + ms, monotonic_ms: stamp ?? undefined, radios, bins: [[]], senders: [sender],
+      }) });
+    };
+    sample(-2000, 9);
+    sample(0, 9, 289);
+    if (Math.abs(senderElapsed) > 0.01) throw Error("First frame used a stale snapshot");
+  });
+  const plot = p.locator("#liveRows .senderTrace canvas");
+  const dots = () => plot.evaluate(canvas =>
+    canvas.closest(".heard").traceData.dots.map(([age]) => 300 - age));
+  assert.deepEqual(await dots(), [1, 290]);
+  assert.equal(await p.innerText("#liveRows .frameCount"), "18");
+  assert.match(await p.innerText("#liveTotal"), /18 frames in 300 s/);
+  assert.match(await p.locator("#liveRows .heard").getAttribute("aria-label"), /18 frames in 300 seconds/);
+  assert.deepEqual(await p.evaluate(() => {
+    const { rolling } = senderTrace({
+      history: [[0, 2], [59, 3], [60, 4], [299, 8]], prior: [[300, 2], [359, 7]],
+    });
+    return [rolling[0], rolling[1], rolling[60], rolling[239], rolling[240], rolling[299]];
+  }), [5, 7, 4, 0, 8, 10]);
+  assert.deepEqual(await p.evaluate(() => {
+    const { counts, dots, rolling } = senderTrace({ history: [[300, 3]], prior: [[300, 5]] });
+    return [counts[300], dots, rolling[300]];
+  }), [3, [[300, 2]], 8], "A partial oldest second shares the trend but only plots in-window captures");
+  assert(await p.evaluate(() => {
+    const { rolling, points } = senderTrace({ history: [[0, 1]], prior: [[360, 3]] });
+    return rolling[0] === 1 && rolling.slice(1).every(n => n === 0) &&
+      points.every(([, y]) => Number.isFinite(y));
+  }), "A partial sixth minute cannot subtract from the visible trace");
+  await p.evaluate(() => { sample(0, 9); sample(0, 10); });
+  assert.equal(await p.innerText("#liveRows .frameCount"), "10");
+  const slot = p.locator("#liveRows .senderTrace");
+  await slot.hover({ position: { x: (await slot.boundingBox()).width * 0.98, y: 15 } });
+  assert.match(await slot.getAttribute("title"), /10 in the trailing 60 s/);
+  await p.evaluate(() => sample(0, 11));
+  assert.match(await slot.getAttribute("title"), /11 in the trailing 60 s/, "A stationary pointer keeps a live reading");
+  // Capture the actual drawing coordinates across an idle gap and
+  // uneven updates, including a new dot and a ten-second refresh.
+  assert(await plot.evaluate(async canvas => {
+    const g = canvas.getContext("2d"), arc = g.arc;
+    let x;
+    g.arc = function(cx, cy, ...args) {
+      if (cy === 29 && (x == null || cx < x)) x = cx;
+      return arc.call(this, cx, cy, ...args);
+    };
+    const frame = () => new Promise(requestAnimationFrame);
+    try {
+      const start = await frame();
+      const first = x;
+      let prev = x;
+      const speed = (canvas.getBoundingClientRect().width - 6) / 300000;
+      for (;;) {
+        x = null;
+        const time = await frame();
+        if (x == null || x >= prev || Math.abs(first - x - (time - start) * speed) > 0.01) return false;
+        prev = x;
+        if (time - start >= 1250) break;
+      }
+      const refresh = document.querySelector("#liveInterval");
+      refresh.value = "10000";
+      x = null;
+      refresh.onchange();
+      if (Math.abs(x - prev) > 0.01) return false;
+      // Deliver delayed snapshots at one instant, then advance by ten seconds.
+      const timeline = document.timeline;
+      const at = timeline.currentTime;
+      try {
+        for (const [ms, age, gap, delta] of [[500, 10, 0, 0], [1000, 0, 11, 0],
+            [1250, 0, 11, 0], [11250, 10, 11, 10000]]) {
+          Object.defineProperty(timeline, "currentTime", { configurable: true, value: at + delta });
+          x = null;
+          sample(ms, 11, gap, age);
+          if (x == null || Math.abs(x - prev + delta * speed) > 0.03) return false;
+        }
+      } finally {
+        delete timeline.currentTime;
+      }
+      return true;
+    } finally {
+      g.arc = arc;
+    }
+  }), "A retained dot scrolls at a constant speed across uneven snapshots");
+  await p.evaluate(() => sample(13500, 10, 0, 59));
+  assert.deepEqual(await dots(), [241]);
+  await p.evaluate(() => sample(14000, 10, 0, 60));
+  assert.deepEqual(await dots(), [240], "A flat total does not hide a bucket change");
+  assert.equal(await plot.evaluate(c => c.closest(".heard").traceData.rolling[0]), 0);
+  const edges = await plot.evaluate(canvas => {
+    const g = canvas.getContext("2d"), arc = g.arc;
+    let opacity;
+    g.arc = function(x, y, ...args) {
+      if (y === 29) opacity = this.globalAlpha;
+      return arc.call(this, x, y, ...args);
+    };
+    try {
+      sample(15000, 3, 0, 59, null);
+    } finally {
+      g.arc = arc;
+    }
+    sample(300750, 3, 0, 300);
+    const slot = canvas.closest(".senderTrace");
+    const box = slot.getBoundingClientRect();
+    senderPointerX = box.right - 3 - (300 + senderElapsed) * (box.width - 6) / 300;
+    senderReading(slot);
+    const hover = slot.title;
+    const row = canvas.closest(".heard");
+    sample(300750, 900, 0, 0);
+    const tip = row.tip;
+    freeze();
+    paintNow();
+    return { opacity, hover, jump: row.tip - tip };
+  });
+  assert.deepEqual(edges, {
+    opacity: 1, hover: "300 s ago · 3 frames captured · 3 in the trailing 60 s", jump: 0,
+  });
+  await p.evaluate(() => resume());
+  assert(await p.evaluate(() => {
+    // Replay a slowly draining queue, then a clock step. Server time and
+    // packet arrival time are independently controlled in this replay.
+    const timeline = document.timeline;
+    const start = timeline.currentTime;
+    let time = start;
+    Object.defineProperty(timeline, "currentTime", { configurable: true, get: () => time });
+    try {
+      stream.onerror();
+      sample(10000, 9, 0, 10, 0);
+      let previous = 10;
+      for (let i = 1; i <= 48; i++) {
+        time = start + 3000 + i * 187.5;
+        const age = 10 + Math.floor(i / 4);
+        sample(10000 + i * 250, 9, 0, age, i * 250);
+        const position = age + senderElapsed;
+        if (position <= previous || Math.abs(position - (10 + (time - start) / 1000)) > 0.02) return false;
+        previous = position;
+      }
+      // Keep the same capture as wall time steps in both directions.
+      for (const [ms, stamp] of [[42500, 12250], [20500, 12500]]) {
+        time += 250;
+        sample(ms, 9, 0, 22, stamp);
+        if (Math.abs(22 + senderElapsed - previous - 0.25) > 0.02) return false;
+        previous = 22 + senderElapsed;
+      }
+      // Buffered startup can span frames. A suspended browser can also
+      // fall minutes behind even though the stream stays connected.
+      stream.onerror();
+      sample(0, 9, 0, 1);
+      for (const stamp of [10000, 20000, 620000]) {
+        time += 20;
+        sample(stamp, 9, 0, 1);
+        if (Math.abs(senderElapsed) > 0.01) return false;
+        time += 20;
+        drawSenderPlots();
+        if (senderElapsed <= 0) return false;
+      }
+      stream.onerror();
+      // An older server returns elapsed whole seconds and only one minute.
+      // Its snapshots cannot support clock-second interpolation.
+      for (const ms of [10750, 11000, 11250]) {
+        time += 250;
+        sample(ms, 9, 0, Math.floor((ms - 5250) / 1000), null);
+        const row = document.querySelector("#liveRows .heard");
+        if (senderElapsed !== 0 || row.drawnAt != null || row.traceData.rolling ||
+            row.traceData.dots[0][0] !== (ms === 11250 ? 6 : 5) ||
+            !row.getAttribute("aria-label").includes("9 frames in 60 seconds") ||
+            !$("liveTotal").textContent.includes("9 frames in 60 s") ||
+            !$("liveSpan").textContent.includes("60 s")) return false;
+      }
+      sample(12000, 9, 0, 7);
+      if (!$("liveSpan").textContent.includes("5 min") || $("liveRows").firstElementChild.drawnAt == null) return false;
+    } finally {
+      delete timeline.currentTime;
+    }
+    stream.onerror();
+    sample(1750, 9, 0, 0);
+    sample(11750, 9, 0, 0);
+    if (Math.abs(senderElapsed - 0.75) > 0.01) return false;
+    const slot = document.querySelector("#liveRows .senderTrace");
+    senderPointerX = slot.getBoundingClientRect().right - 3;
+    senderReading(slot);
+    if (!slot.title.includes("Latest reading · 9 frames captured")) return false;
+    const elapsed = senderElapsed;
+    freeze();
+    return senderElapsed === elapsed;
+  }), "A draining backlog keeps moving, clock changes and grouped reconnects align the tip, and pause holds it");
+  assert.equal(await plot.evaluate(c => c.closest(".heard").drawnAt), null);
+  assert.deepEqual(await dots(), [300]);
+  // Expanding can resize the graph without changing the list's outer box.
+  await p.setViewportSize({ width: 960, height: 900 });
+  const frozenTip = await plot.evaluate(c => c.closest(".heard").tip);
+  for (const expanded of [true, false]) {
+    await p.click("#liveFocus");
+    const size = await plot.evaluate(async c => {
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      return [c.width, Math.round(c.getBoundingClientRect().width * Math.max(2, devicePixelRatio))];
+    });
+    assert.equal(size[0], size[1], expanded ? "Expanded paused trace" : "Collapsed paused trace");
+    assert.equal(await plot.evaluate(c => c.closest(".heard").tip), frozenTip);
+  }
+  await p.setViewportSize({ width: 1440, height: 900 });
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await p.evaluate(() => resume());
+  await p.evaluate(() => { sample(15000, 9, 0, 12); sample(16000, 9, 10, 13); });
+  assert.equal(await plot.evaluate(c => c.closest(".heard").drawnAt), null);
+  assert.deepEqual(await dots(), [277, 287]);
+  assert.equal(await p.innerText("#liveRows .frameCount"), "18");
+  await p.evaluate(() => sample(61000, 9));
+  assert.deepEqual(await dots(), [229], "A quiet sender retains captures older than a minute");
+  assert.equal(await p.innerText("#liveRows .frameCount"), "9");
+  await p.evaluate(() => sample(300000, 0));
+  assert.deepEqual(await dots(), []);
+  assert(await plot.evaluate(canvas => {
+    const button = canvas.closest(".heard");
+    button.traceData = senderTrace({ history: [[10, 5]] });
+    senderPlot(button, null);
+    const g = canvas.getContext("2d");
+    const y = Math.floor(17 * canvas.height / 34);
+    return !g.getImageData(0, 0, Math.floor(canvas.width * 0.94), y).data.some(Boolean);
+  }), "The trace is flat before a sparse burst");
+  assert(await p.evaluate(() => {
+    const { points } = senderTrace({ history: [[41, 20], [102, 20]] });
+    return points.some(([age, y]) => age === 42 && y === 20);
+  }), "A one-second dip stays visible");
+});
+
 test("Monitor sizing, paging, focus, responsive layout, saved settings and playback", async (t) => {
   const p = await newPage(t);
   await p.route(/\/api\/(status|frames)\?/, async (route) => {
@@ -532,6 +790,7 @@ test("Monitor sizing, paging, focus, responsive layout, saved settings and playb
           this.onmessage({
             data: JSON.stringify({
               now,
+              monotonic_ms: now,
               bins,
               radios,
               senders: senders.slice(0, n),
@@ -565,8 +824,8 @@ test("Monitor sizing, paging, focus, responsive layout, saved settings and playb
   assert.equal(await p.locator("#range option").count(), 149);
   assert(await p.isVisible(".tools #liveInterval"));
   assert.equal(await p.inputValue("#liveInterval"), "250");
-  assert.equal(await p.evaluate(() => stream.url), "/api/live?interval_ms=250");
-  assert.match(await p.innerText("#liveTotal"), /124 senders in 5 min .* in 60 s/);
+  assert.equal(await p.evaluate(() => stream.url), "/api/live?interval_ms=250&activity_s=300");
+  assert.match(await p.innerText("#liveTotal"), /124 senders in 5 min .* in 300 s/);
   assert.deepEqual(
     await p.evaluate(() => {
       const quiet = progress.senders.slice(0, 2).map((r, i) => ({
@@ -731,7 +990,7 @@ test("Monitor sizing, paging, focus, responsive layout, saved settings and playb
   assert.equal(await p.inputValue("#liveInterval"), "2000");
   assert.equal(await selectedWidth(p), "5");
   assert(await p.isHidden("#wifiWidth"));
-  assert.equal(await p.evaluate(() => stream.url), "/api/live?interval_ms=2000");
+  assert.equal(await p.evaluate(() => stream.url), "/api/live?interval_ms=2000&activity_s=300");
   assert.equal(await rows.count(), 16);
   await p.click("#liveNext");
   const snapshot = await rows.allInnerTexts();

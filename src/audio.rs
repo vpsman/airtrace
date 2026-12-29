@@ -172,7 +172,9 @@ pub fn start(a: Shared) {
                     s.channels = channels;
                 }
                 if let Some(interval) = counters.and_then(|c| c.advance(&mut previous)) {
-                    a.live.lock().unwrap().audio_interval(&interval);
+                    let mut sample = interval;
+                    sample.at = live::Clock::read().steady_at(interval.at);
+                    a.live.lock().unwrap().audio_interval(&sample);
                     if let Err(e) = a.db.lock().unwrap().save_audio(&interval) {
                         eprintln!("Audio counters: {e}");
                     }

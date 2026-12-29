@@ -48,6 +48,29 @@ try {
     const start = await p.evaluate(() => progress.now);
     assert.equal(await p.inputValue("#liveInterval"), "250");
     await p.waitForFunction((t) => progress.now > t + 500, start);
+    assert(await p.evaluate(() => {
+      const { audio, now } = progress;
+      const complete = audio.history.filter((_, i) => audio.at - (i + 1) * 2000 >= now - 300000);
+      return audio.history.length === 150 && audio.ms === complete.length * 2000 &&
+        audio.tx === complete.reduce((sum, [, tx]) => sum + tx, 0) &&
+        audio.ack === complete.reduce((sum, [, , ack]) => sum + ack, 0);
+    }), "Monitor plots completion dots but counts only full audio intervals");
+    assert(await p.evaluate(async () => {
+      const original = Date.now;
+      const wall = original() + 3600000;
+      let feed;
+      try {
+        Date.now = () => wall;
+        const tick = await new Promise(resolve => { feed = simulation.stream(1000, resolve, 5); });
+        return tick.now === simulation.read("status", {}).now &&
+          tick.monotonic_ms < wall - 3500000 && wall - tick.audio.at < 2000 &&
+          tick.audio.last_ack === tick.audio.at &&
+          tick.senders.every(r => wall - r.last < 97000 && (!r.peers || r.peers[0][1] === r.last));
+      } finally {
+        feed?.close();
+        Date.now = original;
+      }
+    }), "Wall time labels agree with history after sleep while capture ages stay continuous");
     await p.evaluate(() => {
       progress.radios.forEach((r, i) => {
         if (!r.scanning) return;

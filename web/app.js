@@ -899,9 +899,17 @@ function stop() {
   playing = false;
   $("play").textContent = "Play";
 }
+const pausedTips = new Map();
 function freeze() {
+  // Preserve partially eased tips through filtering and paging while paused.
+  if (!paused && progress) {
+    for (const row of $("liveRows").children) {
+      if (row.drawnAt != null) pausedTips.set(row.dataset.label, row.tip);
+    }
+  }
   paused = true;
   syncStream();
+  if (progress) paintSenders(progress);
   stop();
   serial++;
   $("timeline").hidden = false;
@@ -909,6 +917,7 @@ function freeze() {
 }
 async function resume() {
   stop();
+  pausedTips.clear();
   progress = null;
   paused = false;
   syncStream();
@@ -1261,6 +1270,8 @@ function focusSenders(on) {
   if (page === "monitor" && matchMedia("(max-width:999px)").matches)
     $("airNow").scrollIntoView({ block: "start" });
   else firstVisibleSender();
+  // The grid columns can change while the observed list stays the same size.
+  drawSenderPlots();
 }
 $("liveFocus").onclick = () =>
   focusSenders(!$("monitor").classList.contains("senderFocus"));
@@ -1392,6 +1403,7 @@ function stopReveal() {
   reveals = [];
 }
 motionOK.addEventListener("change", () => {
+  if (page === "monitor" && progress) paintSenders(progress);
   if (!motionOK.matches) {
     stopReveal();
     draw(true);
@@ -1423,8 +1435,8 @@ function syncStream() {
   if (stream) return;
   receivedAt = Date.now();
   const source = demo
-    ? simulation.stream(cadence(), receive)
-    : new EventSource("/api/live?interval_ms=" + cadence() + (mapping ? "&topology=true" : ""));
+    ? simulation.stream(cadence(), receive, mapping ? 1 : 5)
+    : new EventSource("/api/live?interval_ms=" + cadence() + (mapping ? "&topology=true" : "&activity_s=300"));
   stream = source;
   function receive(next) {
     if (source !== stream) return;
@@ -1448,6 +1460,8 @@ function syncStream() {
     }));
     updateReveals(next);
     remember(next.senders);
+    syncSenderClock(next);
+    senderElapsed = 0;
     progress = next;
     streamError = false;
     receivedAt = Date.now();
@@ -2519,6 +2533,7 @@ function rankLive(senders, audio) {
         title: r.name,
         group: "ESB telemetry",
         channel: Infinity,
+        prior: audio.prior?.map(([sec, n, ack]) => [sec, tx ? n : ack]),
         history: audio.history
           .map(([sec, n, ack]) => [sec, tx ? n : ack])
           .filter(([, n]) => n > 0),
@@ -2544,10 +2559,194 @@ function rankLive(senders, audio) {
     );
   });
 }
+// Seed the trailing minute with older samples, then drop them before
+// plotting the five minutes of capture dots. The server supplies the total.
+function senderTrace({ history = [], prior = [], audio }, seconds = 300) {
+  // A partial clock second at the left edge can contain both in-window
+  // captures and older seed data. Only the former should produce a dot.
+  const counts = Array(seconds + 1).fill(0);
+  for (const [age, n] of history) counts[age] += n;
+  // Earlier collectors only provide elapsed whole seconds. Draw those
+  // snapshots as per-second counts without inventing a rolling history.
+  const rolling = seconds === 300 ? Array(seconds + 1) : null;
+  if (rolling) {
+    const samples = counts.concat(Array(60).fill(0));
+    for (const [age, n] of prior) samples[age] += n;
+    let total = 0;
+    for (let age = samples.length - 1; age >= 0; age--) {
+      total += samples[age] - (samples[age + 60] || 0);
+      if (age <= seconds) rolling[age] = total;
+    }
+  }
+  const series = rolling ?? counts;
+  // Compress flat runs, keeping the neighbours that bound each curve.
+  const scale = audio ? 12000 : 35;
+  const points = [], dots = [];
+  for (let age = seconds; age >= 0; age--) {
+    if (counts[age]) dots.push([age, counts[age] === 1 ? 1.5 : counts[age] < 6 ? 2 : 2.5]);
+    const n = series[age];
+    if (n === series[age - 1] && n === series[age + 1] &&
+        n === series[age - 2] && n === series[age + 2]) continue;
+    points.push([age, 20 - 18 * Math.sqrt(n / (n + scale))]);
+  }
+  return { seconds, counts, rolling, points, dots };
+}
+let senderClock, senderFrame, senderElapsed = 0;
+function syncSenderClock(next) {
+  // Only deliveries set the target. A cadence change can repaint old data.
+  const at = document.timeline.currentTime;
+  const stamp = next.monotonic_ms;
+  if (stamp == null) return;
+  const offset = stamp - at;
+  if (progress?.monotonic_ms == null || senderClock.start === at || stamp < progress.monotonic_ms) {
+    // Reconnect, server restart or a switch from a legacy snapshot.
+    senderClock = { start: at, at, offset };
+  }
+  senderClock.target = offset;
+  senderClock.second = stamp - stamp % 1000;
+  // A snapshot proves its second has already begun. After a suspend or
+  // buffered startup, catch up immediately instead of pinning new dots.
+  if (at + senderClock.offset < senderClock.second) senderClock.offset = offset;
+}
+function senderScroll(now) {
+  const clock = senderClock;
+  const dt = now - clock.at;
+  // Late snapshots only age the data. Allow a little clock drift (1 ms/s)
+  // and catch up smoothly when a faster delivery improves our time estimate.
+  clock.offset += Math.max(-dt / 1000, Math.min(dt / 10, clock.target - clock.offset));
+  clock.at = now;
+  return (now + clock.offset - clock.second) / 1000;
+}
+function senderPlot(button, now, viewport) {
+  const canvas = button.trace;
+  const { seconds, points, dots } = button.traceData;
+  const box = canvas.getBoundingClientRect();
+  if (!box.width || (viewport && (box.bottom < viewport.top || box.top > viewport.bottom))) {
+    button.drawnAt = null;
+    return;
+  }
+  const dpr = Math.max(2, devicePixelRatio);
+  const w = box.width;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(34 * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(34 * dpr);
+  }
+  const g = canvas.getContext("2d");
+  g.setTransform(canvas.width / w, 0, 0, canvas.height / 34, 0, 0);
+  g.clearRect(0, 0, w, 34);
+  const elapsed = senderElapsed;
+  const x = age => w - 3 - Math.max(0, age + elapsed) * (w - 6) / seconds;
+  // Ease just the drawing tip. Historical samples stay fixed to their time.
+  const target = points.at(-1)[1];
+  let tip = target;
+  if (paused) tip = pausedTips.get(button.dataset.label) ?? target;
+  else if (now !== null && button.drawnAt != null)
+    tip += (button.tip - target) * Math.exp(-(now - button.drawnAt) / 220);
+  button.tip = tip;
+  button.drawnAt = now;
+  if (!button.traceFill) {
+    button.traceColor = getComputedStyle(canvas).color;
+    button.traceFill = g.createLinearGradient(0, 2, 0, 22);
+    button.traceFill.addColorStop(0, button.traceColor);
+    button.traceFill.addColorStop(1, "transparent");
+  }
+  const tone = button.traceColor;
+  g.strokeStyle = tone;
+  g.lineWidth = 1.5;
+  g.beginPath();
+  let px = x(seconds), py = points[0][1];
+  g.moveTo(0, py);
+  for (const [age, height] of points) {
+    const nx = x(age), ny = age ? height : tip;
+    g.quadraticCurveTo(px, py, (px + nx) / 2, (py + ny) / 2);
+    px = nx;
+    py = ny;
+  }
+  g.lineTo(px, py);
+  g.lineTo(w - 3, tip);
+  g.stroke();
+  g.lineTo(w - 3, 22);
+  g.lineTo(0, 22);
+  g.fillStyle = button.traceFill;
+  g.globalAlpha = 0.26;
+  g.fill();
+  g.globalAlpha = 1;
+  g.fillStyle = tone;
+  g.beginPath();
+  g.arc(w - 3, tip, 2.5, 0, Math.PI * 2);
+  g.fill();
+  for (const [age, radius] of dots) {
+    if (seconds === 300)
+      g.globalAlpha = 1 - 0.45 * Math.min(1, Math.max(0, (age + elapsed - 58) / 4));
+    g.beginPath();
+    g.arc(x(age), 29, radius, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.globalAlpha = 1;
+}
+function drawSenderPlots() {
+  cancelAnimationFrame(senderFrame);
+  const rows = $("liveRows");
+  if (!progress || page !== "monitor" || document.hidden || !rows.firstElementChild?.trace) return;
+  const moving = !paused && motionOK.matches && progress.monotonic_ms != null;
+  const now = moving ? document.timeline.currentTime : null;
+  let viewport;
+  if (moving) {
+    // Freeze the last presented position on pause, even at slow refresh rates.
+    senderElapsed = senderScroll(now);
+    const box = rows.getBoundingClientRect();
+    viewport = { top: Math.max(box.top, 0), bottom: Math.min(box.bottom, innerHeight) };
+  }
+  for (const button of rows.children) senderPlot(button, now, viewport);
+  if (moving) senderFrame = requestAnimationFrame(drawSenderPlots);
+}
+let senderPointerX, senderReadingTimer;
+$("liveRows").addEventListener("pointermove", e => {
+  senderPointerX = e.clientX;
+  const slot = e.target.closest(".senderTrace");
+  if (slot) senderReading(slot);
+});
+$("liveRows").addEventListener("pointerleave", () => {
+  senderPointerX = undefined;
+  clearTimeout(senderReadingTimer);
+});
+function senderReading(slot) {
+  const button = slot.closest(".heard");
+  const { seconds, counts, rolling } = button.traceData;
+  // Read the fixed time axis, allowing for the 3px plot margins.
+  const box = slot.getBoundingClientRect();
+  const position = Math.max(0, seconds * (box.right - 3 - senderPointerX) / (box.width - 6));
+  const oldest = rolling ? seconds : seconds - 1;
+  const age = Math.min(oldest, Math.round(position));
+  // The trace can move several seconds between snapshots. Keep a
+  // stationary pointer over the bucket that's actually passing under it.
+  // A dot can remain visible in the left margin as it scrolls past 300 s.
+  const sample = position - senderElapsed;
+  const bucket = Math.max(0, Math.min(oldest, Math.round(sample)));
+  clearTimeout(senderReadingTimer);
+  if (button.drawnAt != null && bucket > 0) {
+    senderReadingTimer = setTimeout(() => {
+      if (slot.matches(":hover")) senderReading(slot);
+    }, 10 + (sample - bucket + 0.5) * 1000);
+  }
+  const unit = button.dataset.audio === "tx" ? "packet" : button.dataset.audio ? "ACK" : "frame";
+  const when = bucket === 0 ? "Latest reading" : `${age} s ago`;
+  slot.title = `${when} · ${counts[bucket]} ${unit}${counts[bucket] === 1 ? "" : "s"} captured` +
+    (rolling ? ` · ${rolling[bucket]} in the trailing 60 s` : "");
+}
 function paintSenders(d) {
   drawLiveClassic(d.now);
+  const legacy = d.monotonic_ms == null;
+  const windowSeconds = legacy ? 60 : 300;
+  const span = $("liveSpan");
+  const heading = legacy ? "Last 60 s" : "Last 5 min";
+  if (span.textContent !== heading) {
+    span.textContent = heading;
+    span.title = legacy ? "Captures per second" : "Rolling 60-second count above capture dots";
+  }
   const list = rankLive(d.senders, d.audio),
     rows = $("liveRows");
+  rows.classList.toggle("legacy", legacy);
   const total = list.reduce((sum, r) => sum + (r.audio ? 0 : r.count), 0);
   const max = list.reduce((n, r) => Math.max(n, r.count), 1);
   const totals = [];
@@ -2561,7 +2760,7 @@ function paintSenders(d) {
     );
   $("liveTotal").textContent =
     `${list.length} sender${list.length === 1 ? "" : "s"} in 5 min` +
-    (totals.length ? " · " + totals.join(" · ") + " in 60 s" : "");
+    (totals.length ? " · " + totals.join(" · ") + ` in ${windowSeconds} s` : "");
   const visible = pageOfSenders(list);
   if (!list.length) {
     rows.innerHTML =
@@ -2608,7 +2807,7 @@ function paintSenders(d) {
 
     button.setAttribute(
       "aria-label",
-      `${r.title}, ${senderStatus(r)}, ${r.group},${!streamer && r.wifi === "ap" ? " " + clientCount(r.clients) + "," : ""} ${r.count} ${unit} in 60 seconds, last heard ${time}`,
+      `${r.title}, ${senderStatus(r)}, ${r.group},${!streamer && r.wifi === "ap" ? " " + clientCount(r.clients) + "," : ""} ${r.count} ${unit} in ${windowSeconds} seconds, last heard ${time}`,
     );
     const title =
       streamer && !r.audio
@@ -2662,17 +2861,33 @@ function paintSenders(d) {
       ]
         .filter(Boolean)
         .join("\n");
-    const html = `<span class="who"><i class="protocol" aria-hidden="true">${svg(glyph)}</i><span class="identity">${title}<small class="summaryLine">${esc(subtitle)}</small><span class="fullDetail">${wifiSummary(r)}<small>${details}</small></span></span></span>
-      <span class="ticks" aria-hidden="true">${r.history.map(([sec, n]) => `<i title="${n} ${unit} · ${sec} s ago" style="left:${((59 - sec) * 100) / 60}%;height:${Math.min(100, 12 + 19 * Math.log2(n + 1))}%"></i>`).join("")}</span>
-      <span class="frameCount">${r.count}${r.count ? `<i style="width:${(r.count * 100) / max}%"></i>` : ""}</span><span class="seen">${time}</span>`;
-    if (button.liveContent !== html) {
-      refreshMarkup(button, html);
-      button.liveContent = html;
+    if (!button.trace) {
+      button.innerHTML = `<span class="who"></span>
+        <span class="senderTrace" aria-hidden="true"><canvas></canvas></span>
+        <span class="frameCount"></span><span class="seen"></span>`;
+      button.trace = button.querySelector(".senderTrace canvas");
     }
+    const who = `<i class="protocol" aria-hidden="true">${svg(glyph)}</i><span class="identity">${title}<small class="summaryLine">${esc(subtitle)}</small><span class="fullDetail">${wifiSummary(r)}<small>${details}</small></span></span>`;
+    if (button.identityMarkup !== who) {
+      refreshMarkup(button.firstElementChild, who);
+      button.identityMarkup = who;
+    }
+    const count = `${r.count}${r.count ? `<i style="width:${(r.count * 100) / max}%"></i>` : ""}`;
+    if (button.countMarkup !== count) {
+      button.querySelector(".frameCount").innerHTML = count;
+      button.countMarkup = count;
+    }
+    button.lastElementChild.textContent = time;
+    button.traceData = senderTrace(r, windowSeconds);
     if (rows.children[i] !== button)
       rows.insertBefore(button, rows.children[i] || null);
   });
   for (const b of buttons.values()) b.remove();
+  drawSenderPlots();
+  if (senderPointerX !== undefined) {
+    const slot = rows.querySelector(".senderTrace:hover");
+    if (slot) senderReading(slot);
+  }
   if (focused?.isConnected && focused !== document.activeElement)
     focused.focus({ preventScroll: true });
 }
@@ -5083,6 +5298,7 @@ function refreshDevices() {
     });
 }
 // Sender count, wrapped labels and panel layout can change without a window resize.
+new ResizeObserver(drawSenderPlots).observe($("liveRows"));
 const plotObserver = new ResizeObserver(() => draw());
 plotObserver.observe($("spectrum"));
 plotObserver.observe($("waterfall"));

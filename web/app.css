@@ -1325,7 +1325,7 @@ body:has(#monitor.senderFocus:not([hidden])) :is(#range, #wifiWidth) {
   #monitor:has(#airNow:not([hidden])) .plot {
     flex: 1 0 clamp(170px, calc(50vh - 238px), 250px);
   }
-  #monitor:has(#airNow:not([hidden])) canvas {
+  #monitor:has(#airNow:not([hidden])) .plot canvas {
     position: absolute;
     inset: 0 14px 0 9px;
     width: calc(100% - 23px);
@@ -1575,21 +1575,24 @@ body:has(#monitor.senderFocus:not([hidden])) :is(#range, #wifiWidth) {
   background: var(--tone);
   border-radius: 3px;
 }
-.ticks {
-  height: 23px;
+.senderTrace {
   position: relative;
-  background: repeating-linear-gradient(
-    to right, #30394a 0 1px, transparent 1px 16.6667%
-  );
-  border-bottom: 1px solid #30394a;
+  height: 34px;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 4px;
+  color: var(--tone);
+  background:
+    linear-gradient(to right, transparent calc(80% - 1.8px), #29374975 calc(80% - 1.8px)),
+    repeating-linear-gradient(to left, transparent 0 calc(20% - 1px), #283340 0 20%) 3px 3px / calc(100% - 6px) 18px no-repeat,
+    linear-gradient(#2b3646, #2b3646) 0 29px / 100% 1px no-repeat;
 }
-.ticks i {
-  position: absolute;
-  bottom: 0;
-  background: linear-gradient(var(--tone), color-mix(in srgb, var(--tone) 50%, transparent));
-  width: 1.35%;
-  min-width: 1px;
-  border-radius: 2px 2px 0 0;
+#liveRows.legacy .senderTrace {
+  background: linear-gradient(#2b3646, #2b3646) 0 29px / 100% 1px no-repeat;
+}
+.senderTrace canvas {
+  height: 34px;
+  pointer-events: none;
 }
 @media (max-width: 999px) {
   #monitor:has(#airNow:not([hidden])) #spectrum {
@@ -1626,7 +1629,7 @@ body:has(#monitor.senderFocus:not([hidden])) :is(#range, #wifiWidth) {
     gap: 7px;
   }
   .senderColumns span:nth-child(2) {display: none}
-  .heard .ticks {grid-column: 1/-1; grid-row: 2; height: 10px}
+  .heard .senderTrace {grid-column: 1/-1; grid-row: 2}
   .seen {font-size: 11px}
   .who {gap: 7px}
   .protocol {width: 24px; height: 28px}

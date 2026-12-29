@@ -138,7 +138,8 @@ try {
   await p.selectOption("#liveGroup", "audio");
   assert.equal(await p.locator("#liveRows .heard").count(), 2);
   assert.equal(await p.locator("#liveRows .addressMask").count(), 0);
-  assert.equal(await p.locator("#liveRows .ticks i").count(), 1);
+  assert.deepEqual(await p.locator("#liveRows .heard").evaluateAll(rows =>
+    rows.map(row => row.traceData.dots.length > 0)), [true, false]);
   assert.equal(await p.innerText('#liveRows [data-audio="rx"] .seen'), "None");
   assert((await p.evaluate(() => document.body.scrollWidth)) <= 320);
   await p.click('#liveRows [data-audio="tx"]');
