@@ -280,7 +280,7 @@ fn packet_rounds(a: &App, i: usize, tx: &Recorder, failed: bool) {
         for g in 0..3 {
             if let Some(parts) = groups.as_ref().filter(|_| do_phase) {
                 if let Err(e) = talkers::collect_group(a, i, tx, parts[g].iter().copied(), g == 2) {
-                    phase_error = Some(e.to_string());
+                    phase_error.get_or_insert_with(|| e.to_string());
                 }
             }
             if let Some(w) = wifi.filter(|_| do_wifi) {

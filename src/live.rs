@@ -96,6 +96,8 @@ pub struct Radio {
     pub tuning: Option<u16>,
     pub window_completed: bool,
     pub survey_channel: u16,
+    // Resume a cut-short fixed group independently of the other groups.
+    pub fixed_resume: BTreeMap<u16, usize>,
     pub bluetooth_last_mhz: u16,
     pub bluetooth_recovering: bool,
     pub bluetooth_only: bool,

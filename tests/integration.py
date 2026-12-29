@@ -132,7 +132,7 @@ def paired_samples(directory):
     return subprocess.check_output([binary], input=data)
 
 
-def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure=False):
+def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure=None):
     with tempfile.TemporaryDirectory() as directory, listen() as server:
         with listen() as sock:
             port = sock.getsockname()[1]
@@ -200,34 +200,40 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                     assert exact(s, 5) == struct.pack('>BI', 1, 2400100000 + 200000*i)
                     s.sendall(bytes([128])*18192)
 
+        fixed = (2402, 2425, 2426, 2475, 2480)
+
+        def extras(s):
+            for _ in range(38):
+                visit(s)
+
         p = subprocess.Popen([APP, config], cwd=directory)
         try:
             sweep()
             with connect() as s:
-                for f in (2402, 2425, 2426, 2475):
+                for f in fixed:
+                    if f == fixed_failure:
+                        assert exact(s, 5) == struct.pack('>BI', 0xe1, f)
+                        break
                     visit(s, f, 500)
-                if fixed_failure:
-                    assert exact(s, 5) == struct.pack('>BI', 0xe1, 2480)
-                else:
-                    visit(s, 2480, 500)
                 if fallback:
                     # Incomplete reused pair, then unsupported on a fresh connection.
                     assert exact(s, 5) == struct.pack('>BI', 0xe9, 2407)
                     s.sendall(b'AT-PAIR1' + struct.pack('>I', 2407) + bytes(20000))
                 elif not fixed_failure:
-                    for _ in range(38):
-                        visit(s)
+                    extras(s)
                     assert seen == set(range(2402, 2481))
             if fixed_failure:
-                # Fail the fresh retry too. All 74 extra centres still run.
+                # Fail the fresh retry too. Remaining fixed visits and all 74
+                # extra centres must still run, even after an early fault.
                 with connect() as s:
-                    assert exact(s, 5) == struct.pack('>BI', 0xe1, 2480)
+                    assert exact(s, 5) == struct.pack('>BI', 0xe1, fixed_failure)
                     before = talkers(1440)
-                    assert before['radios'][0]['tuning'] == 2480
+                    assert before['radios'][0]['tuning'] == fixed_failure
                 with connect() as s:
-                    for _ in range(38):
-                        visit(s)
-                assert seen == set(range(2402, 2480))
+                    for f in fixed[fixed.index(fixed_failure)+1:]:
+                        visit(s, f, 500)
+                    extras(s)
+                assert seen == set(range(2402, 2481)) - {fixed_failure}
             if fallback:
                 with connect() as s:
                     assert exact(s, 5) == struct.pack('>BI', 0xe9, 2407)
@@ -257,7 +263,7 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                 with connect() as s:
                     for f in (2403, 2411, 2404, 2412)[failed_singles:]:
                         visit(s, f)
-            expected_error = '2480 MHz' if fixed_failure else '2403 MHz' if failed_singles else ''
+            expected_error = f'{fixed_failure} MHz' if fixed_failure else '2403 MHz' if failed_singles else ''
             for _ in range(100):
                 report = talkers(5)
                 error = report['radios'][0]['error'] or ''
@@ -265,14 +271,14 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                     break
                 time.sleep(.02)
             assert set(map(int, report['bluetooth'])) == seen
-            assert report['sampled'] == {'0': 2900 - 100 * failed_singles if fallback else 6300 - 500 * fixed_failure}
-            assert report['ble_ms'] == (1700 if fallback else 5200 - 500 * fixed_failure)
+            assert report['sampled'] == {'0': 2900 - 100 * failed_singles if fallback else 6300 - 500 * bool(fixed_failure)}
+            assert report['ble_ms'] == (1700 if fallback else 5200 - 500 * (fixed_failure == 2480))
             r = report['radios'][0]
-            assert r['phase_reused'] == (7 - failed_singles if fallback else 42 - 2 * fixed_failure)
+            assert r['phase_reused'] == (7 - failed_singles if fallback else 42 - 2 * bool(fixed_failure))
             assert expected_error in error, r
             assert r['phase_pairs'] == (0 if fallback else 37)
             assert r['pair_fallbacks'] == int(fallback)
-            assert r['phase_retries'] == int(fallback or fixed_failure)
+            assert r['phase_retries'] == int(fallback or bool(fixed_failure))
             if fixed_failure:
                 # Only the 24-hour phase summary is cached, never radio state.
                 day = talkers(1440)
@@ -288,6 +294,23 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                 devices = [row for row in report['senders'] if row.get('band') == 'classic']
                 assert len(devices) == 1 and devices[0]['count'] == 1
                 assert devices[0]['id'] == '02:12:34:56:78:9A'
+            if fixed_failure == 2425:
+                # Two consecutive faults stop just the fixed group. Its next
+                # round must start with the first untried centre.
+                sweep()
+                seen.clear()
+                with connect() as s:
+                    visit(s, 2402, 500)
+                    assert exact(s, 5) == struct.pack('>BI', 0xe1, 2425)
+                for f in (2425, 2426):
+                    with connect() as s:
+                        assert exact(s, 5) == struct.pack('>BI', 0xe1, f)
+                with connect() as s:
+                    extras(s)
+                sweep()
+                with connect() as s:
+                    visit(s, 2475, 500)
+                    visit(s, 2480, 500)
             print(f"PASS: phase connection reuse, paired capture, fallback={fallback}, failed_singles={failed_singles}, fixed_failure={fixed_failure}")
         finally:
             p.terminate()
@@ -389,9 +412,9 @@ def interleaved_sweep(all_channels):
                         s.sendall(b'AT-WIFI1' + struct.pack('>HHHH', ch, 400, 0, 0))
             for server in (a, b):
                 spectrum(server, 209, 418)
-            # A fixed-group error still allows the extra rotation. After two
-            # more failures the cutoff must give the Wi-Fi listener its turn.
-            for f in (2402, 2403, 2404) if all_channels else (2402, 2407, 2408):
+            # Both fixed and extra groups stop after two failed singles and
+            # give the Wi-Fi listener its turn.
+            for f in (2402, 2405, 2403, 2404) if all_channels else (2402, 2425, 2407, 2408):
                 with connect(a) as s:
                     assert exact(s, 5) == struct.pack('>BI', 0xe1, f)
             with connect(a) as s:
@@ -482,13 +505,12 @@ channels = {list(range(1,14)) if whole else [1]}
         def packets(disconnect=None):
             for n in range(2):
                 outage = survey and disconnect == 0 and n == 0
-                first_group = (2402,) if outage else (2402, 2425)
                 last_group = (2480, next(extra)) if survey else (2480,)
-                for freqs, channels in [(first_group, range(1, 5)), ((2426, 2475), range(5, 9)),
+                for freqs, channels in [((2402, 2425), range(1, 5)), ((2426, 2475), range(5, 9)),
                                         (last_group, range(9, 14))]:
                     for mhz in freqs:
                         with connect(struct.pack('>BI', 0xe1, mhz)) as s:
-                            if outage and mhz == 2402:
+                            if outage and channels.start == 1:
                                 continue
                             if survey and mhz == 2480 and last_group[1] in (2440, 2445):
                                 # A repeated fixed-channel fault must not starve the survey.
@@ -1012,7 +1034,8 @@ def run():
 
 if __name__ == '__main__':
     phase_sessions(False)
-    phase_sessions(False, fixed_failure=True)
+    phase_sessions(False, fixed_failure=2480)
+    phase_sessions(False, fixed_failure=2425)
     phase_sessions(True)
     phase_sessions(True, failed_singles=1)
     phase_sessions(True, failed_singles=2)

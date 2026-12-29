@@ -469,9 +469,36 @@ pub fn collect_group(
         tx,
         session: phase::Session::default(),
     };
-    let mut result = windows
-        .into_iter()
-        .try_for_each(|(mhz, ms)| listener.visit(mhz, ms, false, false));
+    let mut result = Ok(());
+    let fixed: Vec<_> = windows.into_iter().collect();
+    if let Some(&(first, _)) = fixed.first() {
+        // Each fixed group starts on a different primary BLE frequency.
+        // A persistent fault must not hide healthy channels later in the group.
+        let radio = &a.radios[i];
+        let start = radio
+            .lock()
+            .unwrap()
+            .fixed_resume
+            .remove(&first)
+            .unwrap_or(0);
+        let mut failed_last = false;
+        for n in 0..fixed.len() {
+            let index = (start + n) % fixed.len();
+            let (mhz, ms) = fixed[index];
+            let visit = listener.visit(mhz, ms, false, false);
+            let failed = visit.is_err();
+            result = result.and(visit);
+            if failed && failed_last {
+                radio
+                    .lock()
+                    .unwrap()
+                    .fixed_resume
+                    .insert(first, (index + 1) % fixed.len());
+                break;
+            }
+            failed_last = failed;
+        }
+    }
     if finish_round {
         let cfg = a.cfg.talkers.as_ref().unwrap();
         let extra = cfg.next_survey(
