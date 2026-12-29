@@ -243,7 +243,7 @@ function createAirtime() {
     const wifiLabel = role ? band.selectedOptions[0].text : "Wi-Fi";
     const issues = [];
     if (data.wifi_dropped)
-      issues.push("receiver limits dropped " + number(data.wifi_dropped) +
+      issues.push((role ? "receiver" : "Receiver") + " limits dropped " + number(data.wifi_dropped) +
         (data.wifi_dropped === 1 ? " frame" : " frames"));
     if (data.wifi_timing_errors)
       issues.push("Airtrace ignored " + number(data.wifi_timing_errors) +
@@ -251,7 +251,7 @@ function createAirtime() {
     note.textContent = wifiLabel + " · " + number(timed) + " of " + number(frames) + " frames timed." +
       (frames && !timingEnabled ? " Estimates need receiver firmware v6 and wifi_airtime enabled." :
         timed < frames ? " Untimed frames contribute counts only." : "") +
-      (issues.length ? " Across all Wi-Fi, " + issues.join(" and ") + "." : "") +
+      (issues.length ? (role ? " Across all Wi-Fi, " : " ") + issues.join(" and ") + "." : "") +
       " Wi-Fi 6 (802.11ax) and multi-stream frames are outside receiver coverage. 40 MHz frames may be missed.";
     senderCount = candidates.length + sum(others.map((r) => r.senders));
     ranked = candidates.slice(0, data.limit);

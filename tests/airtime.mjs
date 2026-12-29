@@ -653,7 +653,8 @@ try {
     }), "Keep the value on the same line as a long SSID at " + width);
   }
   assert.equal(await p.innerText(".airRing strong"), "75%");
-  assert.match(await p.innerText("#airWifi"), /600 of 1,300 frames timed.*dropped 3/);
+  assert.match(await p.innerText("#airWifi"), /600 of 1,300 frames timed.*Receiver limits dropped 3/);
+  assert.doesNotMatch(await p.innerText("#airWifi"), /Across all Wi-Fi/);
   assert.match(await p.innerText("#airWifi"), /Airtrace ignored 2 invalid timing records/);
   await p.selectOption("#airBand", "client");
   assert(await p.isHidden("#airReport"));
