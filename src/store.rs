@@ -148,12 +148,13 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    #[cfg(test)]
     pub fn listens(&self, after: u64) -> Result<Vec<talkers::Window>> {
         let mut items = vec![];
         self.visit_listens(after, |w| items.push(w))?;
         Ok(items)
     }
-    // Rebuild the mesh at startup without loading a whole day of windows at once.
+    // Stream mesh and sender history without holding a day of windows in memory.
     pub fn visit_listens(&self, after: u64, mut visit: impl FnMut(talkers::Window)) -> Result<()> {
         let mut stmt = self
             .0

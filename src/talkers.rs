@@ -402,6 +402,7 @@ impl Listener<'_> {
         };
         let mut result = Ok(());
         let mut failed_last = false;
+        let full = cfg.bluetooth_windows == Some(76);
         for n in 0..visits.len() {
             if paired && self.app.radios.len() > 1 {
                 let mut busy = Vec::new();
@@ -412,14 +413,10 @@ impl Listener<'_> {
                         busy.extend(radio.paired_mhz);
                     }
                 }
-                phase::avoid_overlap(&mut visits[n..], &busy);
+                phase::avoid_overlap(&mut visits[n..], &busy, full);
             }
             let (mhz, two) = visits[n];
-            // Full-band Classic-only singles can sample a neighbour again
-            // without another visit. Leave LE-capable singles at 4 MS/s.
-            let bonus = cfg.bluetooth_windows == Some(76) && !two && mhz % 2 == 1;
-            if paired && (two || bonus) {
-                let low = if bonus && mhz >= 2410 { mhz - 8 } else { mhz };
+            if let Some(low) = phase::pair_low(mhz, two, full).filter(|_| paired) {
                 match self.visit(low, EXTRA_MS, true, true) {
                     Ok(()) => {
                         failed_last = false;
@@ -484,8 +481,9 @@ pub fn collect_group(
         if let Some((mhz, ms)) = extra {
             result = result.and(listener.visit(mhz, ms, false, false));
         }
-        result?;
-        return listener.bluetooth(cfg, extra.map(|w| w.0));
+        // The extra centres are an independent group. Keep the earlier
+        // error visible even if the Bluetooth rotation succeeds.
+        return result.and(listener.bluetooth(cfg, extra.map(|w| w.0)));
     }
     result
 }
@@ -496,7 +494,7 @@ struct Sender {
     windows: usize,
     meta: Option<String>,
 }
-fn summarize(rows: Vec<Window>) -> Value {
+fn summarize(db: &Store, after: u64, cfg: &Settings) -> Result<Value> {
     let mut coverage = BTreeMap::<u16, u64>::new();
     let mut channel26_ms = 0;
     let mut ble_ms = 0;
@@ -512,7 +510,20 @@ fn summarize(rows: Vec<Window>) -> Value {
     let mut senders = BTreeMap::<(u16, String), Sender>::new();
     let mut latest = 0;
     let mut sampled = BTreeMap::<usize, u64>::new();
-    for w in rows {
+    let plan = cfg.plan();
+    let channel26 = cfg.channels().contains(&26);
+    db.visit_listens(after, |mut w| {
+        // Only rank selected Zigbee networks. Keep Bluetooth history when
+        // the plan changes, including BLE 39 on the shared channel 26.
+        if cfg.survey_receivers.is_empty() && !plan.contains_key(&w.mhz) {
+            if w.bluetooth.is_none() {
+                return;
+            }
+            w.bluetooth_only = true;
+        }
+        if w.bluetooth_only || (w.mhz == 2480 && !channel26) {
+            w.counts.retain(|id, _| id.contains(':'));
+        }
         if let Some(i) = w.rx.filter(|_| !w.simultaneous) {
             *sampled.entry(i).or_default() += w.ms;
         }
@@ -551,7 +562,7 @@ fn summarize(rows: Vec<Window>) -> Value {
             s.last = s.last.max(t);
             s.windows += 1;
         }
-    }
+    })?;
     let mut items = vec![];
     for ((fc, id), s) in senders {
         let classic = id.strip_prefix(bluetooth::CLASSIC_PREFIX);
@@ -570,7 +581,41 @@ fn summarize(rows: Vec<Window>) -> Value {
         }
         items.push(row);
     }
-    json!({"classic_links":links,"bluetooth":bluetooth,"ble_ms":ble_ms,"sampled":sampled,"senders":items,"coverage":coverage,"channel26_ms":channel26_ms,"latest":latest})
+    Ok(
+        json!({"classic_links":links,"bluetooth":bluetooth,"ble_ms":ble_ms,"sampled":sampled,"senders":items,"coverage":coverage,"channel26_ms":channel26_ms,"latest":latest}),
+    )
+}
+
+// Share only phase history. Wi-Fi names, audio, receiver health and retained
+// Classic identities still come from the current request.
+pub type DayCache = Arc<tokio::sync::Mutex<Option<(u64, Value)>>>;
+
+async fn day_summary(a: Shared, at: u64) -> Result<Value> {
+    let mut cache = a.day_listens.clone().lock_owned().await;
+    if let Some((_, summary)) = cache
+        .as_ref()
+        .filter(|(created, _)| at.abs_diff(*created) < 60_000)
+    {
+        return Ok(summary.clone());
+    }
+    // Keep the scan off both the async executor and the recorder's connection.
+    // The worker owns the guard even if the requesting tab closes mid-scan.
+    tokio::task::spawn_blocking(move || {
+        let cfg = a.cfg.talkers.as_ref().unwrap();
+        let after = at.saturating_sub(86_400_000);
+        let summary = if a.cfg.database == ":memory:" {
+            summarize(&a.db.lock().unwrap(), after, cfg)?
+        } else {
+            let reader = Store(rusqlite::Connection::open_with_flags(
+                &a.cfg.database,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?);
+            summarize(&reader, after, cfg)?
+        };
+        *cache = Some((at, summary.clone()));
+        Ok(summary)
+    })
+    .await?
 }
 
 #[derive(Deserialize)]
@@ -604,27 +649,11 @@ pub async fn report(State(a): State<Shared>, Query(p): Query<QueryOptions>) -> W
         Value::Null
     };
     let mut result = if let Some(cfg) = &a.cfg.talkers {
-        let mut rows = a.db.lock().unwrap().listens(after).map_err(fail)?;
-        // Only rank the selected networks, including when reusing history from
-        // a different channel plan. Channel 26 and BLE 39 share 2480 MHz.
-        if cfg.survey_receivers.is_empty() {
-            let plan = cfg.plan();
-            rows.retain_mut(|w| {
-                if plan.contains_key(&w.mhz) {
-                    return true;
-                }
-                // Keep Bluetooth history when the Zigbee plan changes.
-                w.bluetooth_only = true;
-                w.counts.retain(|id, _| id.contains(':'));
-                w.bluetooth.is_some()
-            });
-        }
-        if !cfg.channels().contains(&26) {
-            for w in rows.iter_mut().filter(|w| w.mhz == 2480) {
-                w.counts.retain(|id, _| id.contains(':'));
-            }
-        }
-        let mut result = summarize(rows);
+        let mut result = if p.minutes == 1440 {
+            day_summary(a.clone(), now).await.map_err(fail)?
+        } else {
+            summarize(&a.db.lock().unwrap(), after, cfg).map_err(fail)?
+        };
         result["channels"] = json!(cfg.channels());
         let cutoff = now.saturating_sub(a.cfg.retention_days * 86_400_000);
         result["classic_known"] =
@@ -740,12 +769,15 @@ mod tests {
         let mut shared = visit(500, Some(true));
         shared.counts.insert("AB12/0001".into(), (1, 1));
         shared.counts.insert("FF:01".into(), (1, 1));
-        let j = summarize(vec![
+        let mut db = Store::open(":memory:").unwrap();
+        db.save_listens(&[
             visit(500, None),
             visit(3000, None),
             visit(500, Some(false)),
             shared,
-        ]);
+        ])
+        .unwrap();
+        let j = summarize(&db, 0, &toml::from_str("").unwrap()).unwrap();
         assert_eq!(j["channel26_ms"], 3500);
         assert_eq!(j["senders"][0]["ms"], 4500);
         assert_eq!(j["senders"][1]["ms"], 3500);
@@ -769,7 +801,7 @@ mod tests {
             }
             db.save_listen(&w).unwrap();
         }
-        let j = summarize(db.listens(0).unwrap());
+        let j = summarize(&db, 0, &toml::from_str("").unwrap()).unwrap();
         assert_eq!(j["senders"][0]["ms"], 1500);
         assert_eq!(j["senders"][0]["count"], 4);
         assert_eq!(j["senders"][1]["ms"], 1000);
@@ -865,7 +897,7 @@ mod tests {
             }
             db.save_listen(&w).unwrap();
         }
-        let report = summarize(db.listens(0).unwrap());
+        let report = summarize(&db, 0, &toml::from_str("").unwrap()).unwrap();
         assert_eq!(report["ble_ms"], 600);
         assert_eq!(report["senders"][0]["ms"], 600);
         assert_eq!(report["senders"][1]["ms"], 500);

@@ -132,7 +132,7 @@ def paired_samples(directory):
     return subprocess.check_output([binary], input=data)
 
 
-def phase_sessions(fallback, failed_singles=0, across_pairs=False):
+def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure=False):
     with tempfile.TemporaryDirectory() as directory, listen() as server:
         with listen() as sock:
             port = sock.getsockname()[1]
@@ -168,6 +168,10 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
 
         seen = set()
 
+        def talkers(minutes):
+            with urlopen(f'http://127.0.0.1:{port}/api/talkers?minutes={minutes}', timeout=2) as reply:
+                return json.load(reply)
+
         def visit(s, expected=None, ms=100):
             cmd = exact(s, 5)
             opcode, mhz = struct.unpack('>BI', cmd)
@@ -200,16 +204,30 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
         try:
             sweep()
             with connect() as s:
-                for f in (2402, 2425, 2426, 2475, 2480):
+                for f in (2402, 2425, 2426, 2475):
                     visit(s, f, 500)
+                if fixed_failure:
+                    assert exact(s, 5) == struct.pack('>BI', 0xe1, 2480)
+                else:
+                    visit(s, 2480, 500)
                 if fallback:
                     # Incomplete reused pair, then unsupported on a fresh connection.
                     assert exact(s, 5) == struct.pack('>BI', 0xe9, 2407)
                     s.sendall(b'AT-PAIR1' + struct.pack('>I', 2407) + bytes(20000))
-                else:
+                elif not fixed_failure:
                     for _ in range(38):
                         visit(s)
                     assert seen == set(range(2402, 2481))
+            if fixed_failure:
+                # Fail the fresh retry too. All 74 extra centres still run.
+                with connect() as s:
+                    assert exact(s, 5) == struct.pack('>BI', 0xe1, 2480)
+                    before = talkers(1440)
+                    assert before['radios'][0]['tuning'] == 2480
+                with connect() as s:
+                    for _ in range(38):
+                        visit(s)
+                assert seen == set(range(2402, 2480))
             if fallback:
                 with connect() as s:
                     assert exact(s, 5) == struct.pack('>BI', 0xe9, 2407)
@@ -239,22 +257,28 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                 with connect() as s:
                     for f in (2403, 2411, 2404, 2412)[failed_singles:]:
                         visit(s, f)
+            expected_error = '2480 MHz' if fixed_failure else '2403 MHz' if failed_singles else ''
             for _ in range(100):
-                with urlopen(f'http://127.0.0.1:{port}/api/talkers?minutes=5', timeout=2) as reply:
-                    report = json.load(reply)
+                report = talkers(5)
                 error = report['radios'][0]['error'] or ''
-                if len(report['bluetooth']) == len(seen) and (not failed_singles or '2403 MHz' in error):
+                if len(report['bluetooth']) == len(seen) and expected_error in error:
                     break
                 time.sleep(.02)
             assert set(map(int, report['bluetooth'])) == seen
-            assert report['sampled'] == {'0': 2900 - 100 * failed_singles if fallback else 6300}
-            assert report['ble_ms'] == (1700 if fallback else 5200)
+            assert report['sampled'] == {'0': 2900 - 100 * failed_singles if fallback else 6300 - 500 * fixed_failure}
+            assert report['ble_ms'] == (1700 if fallback else 5200 - 500 * fixed_failure)
             r = report['radios'][0]
-            assert r['phase_reused'] == (7 - failed_singles if fallback else 42)
-            if failed_singles:
-                assert '2403 MHz' in r['error'], r
+            assert r['phase_reused'] == (7 - failed_singles if fallback else 42 - 2 * fixed_failure)
+            assert expected_error in error, r
             assert r['phase_pairs'] == (0 if fallback else 37)
-            assert r['pair_fallbacks'] == r['phase_retries'] == int(fallback)
+            assert r['pair_fallbacks'] == int(fallback)
+            assert r['phase_retries'] == int(fallback or fixed_failure)
+            if fixed_failure:
+                # Only the 24-hour phase summary is cached, never radio state.
+                day = talkers(1440)
+                assert day['bluetooth'] == before['bluetooth'] != report['bluetooth']
+                assert day['radios'][0]['phase_pairs'] == 37
+                assert day['radios'][0]['error'] == r['error']
             if not fallback:
                 assert report['bluetooth']['2404']['advertising'] == 1
                 assert report['bluetooth']['2412']['classic'] == 1
@@ -264,7 +288,7 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                 devices = [row for row in report['senders'] if row.get('band') == 'classic']
                 assert len(devices) == 1 and devices[0]['count'] == 1
                 assert devices[0]['id'] == '02:12:34:56:78:9A'
-            print(f"PASS: phase connection reuse, paired capture, fallback={fallback}, failed_singles={failed_singles}")
+            print(f"PASS: phase connection reuse, paired capture, fallback={fallback}, failed_singles={failed_singles}, fixed_failure={fixed_failure}")
         finally:
             p.terminate()
             p.wait(5)
@@ -365,9 +389,11 @@ def interleaved_sweep(all_channels):
                         s.sendall(b'AT-WIFI1' + struct.pack('>HHHH', ch, 400, 0, 0))
             for server in (a, b):
                 spectrum(server, 209, 418)
-            # A failed phase round must still allow the Wi-Fi listener to run.
-            with connect(a) as s:
-                assert exact(s, 5) == struct.pack('>BI', 0xe1, 2402)
+            # A fixed-group error still allows the extra rotation. After two
+            # more failures the cutoff must give the Wi-Fi listener its turn.
+            for f in (2402, 2403, 2404) if all_channels else (2402, 2407, 2408):
+                with connect(a) as s:
+                    assert exact(s, 5) == struct.pack('>BI', 0xe1, f)
             with connect(a) as s:
                 assert exact(s, 5) == struct.pack('>BI', 0xe2, 1)
                 for _ in range(50):
@@ -986,6 +1012,7 @@ def run():
 
 if __name__ == '__main__':
     phase_sessions(False)
+    phase_sessions(False, fixed_failure=True)
     phase_sessions(True)
     phase_sessions(True, failed_singles=1)
     phase_sessions(True, failed_singles=2)

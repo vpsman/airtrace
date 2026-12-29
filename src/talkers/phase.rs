@@ -182,12 +182,27 @@ pub(super) fn pairs(mut frequencies: Vec<u16>) -> Vec<(u16, bool)> {
     visits
 }
 
+// In a full scan, a spare Classic-only lane can revisit a neighbour.
+// LE-capable singles keep their full sample rate.
+pub(super) fn pair_low(mhz: u16, two: bool, full: bool) -> Option<u16> {
+    if two {
+        Some(mhz)
+    } else if full && mhz % 2 == 1 {
+        Some(if mhz >= 2410 { mhz - 8 } else { mhz })
+    } else {
+        None
+    }
+}
+
 // Receivers drift relative to one another. If a peer is on our next
 // frequency, bring another pending visit forward, never drop a visit.
-pub(super) fn avoid_overlap(visits: &mut [(u16, bool)], busy: &[u16]) {
+pub(super) fn avoid_overlap(visits: &mut [(u16, bool)], busy: &[u16], full: bool) {
     if let Some(i) = visits
         .iter()
-        .position(|&(low, pair)| !busy.contains(&low) && (!pair || !busy.contains(&(low + 8))))
+        .position(|&(mhz, two)| match pair_low(mhz, two, full) {
+            Some(low) => !busy.contains(&low) && !busy.contains(&(low + 8)),
+            None => !busy.contains(&mhz),
+        })
     {
         visits.swap(0, i);
     }
@@ -214,9 +229,11 @@ mod tests {
     #[test]
     fn overlap_uses_both_lanes_and_preserves_the_remaining_work() {
         let mut visits = [(2403, true), (2404, true), (2467, false)];
-        avoid_overlap(&mut visits, &[2411, 2404]);
+        avoid_overlap(&mut visits, &[2411, 2404], false);
         assert_eq!(visits, [(2467, false), (2404, true), (2403, true)]);
-        avoid_overlap(&mut visits, &[2467, 2404, 2403]);
+        avoid_overlap(&mut visits, &[2467, 2404, 2403], true);
         assert_eq!(visits[0], (2467, false));
+        avoid_overlap(&mut visits, &[2459], true);
+        assert_eq!(visits[0], (2404, true));
     }
 }
