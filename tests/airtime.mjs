@@ -558,7 +558,9 @@ try {
   assert.equal(await p.innerText("#airTrendTitle"), "Captured frames · 601");
   await p.click('[data-metric="us"]');
   assert(await p.isHidden("#airReport"));
-  assert.match(await p.innerText("#airMessage"), /Choose Frames/);
+  assert.match(await p.innerText("#airMessage"), /Choose Frames.*No frames from Wi-Fi clients have timing data/);
+  await p.selectOption("#airBand", "wifi");
+  assert.match(await p.innerText("#airMessage"), /No Wi-Fi frames have timing data/);
   await p.selectOption("#airBand", "zigbee");
   assert(await p.isHidden("#airSampling"));
   assert.equal(await p.innerText(".airRing strong"), "100%");
