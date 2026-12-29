@@ -213,7 +213,8 @@ impl Window {
         let t = self.at + hit.offset as u64 / 4000;
         let v = self.counts.entry(id.clone()).or_default();
         v.0 += 1;
-        v.1 = t;
+        // On-board discoveries can arrive after later host-decoded hits.
+        v.1 = v.1.max(t);
         *self.airtime_us.entry(id.clone()).or_default() += hit.us;
         if meta.is_some() {
             let mut slot = self.identity.remove(&id);
@@ -390,6 +391,8 @@ impl Listener<'_> {
         } else {
             plan.into_iter().map(|f| (f, false)).collect()
         };
+        let mut result = Ok(());
+        let mut failed_last = false;
         for n in 0..visits.len() {
             if paired && self.app.radios.len() > 1 {
                 let mut busy = Vec::new();
@@ -409,7 +412,10 @@ impl Listener<'_> {
             if paired && (two || bonus) {
                 let low = if bonus && mhz >= 2410 { mhz - 8 } else { mhz };
                 match self.visit(low, EXTRA_MS, true, true) {
-                    Ok(()) => continue,
+                    Ok(()) => {
+                        failed_last = false;
+                        continue;
+                    }
                     Err(e) => {
                         eprintln!(
                             "Receiver {} paired phase failed, using single centres: {e}",
@@ -419,12 +425,19 @@ impl Listener<'_> {
                     }
                 }
             }
-            self.visit(mhz, EXTRA_MS, true, false)?;
-            if two {
-                self.visit(mhz + 8, EXTRA_MS, true, false)?;
+            // A bad centre must not starve the rest of a repeating plan.
+            // Bound the delay on a disconnected receiver to two failed singles.
+            for f in std::iter::once(mhz).chain(two.then_some(mhz + 8)) {
+                let visit = self.visit(f, EXTRA_MS, true, false);
+                let failed = visit.is_err();
+                result = result.and(visit);
+                if failed && failed_last {
+                    return result;
+                }
+                failed_last = failed;
             }
         }
-        Ok(())
+        result
     }
 }
 pub fn collect(a: &App, i: usize, tx: &Recorder) {

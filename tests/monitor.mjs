@@ -777,3 +777,20 @@ test("Passive discovery shows known addresses and suppresses ambiguous matches",
     classic_links: { [0x56789a]: [12, 3] },
   }, 4).length), 0);
 });
+
+test("Known devices shows separate Classic and LE activity for one address", async (t) => {
+  const p = await newPage(t);
+  await p.goto(url + "#devices");
+  await p.waitForFunction(() => counts?.senders);
+  const activity = await p.evaluate(() => {
+    const id = "02:12:34:56:78:9A";
+    saved.Bluetooth = { devices: [{ mac: id, name: "Headphones" }] };
+    const sender = { id, channel: 0, ms: 1000, count: 2, last: Date.now(), windows: 1 };
+    counts.radios = [{ receiver: "Receiver A", enabled: true, connected: true }];
+    counts.senders = [sender, { ...sender, band: "classic", count: 3 }];
+    drawTalkers();
+    return document.querySelector("#inventory").textContent;
+  });
+  assert.match(activity, /Classic · 3 frames · 3\.00\/s/);
+  assert.match(activity, /BLE · 2 frames · 2\.00\/s/);
+});

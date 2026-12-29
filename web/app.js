@@ -4055,7 +4055,9 @@ function drawTalkers() {
   for (const row of labelled) {
     const device =
       row.label?.device || (row.label?.tag === "Label" ? senderKey(row) : null);
-    if (device) matchedRows.set(device, matchedRows.has(device) ? null : row);
+    if (!device) continue;
+    if (!matchedRows.has(device)) matchedRows.set(device, []);
+    matchedRows.get(device).push(row);
   }
   const dataOnly = chosen === "wifiData";
   $("rankRate").textContent = dataOnly ? "Data / s" : "Rate / s";
@@ -4747,16 +4749,18 @@ $("deviceFile").onchange = async (e) => {
 let matchedRows = new Map();
 function deviceActivity(d) {
   if (!(counts?.radios?.length || counts?.receiver) || !d.original) return "";
-  const row = matchedRows.get(d.original);
+  const rows = matchedRows.get(d.original) || [];
+  const [row, other] = rows;
+  const activity = (r) => r.count + " frames · " + rate(r).toFixed(2) + "/s";
+  if (d.source === "Bluetooth" && rows.length === 2 && row.id === other.id &&
+      (row.band === "classic") !== (other.band === "classic"))
+    return rows.map((r) =>
+      `<small>${r.band === "classic" ? "Classic" : "BLE"} · ${activity(r)}</small>`).join("");
   const status =
-    row === null
+    other
       ? "Multiple address matches"
       : row
-        ? (row.label.tag === "Possible match" ? "Possible · " : "") +
-          row.count +
-          " frames · " +
-          rate(row).toFixed(2) +
-          "/s"
+        ? (row.label.tag === "Possible match" ? "Possible · " : "") + activity(row)
         : d.nwk || d.mac || d.ieee || d.source === "Manual"
           ? "No matching sender"
           : "No saved address";
