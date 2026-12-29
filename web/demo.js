@@ -223,6 +223,7 @@ function createDemo() {
       state = radios(now);
     return {
       now,
+      monotonic_ms: performance.now(),
       radios: state,
       ...traffic(now, minutes, minutes),
       bins: state.map((r, i) => frame(r.start + scan).rows[i].bins.slice(0, r.progress)),

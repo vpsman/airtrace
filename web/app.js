@@ -2576,31 +2576,27 @@ function senderTrace({ history, prior = [], audio }) {
   }
   return { counts, rolling, points, dots };
 }
-let senderEpoch, senderShift, senderFrame, senderElapsed = 0;
+let senderClock, senderFrame, senderElapsed = 0;
 function syncSenderClock(next) {
+  // Only deliveries set the target. A cadence change can repaint old data.
   const at = document.timeline.currentTime;
-  const offset = next.now - at;
-  if (!progress) {
-    senderEpoch = offset;
-    senderShift = null;
+  const stamp = next.monotonic_ms ?? next.now;
+  const offset = stamp - at;
+  if (!progress || senderClock.start === at || next.monotonic_ms < progress.monotonic_ms) {
+    // Align to the newest snapshot of the first frame, including reconnects.
+    senderClock = { start: at, at, offset };
   }
-  // Only fresh snapshots can adjust the clock, never a repaint. Sample
-  // the latest delivery per frame and require agreement over at least a
-  // second so a short train of buffered packets can't reverse the trace.
-  requestAnimationFrame(() => {
-    if (progress !== next) return;
-    if (Math.abs(offset - senderEpoch) <= 2000) {
-      senderShift = null;
-    } else if (!senderShift || Math.abs(offset - senderShift.offset) > 500) {
-      senderShift = { at, offset, count: 1 };
-    } else if (at - senderShift.at >= 500) {
-      senderShift.at = at;
-      if (++senderShift.count === 3) {
-        senderEpoch = offset;
-        senderShift = null;
-      }
-    }
-  });
+  senderClock.target = offset;
+  senderClock.second = stamp - next.now % 1000;
+}
+function senderScroll(now) {
+  const clock = senderClock;
+  const dt = now - clock.at;
+  // Late snapshots only age the data. Allow a little clock drift (1 ms/s)
+  // and catch up smoothly when a faster delivery improves our time estimate.
+  clock.offset += Math.max(-dt / 1000, Math.min(dt / 10, clock.target - clock.offset));
+  clock.at = now;
+  return (now + clock.offset - clock.second) / 1000;
 }
 function senderPlot(button, now, viewport) {
   const canvas = button.trace;
@@ -2617,7 +2613,7 @@ function senderPlot(button, now, viewport) {
   g.setTransform(canvas.width / w, 0, 0, canvas.height / 34, 0, 0);
   g.clearRect(0, 0, w, 34);
   const elapsed = senderElapsed;
-  const x = age => w - 3 - (age + elapsed) * (w - 6) / 300;
+  const x = age => w - 3 - Math.max(0, age + elapsed) * (w - 6) / 300;
   // Ease just the drawing tip. Historical samples stay fixed to their time.
   const target = points.at(-1)[1];
   const tip = now === null || button.drawnAt == null ? target
@@ -2672,8 +2668,7 @@ function drawSenderPlots() {
   let viewport;
   if (moving) {
     // Freeze the last presented position on pause, even at slow refresh rates.
-    const clock = Math.floor(progress.now / 1000) * 1000 - senderEpoch;
-    senderElapsed = (now - clock) / 1000;
+    senderElapsed = senderScroll(now);
     const box = rows.getBoundingClientRect();
     viewport = { top: Math.max(box.top, 0), bottom: Math.min(box.bottom, innerHeight) };
   }
@@ -2699,7 +2694,7 @@ function senderReading(slot) {
   const age = Math.round(position);
   // The trace can move several seconds between snapshots. Keep a
   // stationary pointer over the bucket that's actually passing under it.
-  const sample = position - senderElapsed;
+  const sample = position === 0 ? 0 : position - senderElapsed;
   const bucket = Math.max(0, Math.min(300, Math.round(sample)));
   clearTimeout(senderReadingTimer);
   if (button.drawnAt != null && bucket > 0) {

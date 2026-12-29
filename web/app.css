@@ -1583,8 +1583,8 @@ body:has(#monitor.senderFocus:not([hidden])) :is(#range, #wifiWidth) {
   border-radius: 4px;
   color: var(--tone);
   background:
-    linear-gradient(to right, transparent 80%, #29374975 80%),
-    repeating-linear-gradient(to left, transparent 0 calc(20% - 1px), #283340 0 20%) 0 3px / 100% 18px no-repeat,
+    linear-gradient(to right, transparent calc(80% - 1.8px), #29374975 calc(80% - 1.8px)),
+    repeating-linear-gradient(to left, transparent 0 calc(20% - 1px), #283340 0 20%) 3px 3px / calc(100% - 6px) 18px no-repeat,
     linear-gradient(#2b3646, #2b3646) 0 29px / 100% 1px no-repeat;
 }
 .senderTrace canvas {

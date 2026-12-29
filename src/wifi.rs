@@ -498,7 +498,7 @@ struct Totals {
     last: u64,
     name: Broadcast,
     channels: BTreeMap<u8, u64>,
-    older_channels: BTreeMap<u8, u64>,
+    recent_channels: BTreeMap<u8, u64>,
     history: BTreeMap<u64, u64>,
     prior: BTreeMap<u64, u64>,
 }
@@ -567,15 +567,17 @@ pub fn summarize<'a>(
             }
             v.last = v.last.max(last);
             let count = r.data as u64 + r.beacons as u64;
+            *v.channels.entry(w.ch).or_default() += count;
+            if live && t.saturating_sub(w.at) < live::ACTIVITY_MS {
+                *v.recent_channels.entry(w.ch).or_default() += count;
+            }
             if !active && !monitor {
-                *v.older_channels.entry(w.ch).or_default() += count;
                 continue;
             }
             v.data += r.data as u64;
             v.beacons += r.beacons as u64;
             v.retries += r.retries as u64;
             v.windows += 1;
-            *v.channels.entry(w.ch).or_default() += count;
             if live {
                 *v.history
                     .entry(live::activity_bucket(t, last, activity_ms))
@@ -585,17 +587,22 @@ pub fn summarize<'a>(
     }
     for ((ap, id), v) in totals {
         // Only use older observations to pick a channel when the minute is quiet.
-        let channels = if v.channels.is_empty() {
-            &v.older_channels
-        } else {
+        let channels = if v.recent_channels.is_empty() {
             &v.channels
+        } else {
+            &v.recent_channels
         };
         let Some((&ch, _)) = channels.iter().max_by_key(|(_, n)| *n) else {
             continue; // Only hidden markers from disabled channels.
         };
         // One identity across tunings. Include quiet windows on every channel
         // where this transmitter was actually heard.
-        let ms: u64 = v.channels.keys().map(|k| coverage[k]).sum();
+        let counted = if live && !monitor {
+            &v.recent_channels
+        } else {
+            &v.channels
+        };
+        let ms: u64 = counted.keys().map(|k| coverage[k]).sum();
         let mut row = json!({"id":id,"wifi":if ap{"ap"}else{"client"},"channel":ch,"mhz":2407+5*ch as u16,
             "ssid":v.name.visible_since(from),
             "ms":ms,"count":v.data+v.beacons,"data":v.data,"beacons":v.beacons,"retries":v.retries,
@@ -904,6 +911,18 @@ mod tests {
             assert_eq!(out[1]["last"], 2300);
             assert_eq!(out[1]["channel"], channel);
             assert_eq!(out[1]["count"], count);
+            // Monitor follows the same recent channel after a roam, but
+            // keeps counts and coverage for both tunings for five minutes.
+            out.clear();
+            summarize(
+                [&w, &b].into_iter(),
+                now,
+                Period::Live(0, live::SENDER_MS),
+                &mut out,
+            );
+            assert_eq!(out[1]["channel"], channel);
+            assert_eq!(out[1]["count"], 8);
+            assert_eq!(out[1]["ms"], 800);
         }
     }
 }

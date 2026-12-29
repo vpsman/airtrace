@@ -447,6 +447,17 @@ test("Wi-Fi occupancy across widths on the same recorded sweeps", async (t) => {
   assert(readings[1], "eight occupancy readings fit the panel");
 });
 
+test("Monitor keeps a monotonic server clock across refresh changes", async (t) => {
+  const p = await newPage(t);
+  await p.goto(url);
+  await p.waitForFunction(() => Number.isFinite(progress?.monotonic_ms));
+  const first = await p.evaluate(() => progress.monotonic_ms);
+  await p.waitForFunction(t => progress.monotonic_ms > t, first);
+  const last = await p.evaluate(() => progress.monotonic_ms);
+  await p.selectOption("#liveInterval", "500");
+  await p.waitForFunction(t => progress.monotonic_ms > t, last);
+});
+
 test("Live senders combines five minutes of captures with a rolling minute and respects pause", async (t) => {
   const p = await newPage(t);
   await p.addInitScript(() => {
@@ -456,7 +467,7 @@ test("Live senders combines five minutes of captures with a rolling minute and r
   await p.waitForSelector(".rx");
   await p.evaluate(() => {
     const start = Math.floor(Date.now() / 1000) * 1000;
-    window.sample = (ms, count, gap = 0, age = 10 + Math.floor(ms / 1000)) => {
+    window.sample = (ms, count, gap = 0, age = 10 + Math.floor(ms / 1000), stamp = ms) => {
       const sender = {
         id: "02:12:34:56:78:9A", channel: 0, mhz: 2402, count,
         last: start + ms - ms % 1000 - age * 1000,
@@ -468,10 +479,12 @@ test("Live senders combines five minutes of captures with a rolling minute and r
       }
       const radios = [{ receiver: "Receiver A", enabled: true, connected: true, start }];
       stream.onmessage({ data: JSON.stringify({
-        now: start + ms, radios, bins: [[]], senders: [sender],
+        now: start + ms, monotonic_ms: stamp, radios, bins: [[]], senders: [sender],
       }) });
     };
+    sample(-2000, 9);
     sample(0, 9, 289);
+    if (Math.abs(senderElapsed) > 0.01) throw Error("First frame used a stale snapshot");
   });
   const plot = p.locator("#liveRows .senderTrace canvas");
   const dots = () => plot.evaluate(canvas =>
@@ -495,12 +508,12 @@ test("Live senders combines five minutes of captures with a rolling minute and r
     return rolling[0] === 1 && rolling.slice(1).every(n => n === 0) &&
       points.every(([, y]) => Number.isFinite(y));
   }), "A partial sixth minute cannot subtract from the visible trace");
-  await p.evaluate(() => { sample(1000, 9); sample(1250, 10); });
+  await p.evaluate(() => { sample(0, 9); sample(0, 10); });
   assert.equal(await p.innerText("#liveRows .frameCount"), "10");
   const slot = p.locator("#liveRows .senderTrace");
   await slot.hover({ position: { x: (await slot.boundingBox()).width * 0.98, y: 15 } });
   assert.match(await slot.getAttribute("title"), /10 in the trailing 60 s/);
-  await p.evaluate(() => sample(1300, 11));
+  await p.evaluate(() => sample(0, 11));
   assert.match(await slot.getAttribute("title"), /11 in the trailing 60 s/, "A stationary pointer keeps a live reading");
   // Capture the actual drawing coordinates across an idle gap and
   // uneven updates, including a new dot and a ten-second refresh.
@@ -544,47 +557,37 @@ test("Live senders combines five minutes of captures with a rolling minute and r
   await p.evaluate(() => sample(14000, 10, 0, 60));
   assert.deepEqual(await dots(), [240], "A flat total does not hide a bucket change");
   assert.equal(await plot.evaluate(c => c.closest(".heard").traceData.rolling[0]), 0);
-  assert(await p.evaluate(async () => {
-    const frame = () => new Promise(requestAnimationFrame);
-    const wait = async ms => {
-      const at = document.timeline.currentTime;
-      do { await frame(); } while (document.timeline.currentTime - at < ms);
-    };
-    const start = document.timeline.currentTime;
-    const before = senderEpoch;
-    // A proxy delivers the snapshots in pairs, across a real clock step.
-    for (let i = 0; i < 3; i++) {
-      const ms = 34000 + Math.round(document.timeline.currentTime - start);
-      sample(ms - 250, 9, 0, 0);
-      sample(ms, 9, 0, 0);
-      await frame();
-      if (i < 2) {
-        if (senderEpoch !== before) return false;
-        await wait(500);
+  assert(await p.evaluate(() => {
+    // Replay a slowly draining queue, then a clock step. Server time and
+    // packet arrival time are independently controlled in this replay.
+    const timeline = document.timeline;
+    const start = timeline.currentTime;
+    let time = start;
+    Object.defineProperty(timeline, "currentTime", { configurable: true, get: () => time });
+    try {
+      stream.onerror();
+      sample(10000, 9, 0, 10, 0);
+      let previous = 10;
+      for (let i = 1; i <= 48; i++) {
+        time = start + 3000 + i * 187.5;
+        const age = 10 + Math.floor(i / 4);
+        sample(10000 + i * 250, 9, 0, age, i * 250);
+        const position = age + senderElapsed;
+        if (position <= previous || Math.abs(position - (10 + (time - start) / 1000)) > 0.02) return false;
+        previous = position;
       }
+      // Wall time moves forward and backward without a delivery delay.
+      for (const ms of [42000, 22000]) {
+        sample(ms, 9, 0, 0, 12000);
+        if (Math.abs(senderElapsed) > 0.02) return false;
+      }
+    } finally {
+      delete timeline.currentTime;
     }
-    if (Math.abs(senderElapsed) > 1) return false;
-    const synced = senderEpoch;
-    // A backlog can drain over several frames without a real clock shift.
-    const now = () => 34000 + Math.round(document.timeline.currentTime - start);
-    const send = ms => sample(ms, 9, 0, Math.floor(ms / 1000) - 10);
-    const age = () => document.querySelector("#liveRows .heard").traceData.dots[0][0] + senderElapsed;
-    const late = now() - 3000;
-    send(late);
-    let previous = age();
-    for (const ms of [250, 500]) {
-      await wait(183);
-      send(late + ms);
-      await frame();
-      if (senderEpoch !== synced || age() <= previous) return false;
-      previous = age();
-    }
-    send(now());
-    await frame();
-    if (senderEpoch !== synced) return false;
     stream.onerror();
     sample(1750, 9, 0, 0);
-    if (Math.abs(senderElapsed) > 1) return false;
+    sample(11750, 9, 0, 0);
+    if (Math.abs(senderElapsed - 0.75) > 0.01) return false;
     const slot = document.querySelector("#liveRows .senderTrace");
     senderPointerX = slot.getBoundingClientRect().right - 3;
     senderReading(slot);
@@ -592,7 +595,7 @@ test("Live senders combines five minutes of captures with a rolling minute and r
     const elapsed = senderElapsed;
     freeze();
     return senderElapsed === elapsed;
-  }), "A confirmed clock step and a reconnect resync the tip, then pause holds its position");
+  }), "A draining backlog keeps moving, clock changes and grouped reconnects align the tip, and pause holds it");
   assert.equal(await plot.evaluate(c => c.closest(".heard").drawnAt), null);
   assert.deepEqual(await dots(), [300]);
   await p.emulateMedia({ reducedMotion: "reduce" });

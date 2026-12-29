@@ -386,6 +386,10 @@ pub async fn stream(
         (a, timer),
         move |(a, mut timer)| async move {
             timer.tick().await;
+            // A process-wide reference survives stream cadence changes. Capture
+            // both times together, before assembling a potentially large snapshot.
+            static CLOCK: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+            let monotonic_ms = CLOCK.elapsed().as_millis() as u64;
             let t = now();
             let mut bins = Vec::new();
             let mut radios = Vec::new();
@@ -410,8 +414,11 @@ pub async fn stream(
                 &mut senders,
             );
             let cfg = a.cfg.talkers.as_ref();
-            let body = json!({"now":t,"radios":radios,"bins":bins,"senders":senders,"wifi":wifi,"audio":audio,
+            let mut body = json!({"now":t,"radios":radios,"bins":bins,"senders":senders,"wifi":wifi,"audio":audio,
                 "networks":cfg.map(|c|&c.networks)});
+            if activity_ms == SENDER_MS {
+                body["monotonic_ms"] = json!(monotonic_ms);
+            }
             Some((Ok(Event::default().data(body.to_string())), (a, timer)))
         },
     ))
