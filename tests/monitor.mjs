@@ -545,17 +545,39 @@ test("Live senders combines five minutes of captures with a rolling minute and r
   assert.deepEqual(await dots(), [240], "A flat total does not hide a bucket change");
   assert.equal(await plot.evaluate(c => c.closest(".heard").traceData.rolling[0]), 0);
   assert(await p.evaluate(async () => {
+    const frame = () => new Promise(requestAnimationFrame);
+    const wait = async ms => {
+      const at = document.timeline.currentTime;
+      do { await frame(); } while (document.timeline.currentTime - at < ms);
+    };
+    const start = document.timeline.currentTime;
     const before = senderEpoch;
-    sample(34000, 9, 0, 0);
-    sample(34250, 9, 0, 0);
-    if (senderEpoch !== before) return false;
-    const at = document.timeline.currentTime;
-    while (document.timeline.currentTime - at < 250) await new Promise(requestAnimationFrame);
-    sample(34250 + Math.round(document.timeline.currentTime - at), 9, 0, 0);
+    // A proxy delivers the snapshots in pairs, across a real clock step.
+    for (let i = 0; i < 3; i++) {
+      const ms = 34000 + Math.round(document.timeline.currentTime - start);
+      sample(ms - 250, 9, 0, 0);
+      sample(ms, 9, 0, 0);
+      await frame();
+      if (i < 2) {
+        if (senderEpoch !== before) return false;
+        await wait(500);
+      }
+    }
     if (Math.abs(senderElapsed) > 1) return false;
     const synced = senderEpoch;
-    sample(31500, 9, 0, 0);
-    sample(31750, 9, 0, 0);
+    // A delayed batch split across two frames must not reverse a dot.
+    const now = () => 34000 + Math.round(document.timeline.currentTime - start);
+    const send = ms => sample(ms, 9, 0, Math.floor(ms / 1000) - 10);
+    const age = () => document.querySelector("#liveRows .heard").traceData.dots[0][0] + senderElapsed;
+    const late = now() - 3000;
+    send(late);
+    const beforeBurst = age();
+    await wait(183);
+    send(late + 250);
+    await frame();
+    if (senderEpoch !== synced || age() <= beforeBurst) return false;
+    send(now());
+    await frame();
     if (senderEpoch !== synced) return false;
     stream.onerror();
     sample(1750, 9, 0, 0);

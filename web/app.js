@@ -1450,17 +1450,7 @@ function syncStream() {
     }));
     updateReveals(next);
     remember(next.senders);
-    // Only synchronise from fresh data, never a repaint of an old snapshot
-    // during a Refresh change. For a clock shift, wait for two snapshots
-    // whose clocks advance together. Buffered packets arriving in a burst
-    // must not confirm one another and send the trace backwards.
-    const at = document.timeline.currentTime;
-    const offset = next.now - at;
-    const elapsed = at - lastSenderAt;
-    if (!progress || (Math.abs(offset - senderEpoch) > 2000 && elapsed >= 125 &&
-        Math.abs(next.now - progress.now - elapsed) < Math.min(1000, elapsed / 2)))
-      senderEpoch = offset;
-    lastSenderAt = at;
+    syncSenderClock(next);
     senderElapsed = 0;
     progress = next;
     streamError = false;
@@ -2586,7 +2576,31 @@ function senderTrace({ history, prior = [], audio }) {
   }
   return { counts, rolling, points, dots };
 }
-let senderEpoch, lastSenderAt, senderFrame, senderElapsed = 0;
+let senderEpoch, senderShift, senderFrame, senderElapsed = 0;
+function syncSenderClock(next) {
+  const at = document.timeline.currentTime;
+  const offset = next.now - at;
+  if (!progress) {
+    senderEpoch = offset;
+    senderShift = null;
+  }
+  // Only the freshest snapshot in a frame can confirm a clock change.
+  // A proxy may release a backlog in one burst or split it across frames.
+  requestAnimationFrame(() => {
+    if (progress !== next) return;
+    if (Math.abs(offset - senderEpoch) <= 2000) {
+      senderShift = null;
+    } else if (!senderShift || Math.abs(offset - senderShift.offset) > 500) {
+      senderShift = { at, offset, count: 1 };
+    } else if (at - senderShift.at >= 125) {
+      senderShift.at = at;
+      if (++senderShift.count === 3) {
+        senderEpoch = offset;
+        senderShift = null;
+      }
+    }
+  });
+}
 function senderPlot(button, now, viewport) {
   const canvas = button.trace;
   const { points, dots } = button.traceData;
