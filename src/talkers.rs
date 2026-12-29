@@ -382,14 +382,19 @@ impl Listener<'_> {
     }
 
     fn bluetooth(&mut self, cfg: &Settings, survey: Option<u16>) -> Result<()> {
-        let mut paired = self.app.cfg.receiver[self.i].phase_pairs;
+        let configured = self.app.cfg.receiver[self.i].phase_pairs;
         let cursor = &self.app.radios[self.i];
-        let plan = cfg.bluetooth_plan(
-            self.i,
-            &mut cursor.lock().unwrap().bluetooth_last_mhz,
-            survey,
-            paired,
-        );
+        let (plan, mut paired) = {
+            let mut radio = cursor.lock().unwrap();
+            let plan =
+                cfg.bluetooth_plan(self.i, &mut radio.bluetooth_last_mhz, survey, configured);
+            // After a cutoff keep the same rotation, but visit it in order.
+            // Re-pairing could move the next centre behind the same failures.
+            (
+                plan,
+                configured && !std::mem::take(&mut radio.bluetooth_recovering),
+            )
+        };
         let mut visits = if paired {
             phase::pairs(plan)
         } else {
@@ -438,7 +443,9 @@ impl Listener<'_> {
                 if failed && failed_last {
                     // Resume after the last attempt, even when the plan
                     // spanned the entire band and wrapped to its start.
-                    cursor.lock().unwrap().bluetooth_last_mhz = f;
+                    let mut radio = cursor.lock().unwrap();
+                    radio.bluetooth_last_mhz = f;
+                    radio.bluetooth_recovering = configured;
                     return result;
                 }
                 failed_last = failed;

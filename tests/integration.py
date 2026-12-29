@@ -132,7 +132,7 @@ def paired_samples(directory):
     return subprocess.check_output([binary], input=data)
 
 
-def phase_sessions(fallback, failed_singles=0):
+def phase_sessions(fallback, failed_singles=0, across_pairs=False):
     with tempfile.TemporaryDirectory() as directory, listen() as server:
         with listen() as sock:
             port = sock.getsockname()[1]
@@ -214,7 +214,13 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                 with connect() as s:
                     assert exact(s, 5) == struct.pack('>BI', 0xe9, 2407)
                     s.sendall(bytes(32*1440 + 12))
-                for f in (2403, 2411)[:failed_singles]:
+                if across_pairs:
+                    with connect() as s:
+                        visit(s, 2403)
+                        # The first attempt on the reused connection is retried.
+                        assert exact(s, 5) == struct.pack('>BI', 0xe1, 2411)
+                failures = (2411, 2404) if across_pairs else (2403, 2411)
+                for f in failures[:failed_singles]:
                     with connect() as s:
                         assert exact(s, 5) == struct.pack('>BI', 0xe1, f)
                 if failed_singles == 2:
@@ -225,8 +231,10 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                     with connect() as s:
                         for f in (2402, 2425, 2426, 2475, 2480):
                             visit(s, f, 500)
-                        assert exact(s, 5) == struct.pack('>BI', 0xe9, 2408)
-                    print("PASS: next full round resumes after two failed singles")
+                        if not across_pairs:
+                            visit(s, 2404)
+                        visit(s, 2412)
+                    print(f"PASS: next full round resumes after failures at {failures}")
                     return
                 with connect() as s:
                     for f in (2403, 2411, 2404, 2412)[failed_singles:]:
@@ -738,13 +746,18 @@ def run():
             with urlopen(url+'live', timeout=4) as stream:
                 assert stream.headers.get_content_type() == "text/event-stream"
                 snapshots = []
+                partial = False
                 for line in stream:
                     if line.startswith(b"data:"):
-                        snapshots.append(json.loads(line[5:]))
-                    if len(snapshots) >= 4:
+                        s = json.loads(line[5:])
+                        snapshots.append(s)
+                        partial |= s["radios"][0]["scanning"] and 0 < len(s["bins"][0]) < 1670
+                    # All four initial updates can fall between sweeps while
+                    # the receiver is decoding packets. Allow up to four seconds.
+                    if (len(snapshots) >= 4 and partial) or len(snapshots) >= 16:
                         break
-                assert len({s["now"] for s in snapshots}) == 4
-                assert any(s["radios"][0]["scanning"] and 0<len(s["bins"][0])<1670 for s in snapshots)
+                assert len({s["now"] for s in snapshots}) == len(snapshots) >= 4
+                assert partial
                 assert {h["wifi"] for h in snapshots[-1]["senders"] if "wifi" in h} == {"ap","client"}
                 assert any(h["id"]=="06:05:04:03:02:01" for h in snapshots[-1]["senders"])
             with urlopen(url+'live?interval_ms=1000', timeout=4) as stream:
@@ -976,6 +989,7 @@ if __name__ == '__main__':
     phase_sessions(True)
     phase_sessions(True, failed_singles=1)
     phase_sessions(True, failed_singles=2)
+    phase_sessions(True, failed_singles=2, across_pairs=True)
     managed_requests()
     managed_requests(legacy_timing=True)
     hybrid_sweeps()
