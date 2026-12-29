@@ -1270,6 +1270,8 @@ function focusSenders(on) {
   if (page === "monitor" && matchMedia("(max-width:999px)").matches)
     $("airNow").scrollIntoView({ block: "start" });
   else firstVisibleSender();
+  // The grid columns can change while the observed list stays the same size.
+  drawSenderPlots();
 }
 $("liveFocus").onclick = () =>
   focusSenders(!$("monitor").classList.contains("senderFocus"));

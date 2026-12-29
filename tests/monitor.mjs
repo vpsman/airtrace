@@ -666,6 +666,20 @@ test("Live senders combines five minutes of captures with a rolling minute and r
   }), "A draining backlog keeps moving, clock changes and grouped reconnects align the tip, and pause holds it");
   assert.equal(await plot.evaluate(c => c.closest(".heard").drawnAt), null);
   assert.deepEqual(await dots(), [300]);
+  // Expanding can resize the graph without changing the list's outer box.
+  await p.setViewportSize({ width: 960, height: 900 });
+  const frozenTip = await plot.evaluate(c => c.closest(".heard").tip);
+  for (const expanded of [true, false]) {
+    await p.click("#liveFocus");
+    const size = await plot.evaluate(async c => {
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      return [c.width, Math.round(c.getBoundingClientRect().width * Math.max(2, devicePixelRatio))];
+    });
+    assert.equal(size[0], size[1], expanded ? "Expanded paused trace" : "Collapsed paused trace");
+    assert.equal(await plot.evaluate(c => c.closest(".heard").tip), frozenTip);
+  }
+  await p.setViewportSize({ width: 1440, height: 900 });
   await p.emulateMedia({ reducedMotion: "reduce" });
   await p.evaluate(() => resume());
   await p.evaluate(() => { sample(15000, 9, 0, 12); sample(16000, 9, 10, 13); });
