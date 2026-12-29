@@ -69,21 +69,21 @@ test("Quick sweep finishes across the spectrum while the receiver listens", asyn
   await p.clock.runFor(160);
   const painted = () => p.evaluate(() => {
     const g = $("spectrum").getContext("2d"), w = $("waterfall").getContext("2d");
-    const arc = g.arc, fillText = w.fillText;
+    const fillText = w.fillText;
     const result = { right: false, strip: "" };
     try {
-      g.arc = function (x, ...args) {
-        if (x === g.canvas.clientWidth - 14) result.right = true;
-        return arc.call(this, x, ...args);
-      };
       w.fillText = function (text, ...args) {
         if (["LIVE", "HOLD"].includes(text)) result.strip = text;
         return fillText.call(this, text, ...args);
       };
       draw(true);
+      // The dot is centred on the last grid line. Its right half must be
+      // visible in the margin, beyond the clipped plot and cursor line.
+      const x = (g.canvas.clientWidth - 14 + 1) * devicePixelRatio;
+      const pixels = g.getImageData(x, 0, 1, g.canvas.height).data;
+      result.right = pixels.some((v, i) => i % 4 === 3 && v === 255);
       return result;
     } finally {
-      g.arc = arc;
       w.fillText = fillText;
     }
   });

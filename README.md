@@ -31,7 +31,7 @@ If Airtrace is already running, [open its demo](http://127.0.0.1:8787/?demo) and
 | Monitor | Compare receivers on the same frequency scale. A moving edge separates fresh samples from the previous sweep. |
 | [Airtime](docs/guide.md#airtime-leaders) | Find the largest share of observed airtime, compare senders over days or weeks and expand a Wi-Fi AP to rank tracked client uploads. |
 | [Topology](https://vpsman.github.io/airtrace/#topology) | Explore recent Wi-Fi client links and Zigbee radio hops, inspect Bluetooth Classic and LE senders and check the wireless audio link. |
-| Channels | Compare energy across Wi-Fi, Zigbee, Thread and Bluetooth channels. Check [Classic and LE sampling](docs/guide.md#bluetooth-classic-and-le) separately from energy. |
+| Channels | Compare energy across Wi-Fi, Zigbee, Thread and Bluetooth channels. Check [Bluetooth Classic and LE sampling](docs/guide.md#bluetooth-classic-and-le) separately from energy. |
 | Events | Inspect new peaks in context and export the displayed events as CSV. |
 | Location | Place receivers on a floor plan and compare relative signal levels at a selected frequency. |
 | Devices | With compatible firmware, compare sampled sender counts and match addresses to local device names. |
@@ -49,7 +49,7 @@ For a Waveshare **ESP32-S3-POE-ETH** with 16 MiB flash and 8 MiB octal PSRAM, fo
 | Capability | Receiver requirements |
 | --- | --- |
 | Spectrum, history, channel occupancy and events | An `rtl_tcp` endpoint with an `RTL0` greeting, 250 kS/s unsigned 8-bit I/Q and tuning across 2400–2483.5 MHz |
-| Classic access codes and [identified Classic senders](docs/guide.md#bluetooth-classic-and-le), BLE frame counts, and sender airtime for Bluetooth and 802.15.4 | Airtrace phase capture with `phase_msps = 4`. Enable [connection reuse](docs/guide.md#bluetooth-classic-and-le) with `phase_batch = true`. |
+| [Bluetooth Classic access codes and sender identification](docs/guide.md#bluetooth-classic-and-le), BLE frame counts, and sender airtime for Bluetooth and 802.15.4 | Airtrace phase capture with `phase_msps = 4`. Enable [connection reuse](docs/guide.md#bluetooth-classic-and-le) with `phase_batch = true`. |
 | [Experimental simultaneous Bluetooth frequencies](firmware/poe/bluetooth-pairs.md) | Receiver reporting `phase_pairs: 1` and collector setting `phase_pairs = true` |
 | Wi-Fi activity | Airtrace Wi-Fi counters. Version 2 adds broadcast names, version 3 adds managed client links and version 5 adds automatic discovery with no AP or client list. |
 | Estimated Wi-Fi airtime | Wi-Fi counter firmware v6 and `wifi_airtime = true` on each upgraded receiver. [How to enable it](docs/guide.md#airtime-leaders). |

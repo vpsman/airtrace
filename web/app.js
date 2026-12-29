@@ -3023,17 +3023,22 @@ function draw(liveOnly = false) {
           g.fillStyle = tail;
           g.fillRect(x(edge) - 36, top, 36, height);
           line(x(edge), top, x(edge), base, colors[i] + "bb");
-          g.beginPath();
-          g.arc(x(edge), y(s.bins[edge - 1]), 7, 0, 2 * Math.PI);
-          g.fillStyle = colors[i] + "40";
-          g.fill();
-          g.beginPath();
-          g.arc(x(edge), y(s.bins[edge - 1]), 3, 0, 2 * Math.PI);
-          g.fillStyle = colors[i];
-          g.fill();
         }
       });
       g.restore();
+      // Centre the dots on the actual sweep edges, outside the plot clip.
+      f?.rows.forEach((s, i) => {
+        if (hide.has(i) || !showCursor(s, i)) return;
+        const X = x(s.edge), Y = y(s.bins[s.edge - 1]);
+        g.beginPath();
+        g.arc(X, Y, 7, 0, 2 * Math.PI);
+        g.fillStyle = colors[i] + "40";
+        g.fill();
+        g.beginPath();
+        g.arc(X, Y, 3, 0, 2 * Math.PI);
+        g.fillStyle = colors[i];
+        g.fill();
+      });
     }
     if (!f) text("No samples", W / 2, H / 2, "center");
     if (marker != null && marker >= lo && marker < hi) {
