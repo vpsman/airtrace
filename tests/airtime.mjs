@@ -654,11 +654,12 @@ try {
   }
   assert.equal(await p.innerText(".airRing strong"), "75%");
   assert.match(await p.innerText("#airWifi"), /600 of 1,300 frames timed.*dropped 3/);
-  assert.match(await p.innerText("#airWifi"), /Ignored 2 invalid timing records/);
+  assert.match(await p.innerText("#airWifi"), /Airtrace ignored 2 invalid timing records/);
   await p.selectOption("#airBand", "client");
   assert(await p.isHidden("#airReport"));
   assert.match(await p.innerText("#airMessage"), /Choose Frames/);
-  assert.match(await p.innerText("#airWifi"), /0 of 100 frames timed.*All Wi-Fi · Receiver limits dropped 3 frames/);
+  assert.match(await p.innerText("#airWifi"),
+    /0 of 100 frames timed.*Across all Wi-Fi, receiver limits dropped 3 frames and Airtrace ignored 2 invalid timing records/);
   await p.click('[data-metric="count"]');
   assert.equal(await p.innerText(".airRing strong"), "100%");
   assert.match(await bars.last().getAttribute("aria-label"), / · 0 frames/);
