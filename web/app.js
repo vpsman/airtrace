@@ -1347,8 +1347,9 @@ function updateReveals(next) {
     if (!length) return null;
     const previous = progress?.radios[i];
     const same = previous && radio.start === previous.start;
-    // A quick sweep can start and finish between two updates. Don't replay
-    // an already idle receiver when opening Monitor.
+    // A quick sweep can fit between updates. On open or reconnect, draw an
+    // active sweep from bin zero so its first large batch is visible too.
+    // Show an already idle receiver immediately without replaying its sweep.
     if (radio.wideband) {
       if (!previous && !radio.scanning) return null;
     } else if (!same || !radio.scanning) return null;
