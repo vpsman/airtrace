@@ -96,7 +96,7 @@ pub struct Radio {
     pub tuning: Option<u16>,
     pub window_completed: bool,
     pub survey_channel: u16,
-    pub bluetooth_cursor: usize,
+    pub bluetooth_last_mhz: u16,
     pub bluetooth_only: bool,
     pub paired_mhz: Option<u16>,
     pub phase_reused: u64,

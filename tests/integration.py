@@ -132,7 +132,7 @@ def paired_samples(directory):
     return subprocess.check_output([binary], input=data)
 
 
-def phase_sessions(fallback, fail_first=False):
+def phase_sessions(fallback, failed_singles=0):
     with tempfile.TemporaryDirectory() as directory, listen() as server:
         with listen() as sock:
             port = sock.getsockname()[1]
@@ -157,7 +157,7 @@ phase_pairs = true
 [talkers]
 channels = [15,25]
 zigbee_dwell_ms = 500
-bluetooth_windows = {4 if fallback else 76}
+bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
 """)
 
         def connect():
@@ -189,13 +189,16 @@ bluetooth_windows = {4 if fallback else 76}
             s.sendall(bytes(1440) + (b'AT-PAIR1' if paired else b'AT-PHS4!'))
             s.sendall(cmd[1:] + data)
 
-        p = subprocess.Popen([APP, config], cwd=directory)
-        try:
+        def sweep():
             with connect() as s:
                 assert exact(s, 5) == struct.pack('>BI', 2, 250000)
                 for i in range(418):
                     assert exact(s, 5) == struct.pack('>BI', 1, 2400100000 + 200000*i)
                     s.sendall(bytes([128])*18192)
+
+        p = subprocess.Popen([APP, config], cwd=directory)
+        try:
+            sweep()
             with connect() as s:
                 for f in (2402, 2425, 2426, 2475, 2480):
                     visit(s, f, 500)
@@ -211,26 +214,36 @@ bluetooth_windows = {4 if fallback else 76}
                 with connect() as s:
                     assert exact(s, 5) == struct.pack('>BI', 0xe9, 2407)
                     s.sendall(bytes(32*1440 + 12))
-                if fail_first:
-                    # A failure on the first single must not starve its partner
-                    # or the remaining centres on every full-band round.
+                for f in (2403, 2411)[:failed_singles]:
                     with connect() as s:
-                        assert exact(s, 5) == struct.pack('>BI', 0xe1, 2403)
+                        assert exact(s, 5) == struct.pack('>BI', 0xe1, f)
+                if failed_singles == 2:
+                    # The cutoff bounds downtime. A full plan must then resume
+                    # beyond the failed pair instead of retrying it forever.
+                    sweep()
+                    seen.clear()
+                    with connect() as s:
+                        for f in (2402, 2425, 2426, 2475, 2480):
+                            visit(s, f, 500)
+                        assert exact(s, 5) == struct.pack('>BI', 0xe9, 2408)
+                    print("PASS: next full round resumes after two failed singles")
+                    return
                 with connect() as s:
-                    for f in (2403, 2411, 2404, 2412)[int(fail_first):]:
+                    for f in (2403, 2411, 2404, 2412)[failed_singles:]:
                         visit(s, f)
             for _ in range(100):
                 with urlopen(f'http://127.0.0.1:{port}/api/talkers?minutes=5', timeout=2) as reply:
                     report = json.load(reply)
-                if len(report['bluetooth']) == len(seen):
+                error = report['radios'][0]['error'] or ''
+                if len(report['bluetooth']) == len(seen) and (not failed_singles or '2403 MHz' in error):
                     break
                 time.sleep(.02)
             assert set(map(int, report['bluetooth'])) == seen
-            assert report['sampled'] == {'0': 2900 - 100 * fail_first if fallback else 6300}
+            assert report['sampled'] == {'0': 2900 - 100 * failed_singles if fallback else 6300}
             assert report['ble_ms'] == (1700 if fallback else 5200)
             r = report['radios'][0]
-            assert r['phase_reused'] == (7 - fail_first if fallback else 42)
-            if fail_first:
+            assert r['phase_reused'] == (7 - failed_singles if fallback else 42)
+            if failed_singles:
                 assert '2403 MHz' in r['error'], r
             assert r['phase_pairs'] == (0 if fallback else 37)
             assert r['pair_fallbacks'] == r['phase_retries'] == int(fallback)
@@ -243,7 +256,7 @@ bluetooth_windows = {4 if fallback else 76}
                 devices = [row for row in report['senders'] if row.get('band') == 'classic']
                 assert len(devices) == 1 and devices[0]['count'] == 1
                 assert devices[0]['id'] == '02:12:34:56:78:9A'
-            print(f"PASS: phase connection reuse, paired capture, fallback={fallback}, fail_first={fail_first}")
+            print(f"PASS: phase connection reuse, paired capture, fallback={fallback}, failed_singles={failed_singles}")
         finally:
             p.terminate()
             p.wait(5)
@@ -961,7 +974,8 @@ def run():
 if __name__ == '__main__':
     phase_sessions(False)
     phase_sessions(True)
-    phase_sessions(True, fail_first=True)
+    phase_sessions(True, failed_singles=1)
+    phase_sessions(True, failed_singles=2)
     managed_requests()
     managed_requests(legacy_timing=True)
     hybrid_sweeps()

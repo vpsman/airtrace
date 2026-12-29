@@ -63,7 +63,7 @@ impl Settings {
     fn bluetooth_plan(
         &self,
         i: usize,
-        cursor: &mut usize,
+        last_mhz: &mut u16,
         survey: Option<u16>,
         paired: bool,
     ) -> Vec<u16> {
@@ -78,13 +78,17 @@ impl Settings {
         } else {
             (2402..=2480).collect()
         };
+        let start = order
+            .iter()
+            .position(|f| f == last_mhz)
+            .map_or((if paired { 36 } else { 37 }) * i, |n| n + 1);
         let mut plan = Vec::new();
-        for _ in 0..order.len() {
+        for n in 0..order.len() {
             if plan.len() == self.bluetooth_windows.unwrap_or(4) {
                 break;
             }
-            let mhz = order[(*cursor + (if paired { 36 } else { 37 }) * i) % order.len()];
-            *cursor = (*cursor + 1) % order.len();
+            let mhz = order[(start + n) % order.len()];
+            *last_mhz = mhz;
             if !fixed.contains_key(&mhz) && Some(mhz) != survey {
                 plan.push(mhz);
             }
@@ -382,7 +386,7 @@ impl Listener<'_> {
         let cursor = &self.app.radios[self.i];
         let plan = cfg.bluetooth_plan(
             self.i,
-            &mut cursor.lock().unwrap().bluetooth_cursor,
+            &mut cursor.lock().unwrap().bluetooth_last_mhz,
             survey,
             paired,
         );
@@ -432,6 +436,9 @@ impl Listener<'_> {
                 let failed = visit.is_err();
                 result = result.and(visit);
                 if failed && failed_last {
+                    // Resume after the last attempt, even when the plan
+                    // spanned the entire band and wrapped to its start.
+                    cursor.lock().unwrap().bluetooth_last_mhz = f;
                     return result;
                 }
                 failed_last = failed;
