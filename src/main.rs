@@ -69,6 +69,10 @@ struct Receiver {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     wifi_batch: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    phase_batch: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    phase_pairs: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     wifi_airtime: bool,
 }
 fn one_round() -> usize {
@@ -163,6 +167,8 @@ fn demo_config() -> &'static Config {
                 wideband_sweeps: None,
                 whole_sweeps: false,
                 wifi_batch: false,
+                phase_batch: false,
+                phase_pairs: false,
                 wifi_airtime: false,
                 address: ([127, 0, 0, 1], 1234 + i as u16).into(),
             })
@@ -218,12 +224,14 @@ struct Health {
 struct App {
     cfg: Config,
     airtime: airtime::Cache,
+    day_listens: talkers::DayCache,
     db: Mutex<Store>,
     radios: Vec<Mutex<live::Radio>>,
     broker: AtomicBool,
     audio: Mutex<Option<audio::Snapshot>>,
     devices: Mutex<inventory::Devices>,
     live: Mutex<live::Live>,
+    bluetooth: Mutex<decode::bluetooth::Links>,
     roaming: Mutex<Option<wifi::roaming::Watch>>,
 }
 type Shared = Arc<App>;
@@ -232,7 +240,7 @@ type Shared = Arc<App>;
 // database transaction or decoder belonging to another receiver.
 enum Recording {
     Sweep(usize, Signal, Option<audio::Snapshot>),
-    Listen(talkers::Window),
+    Listen(Vec<talkers::Window>),
     Wifi(wifi::Window, Option<wifi::roaming::Uplinks>),
 }
 type Recorder = std::sync::mpsc::SyncSender<Recording>;
@@ -272,7 +280,7 @@ fn packet_rounds(a: &App, i: usize, tx: &Recorder, failed: bool) {
         for g in 0..3 {
             if let Some(parts) = groups.as_ref().filter(|_| do_phase) {
                 if let Err(e) = talkers::collect_group(a, i, tx, parts[g].iter().copied(), g == 2) {
-                    phase_error = Some(e.to_string());
+                    phase_error.get_or_insert_with(|| e.to_string());
                 }
             }
             if let Some(w) = wifi.filter(|_| do_wifi) {
@@ -452,7 +460,7 @@ fn collect(a: Shared) -> Result<()> {
                         }
                         db.save_tracked_wifi(&w, links.filter(|l| l.current(&a)).as_ref())
                     }
-                    Recording::Listen(w) => a.db.lock().unwrap().save_listen(&w),
+                    Recording::Listen(w) => a.db.lock().unwrap().save_listens(&w),
                     Recording::Sweep(i, row, audio) => {
                         // A monotonic playback cursor even for same-ms completions.
                         last = t.max(last + 1);
@@ -712,6 +720,7 @@ async fn main() -> Result<()> {
     }
     let a = Arc::new(App {
         airtime: Default::default(),
+        day_listens: Default::default(),
         db: Mutex::new(db),
         radios: cfg.receiver.iter().map(|_| Mutex::default()).collect(),
         cfg,
@@ -719,6 +728,7 @@ async fn main() -> Result<()> {
         audio: Mutex::new(None),
         devices: Mutex::default(),
         live: Mutex::new(live),
+        bluetooth: Mutex::default(),
         roaming,
     });
     mqtt::start(a.clone())?;

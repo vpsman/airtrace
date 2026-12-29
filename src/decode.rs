@@ -8,24 +8,16 @@ pub struct Hit {
     pub us: u64,
 }
 type Address = (String, Option<String>, Option<u16>);
+pub mod bluetooth;
+#[cfg(test)]
 fn scan(mhz: u16, data: &[u8]) -> Vec<Hit> {
-    let bits: Vec<u8> = data
-        .iter()
+    batch(mhz, data, 0, true, false, &mut bluetooth::Survey::default())
+}
+
+fn unpack(data: &[u8]) -> Vec<u8> {
+    data.iter()
         .flat_map(|b| (0..8).rev().map(move |i| (b >> i) & 1))
-        .collect();
-    let mut out = Vec::new();
-    if (2405..=2480).contains(&mhz) && mhz.is_multiple_of(5) {
-        zigbee(&bits, &mut out)
-    }
-    if let Some(channel) = match mhz {
-        2402 => Some(37),
-        2426 => Some(38),
-        2480 => Some(39),
-        _ => None,
-    } {
-        bluetooth(&bits, channel, &mut out);
-    }
-    out
+        .collect()
 }
 fn crc16(data: &[u8]) -> u16 {
     let mut reg = 0u16;
@@ -170,84 +162,6 @@ fn zigbee(bits: &[u8], out: &mut Vec<Hit>) {
         }
     }
 }
-// BLE advertising channels use the fixed access address, whitening LFSR
-// and CRCInit 0x555555 (register expressed in reflected bit order).
-fn crc24(data: &[u8]) -> u32 {
-    let mut reg = 0xaaaaaau32;
-    for &b in data {
-        reg ^= b as u32;
-        for _ in 0..8 {
-            reg = (reg >> 1) ^ if reg & 1 > 0 { 0xda6000 } else { 0 }
-        }
-    }
-    reg
-}
-fn advert(bits: &[u8], channel: u8, inv: u8) -> Option<(Address, u64)> {
-    let mut state = channel | 64;
-    let mut p = [0u8; 42];
-    for i in 0..42 {
-        for j in 0..8 {
-            let bit = *bits.get((8 * i + j) * 4)? ^ (state & 1) ^ inv;
-            state = (state >> 1) ^ if state & 1 > 0 { 0x44 } else { 0 };
-            p[i] |= bit << j;
-        }
-        if i == 1 && (!matches!(p[0] & 15, 0 | 1 | 2 | 4 | 6) || !(6..=37).contains(&p[1])) {
-            return None;
-        }
-        if i == p[1] as usize + 4 {
-            if crc24(&p[..=i]) != 0 {
-                return None;
-            }
-            let name = if p[0] & 15 == 1 {
-                None
-            } else {
-                local_name(&p[8..i - 2])
-            };
-            return Some((
-                (
-                    p[2..8]
-                        .iter()
-                        .rev()
-                        .map(|b| format!("{b:02X}"))
-                        .collect::<Vec<_>>()
-                        .join(":"),
-                    name,
-                    None,
-                ),
-                // LE 1M. Preamble, access address, two-byte header, payload and CRC.
-                (10 + u64::from(p[1])) * 8,
-            ));
-        }
-    }
-    None
-}
-fn bluetooth(bits: &[u8], ch: u8, out: &mut Vec<Hit>) {
-    let mut w = [0u32; 4];
-    let mut ignore = 0;
-    for (i, &b) in bits.iter().enumerate() {
-        let v = (w[i % 4] >> 1) | ((b as u32) << 31);
-        w[i % 4] = v;
-        if i < 124 || i < ignore {
-            continue;
-        }
-        let d = (v ^ 0x8e89bed6).count_ones();
-        if (3..=29).contains(&d) {
-            continue;
-        }
-        if let Some((address, us)) = bits
-            .get(i + 4..)
-            .and_then(|s| advert(s, ch, u8::from(d > 16)))
-        {
-            out.push(Hit {
-                offset: i,
-                address,
-                us,
-            });
-            ignore = i + 128;
-        }
-    }
-}
-
 // Only read source addressing fields from standard Zigbee PRO headers.
 // The MAC sender is the radio we heard. A forwarded packet's NWK source
 // can be a different device, so never use its extended origin for a relay.
@@ -322,8 +236,16 @@ fn local_name(data: &[u8]) -> Option<String> {
 
 // A complete frame can span two reads. Re-decode a bounded overlap and
 // commit each delimiter only once, after enough lookahead for a max PSDU.
-pub fn batch(mhz: u16, data: &[u8], previous: usize, finished: bool) -> Vec<Hit> {
-    const GUARD: usize = 2560;
+pub fn batch(
+    mhz: u16,
+    data: &[u8],
+    previous: usize,
+    finished: bool,
+    bluetooth_only: bool,
+    survey: &mut bluetooth::Survey,
+) -> Vec<Hit> {
+    // The longest LE Coded packet (S=8) spans about 8.5 kB at 4 Msps.
+    const GUARD: usize = 9000;
     let lo = previous.saturating_sub(GUARD);
     let hi = if finished {
         data.len()
@@ -331,8 +253,19 @@ pub fn batch(mhz: u16, data: &[u8], previous: usize, finished: bool) -> Vec<Hit>
         data.len().saturating_sub(GUARD)
     };
     let base = lo.saturating_sub(64);
-    scan(mhz, &data[base..])
-        .into_iter()
+    let bits = unpack(&data[base..]);
+    let mut out = Vec::new();
+    if !bluetooth_only && (2405..=2480).contains(&mhz) && mhz.is_multiple_of(5) {
+        zigbee(&bits, &mut out);
+    }
+    bluetooth::scan(
+        mhz,
+        &bits,
+        (lo - base) * 8..(hi - base) * 8,
+        survey,
+        &mut out,
+    );
+    out.into_iter()
         .filter_map(|mut hit| {
             hit.offset += base * 8;
             (lo * 8..hi * 8).contains(&hit.offset).then_some(hit)
@@ -396,11 +329,12 @@ mod tests {
         assert_eq!(ok[0].us, 128);
         let packet = bytes(&stream);
         // A delimiter in either chunk, in the overlap or exactly on its edge.
-        for pos in [100, 47439, 47440, 49981, 50000, 50100] {
+        for pos in [100, 40983, 40984, 40985, 47439, 47440, 49981, 50000, 50100] {
             let mut data = vec![0; 100000];
             data[pos..pos + packet.len()].copy_from_slice(&packet);
-            let mut hits = batch(2402, &data[..50000], 0, false);
-            hits.extend(batch(2402, &data, 50000, true));
+            let mut survey = bluetooth::Survey::default();
+            let mut hits = batch(2402, &data[..50000], 0, false, false, &mut survey);
+            hits.extend(batch(2402, &data, 50000, true, false, &mut survey));
             assert_eq!(hits, scan(2402, &data));
             assert_eq!(hits.len(), 1);
         }
@@ -428,8 +362,7 @@ mod tests {
         assert_eq!(frame(1, 7, 0xbeef), None);
         assert_eq!(frame(3, 7, 0xabcd), None);
     }
-    #[test]
-    fn dsss_source_and_fcs() {
+    fn zigbee_air() -> Vec<u8> {
         let mut air = vec![0; 5];
         for b in [
             0, 0, 0, 0, 0xa7, 13, 0x61, 0x88, 0x17, 0xcd, 0xab, 0, 0, 0x34, 0x12, 1, 2, 0x9c, 0x14,
@@ -441,6 +374,37 @@ mod tests {
             }
         }
         air.extend([0; 8]);
+        air
+    }
+    #[test]
+    fn zigbee_classic_and_le_share_a_single_2480_capture() {
+        let mut air = zigbee_air();
+        for bit in [0, 1, 0, 1]
+            .into_iter()
+            .chain((0..64).map(|k| ((0x4e7a2cce331a3ae2u64 >> k) & 1) as u8))
+            .chain(
+                [
+                    0xd6, 0xbe, 0x89, 0x8e, 0x1c, 0x3b, 0x4b, 0x5d, 0x86, 0xf2, 0x99, 0x9c, 0xc6,
+                    0xde, 0xcc, 0x4e, 0x2b, 0x55, 0x37, 0x37, 0x70,
+                ]
+                .into_iter()
+                .flat_map(|b| (0..8).map(move |k| (b >> k) & 1)),
+            )
+        {
+            air.extend([bit; 4]);
+        }
+        air.extend([0; 8]);
+        let mut survey = bluetooth::Survey::default();
+        let hits = batch(2480, &bytes(&air), 0, true, false, &mut survey);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].address.0, "ABCD/1234");
+        assert_eq!(hits[1].address.0, "06:05:04:03:02:01");
+        let counts = bluetooth::Links::default().finish(survey);
+        assert_eq!((counts.classic, counts.requests), (1, 1));
+    }
+    #[test]
+    fn dsss_source_and_fcs() {
+        let mut air = zigbee_air();
         let good = scan(2425, &bytes(&air));
         assert_eq!(good.len(), 1);
         assert_eq!(good[0].address.0, "ABCD/1234");

@@ -112,7 +112,7 @@ function createTopology() {
             : "Likely Zigbee coordinator"
           : r.channel
             ? "Zigbee / 802.15.4"
-            : "BLE advertiser";
+            : r.band === "classic" ? "Bluetooth Classic sender" : "BLE sender";
       next.set(senderKey(r), {
         r,
         kind,
@@ -1110,7 +1110,7 @@ function createTopology() {
       wifi: "No recorded AP link between visible senders.",
       zigbee:
         "No unicast hop between visible senders. A shared channel or PAN does not prove a route.",
-      ble: "Bluetooth LE advertisements reveal individual senders. Pairings are not visible.",
+      ble: "Bluetooth frames can reveal individual senders. Pairings are not visible.",
       audio: "No recent receiver acknowledgement.",
     };
     return `<div class="topCap"><h2>Sender details</h2><button id="topClose" aria-label="Close sender details">×</button></div>
@@ -1169,7 +1169,7 @@ function createTopology() {
           .slice(0, 8)
           .map((edge) => linkRow(edge))
           .join("") ||
-        `<p>${filter === "ble" ? "Bluetooth advertisements do not reveal pairings." : "No links recorded between recent senders."}</p>`
+        `<p>${filter === "ble" ? "Observed Bluetooth addresses do not reveal pairings." : "No links recorded between recent senders."}</p>`
       }
       <p>Faster dots mean more activity from the sender they leave over the last minute. Wi-Fi beacons are excluded.</p>
       <p>Zigbee links stay visible for 24 hours. Only hops observed in the last minute show moving dots. Other radios stay visible for five minutes.</p>`;

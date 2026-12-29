@@ -6,7 +6,7 @@
  *
  * Core 1 runs with all interrupts masked (PS.INTLEVEL 15), windowed ABI with
  * window-overflow exceptions through IDF's vector table, FPU (CP0) and PIE
- * (CP3) enabled, and its own 8 KiB stack. It never returns. Setup sequence
+ * (CP3) enabled, and its own stack. It never returns. Setup sequence
  * after h0m3us3r/eSpDR startup.S (0BSD).
  */
     .section .iram1.s3_core1, "ax"
@@ -44,6 +44,13 @@ s3_core1_entry:
     .align  16
     .global s3_core1_stack
 s3_core1_stack:
+#ifdef ESP_SDR_POE
+    /* The interrupt-masked worker has a shallow call tree and keeps the RF
+     * buffers off stack. Leave 2 KiB more internal SRAM for driver startup
+     * now that the paired phase filter also occupies IRAM. */
+    .space  6144
+#else
     .space  8192
+#endif
     .global s3_core1_stack_top
 s3_core1_stack_top:

@@ -63,8 +63,10 @@ bool poe_worker_init(void) {
 
 bool poe_worker_start(unsigned rate) {
     if (atomic_load(&worker_state) != IDLE ||
-        (rate != 4000000 && rate != 250000 && rate != 125000 && rate != 62500)) return false;
-    phase_mode = rate == 4000000;
+        (rate != 2000000 && rate != 4000000 && rate != 250000 && rate != 125000 && rate != 62500)) return false;
+    pair_mode = rate == 2000000;
+    if (pair_mode) memset(&pair_state, 0, sizeof(pair_state));
+    phase_mode = pair_mode || rate == 4000000;
     if (phase_mode) memset(&phase, 0, sizeof(phase));
     else if (!fir_setup(16000000u / rate)) {
         fir_free();

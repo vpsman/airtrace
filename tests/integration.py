@@ -107,6 +107,216 @@ def radio(server, index, plans):
                     pass
 
 
+def paired_samples(directory):
+    # Feed the real firmware filter two overlapping carriers, LE channel 0
+    # and Classic GIAC, centred 4 MHz either side of 2408 MHz. Inverted Q.
+    binary = Path(directory) / 'phase_pair'
+    subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Werror', '-fsanitize=undefined',
+                    '-fno-sanitize-recover=all', '-I', ROOT / 'firmware/main/poe',
+                    ROOT / 'firmware/tests/phase_pair.c', '-o', binary], check=True)
+    le = [(b >> k) & 1 for b in bytes.fromhex('aad6be898e47bebbc21e35495b80f09f938094655ea9')
+          for k in range(8)]
+    br = [0, 1, 0, 1] + [(0x4e7a2cce331a3ae2 >> k) & 1 for k in range(64)]
+    phase = [0, 0]
+    data = bytearray(144 * 256 * 4)
+    for n in range(3200):
+        i = q = 0
+        for lane, (bits, start, deviation) in enumerate(((le, 64, 250000), (br, 512, 160000))):
+            j = (n - start) // 16
+            if 0 <= j < len(bits):
+                phase[lane] -= math.tau * deviation * (2 * bits[j] - 1) / 16000000
+                a = phase[lane] + (1 - 2 * lane) * math.tau * n / 4
+                i += 60 * math.cos(a)
+                q += 60 * math.sin(a)
+        struct.pack_into('=I', data, 4*n, (round(i) & 1023) | ((round(q) & 1023) << 10))
+    return subprocess.check_output([binary], input=data)
+
+
+def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure=None):
+    with tempfile.TemporaryDirectory() as directory, listen() as server:
+        with listen() as sock:
+            port = sock.getsockname()[1]
+        server.settimeout(5)
+        fixture = paired_samples(directory) if not fallback else b''
+        if not fallback:
+            # One damaged GIAC recovered by the board across a block boundary.
+            program = Path(directory) / 'classic'
+            subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Werror',
+                            '-I', ROOT / 'firmware/main/poe', ROOT / 'firmware/tests/classic.c',
+                            '-o', program], check=True)
+            remote = subprocess.check_output([program, '--fixture'])
+            assert len(remote) == 76320
+        config = Path(directory) / 'phase.toml'
+        txt = (ROOT / 'airtrace.example.toml').read_text().split('[[receiver]]')[0]
+        config.write_text(txt.replace('8787', str(port)) + f"""
+[[receiver]]
+name = "Receiver A"
+address = "127.0.0.1:{server.getsockname()[1]}"
+phase_batch = true
+phase_pairs = true
+[talkers]
+channels = [15,25]
+zigbee_dwell_ms = 500
+bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
+""")
+
+        def connect():
+            s, _ = server.accept()
+            s.settimeout(4)
+            s.sendall(b'RTL0' + bytes(8))
+            return s
+
+        seen = set()
+
+        def talkers(minutes):
+            with urlopen(f'http://127.0.0.1:{port}/api/talkers?minutes={minutes}', timeout=2) as reply:
+                return json.load(reply)
+
+        def visit(s, expected=None, ms=100):
+            cmd = exact(s, 5)
+            opcode, mhz = struct.unpack('>BI', cmd)
+            assert opcode in (0xe1, 0xe9)
+            if expected:
+                assert (opcode, mhz) == (0xe1, expected)
+            paired = opcode == 0xe9
+            for f in ([mhz-4, mhz+4] if paired else [mhz]):
+                # The spare lane at 2467 revisits the Classic-only 2459.
+                assert f not in seen or (not fallback and paired and f == 2459)
+                seen.add(f)
+            size = (ms+20) * (625 if paired else 500)
+            data = bytearray((size+1439)//1440 * 1440)
+            if paired and mhz == 2407 and not fallback:
+                data[:] = remote
+            if paired and mhz == 2408:
+                data[12500:12500+len(fixture)] = fixture
+            # One queued block after the old partial block, fragmented marker.
+            s.sendall(bytes(1440) + (b'AT-PAIR1' if paired else b'AT-PHS4!'))
+            s.sendall(cmd[1:] + data)
+
+        def sweep():
+            with connect() as s:
+                assert exact(s, 5) == struct.pack('>BI', 2, 250000)
+                for i in range(418):
+                    assert exact(s, 5) == struct.pack('>BI', 1, 2400100000 + 200000*i)
+                    s.sendall(bytes([128])*18192)
+
+        fixed = (2402, 2425, 2426, 2475, 2480)
+
+        def extras(s):
+            for _ in range(38):
+                visit(s)
+
+        p = subprocess.Popen([APP, config], cwd=directory)
+        try:
+            sweep()
+            with connect() as s:
+                for f in fixed:
+                    if f == fixed_failure:
+                        assert exact(s, 5) == struct.pack('>BI', 0xe1, f)
+                        break
+                    visit(s, f, 500)
+                if fallback:
+                    # Incomplete reused pair, then unsupported on a fresh connection.
+                    assert exact(s, 5) == struct.pack('>BI', 0xe9, 2407)
+                    s.sendall(b'AT-PAIR1' + struct.pack('>I', 2407) + bytes(20000))
+                elif not fixed_failure:
+                    extras(s)
+                    assert seen == set(range(2402, 2481))
+            if fixed_failure:
+                # Fail the fresh retry too. Remaining fixed visits and all 74
+                # extra centres must still run, even after an early fault.
+                with connect() as s:
+                    assert exact(s, 5) == struct.pack('>BI', 0xe1, fixed_failure)
+                    before = talkers(1440)
+                    assert before['radios'][0]['tuning'] == fixed_failure
+                with connect() as s:
+                    for f in fixed[fixed.index(fixed_failure)+1:]:
+                        visit(s, f, 500)
+                    extras(s)
+                assert seen == set(range(2402, 2481)) - {fixed_failure}
+            if fallback:
+                with connect() as s:
+                    assert exact(s, 5) == struct.pack('>BI', 0xe9, 2407)
+                    s.sendall(bytes(32*1440 + 12))
+                if across_pairs:
+                    with connect() as s:
+                        visit(s, 2403)
+                        # The first attempt on the reused connection is retried.
+                        assert exact(s, 5) == struct.pack('>BI', 0xe1, 2411)
+                failures = (2411, 2404) if across_pairs else (2403, 2411)
+                for f in failures[:failed_singles]:
+                    with connect() as s:
+                        assert exact(s, 5) == struct.pack('>BI', 0xe1, f)
+                if failed_singles == 2:
+                    # The cutoff bounds downtime. A full plan must then resume
+                    # beyond the failed pair instead of retrying it forever.
+                    sweep()
+                    seen.clear()
+                    with connect() as s:
+                        for f in (2402, 2425, 2426, 2475, 2480):
+                            visit(s, f, 500)
+                        if not across_pairs:
+                            visit(s, 2404)
+                        visit(s, 2412)
+                    print(f"PASS: next full round resumes after failures at {failures}")
+                    return
+                with connect() as s:
+                    for f in (2403, 2411, 2404, 2412)[failed_singles:]:
+                        visit(s, f)
+            expected_error = f'{fixed_failure} MHz' if fixed_failure else '2403 MHz' if failed_singles else ''
+            for _ in range(100):
+                report = talkers(5)
+                error = report['radios'][0]['error'] or ''
+                if len(report['bluetooth']) == len(seen) and expected_error in error:
+                    break
+                time.sleep(.02)
+            assert set(map(int, report['bluetooth'])) == seen
+            assert report['sampled'] == {'0': 2900 - 100 * failed_singles if fallback else 6300 - 500 * bool(fixed_failure)}
+            assert report['ble_ms'] == (1700 if fallback else 5200 - 500 * (fixed_failure == 2480))
+            r = report['radios'][0]
+            assert r['phase_reused'] == (7 - failed_singles if fallback else 42 - 2 * bool(fixed_failure))
+            assert expected_error in error, r
+            assert r['phase_pairs'] == (0 if fallback else 37)
+            assert r['pair_fallbacks'] == int(fallback)
+            assert r['phase_retries'] == int(fallback or bool(fixed_failure))
+            if fixed_failure:
+                # Only the 24-hour phase summary is cached, never radio state.
+                day = talkers(1440)
+                assert day['bluetooth'] == before['bluetooth'] != report['bluetooth']
+                assert day['radios'][0]['phase_pairs'] == 37
+                assert day['radios'][0]['error'] == r['error']
+            if not fallback:
+                assert report['bluetooth']['2404']['advertising'] == 1
+                assert report['bluetooth']['2412']['classic'] == 1
+                assert report['bluetooth']['2459']['ms'] == 200
+                assert r['passive_fhs'] == 1
+                assert any(row['meta'] == 'AB' for row in report['senders'])
+                devices = [row for row in report['senders'] if row.get('band') == 'classic']
+                assert len(devices) == 1 and devices[0]['count'] == 1
+                assert devices[0]['id'] == '02:12:34:56:78:9A'
+            if fixed_failure == 2425:
+                # Two consecutive faults stop just the fixed group. Its next
+                # round must start with the first untried centre.
+                sweep()
+                seen.clear()
+                with connect() as s:
+                    visit(s, 2402, 500)
+                    assert exact(s, 5) == struct.pack('>BI', 0xe1, 2425)
+                for f in (2425, 2426):
+                    with connect() as s:
+                        assert exact(s, 5) == struct.pack('>BI', 0xe1, f)
+                with connect() as s:
+                    extras(s)
+                sweep()
+                with connect() as s:
+                    visit(s, 2475, 500)
+                    visit(s, 2480, 500)
+            print(f"PASS: phase connection reuse, paired capture, fallback={fallback}, failed_singles={failed_singles}, fixed_failure={fixed_failure}")
+        finally:
+            p.terminate()
+            p.wait(5)
+
+
 def interleaved_sweep(all_channels):
     with tempfile.TemporaryDirectory() as directory, listen() as a, listen() as b:
         with listen() as sock:
@@ -121,6 +331,7 @@ def interleaved_sweep(all_channels):
             txt = txt.replace("# " + field, field)
         if all_channels:
             txt = txt.replace("channels = [15, 25]", "").replace("zigbee_dwell_ms = 500", "")
+            txt = txt.replace("# bluetooth_windows = 76", "bluetooth_windows = 76")
         channels = list(range(11, 27)) if all_channels else [15, 25]
         frequencies = {2402, 2426, 2480} | {2405 + 5 * (ch - 11) for ch in channels}
         config.write_text(txt)
@@ -155,6 +366,35 @@ def interleaved_sweep(all_channels):
                     with connect(server) as s:
                         assert exact(s, 5) == struct.pack('>BI', 0xe1, mhz)
                         s.sendall(b'AT-PHS4!' + struct.pack('>I', mhz) + bytes(10000 + 250000))
+            # Exercise both the staggered default and a complete rotation.
+            visits = 79 - len(frequencies) if all_channels else 4
+            sampled = set(frequencies)
+            for index, server in enumerate((a, b)):
+                rotation = [2402 + (j + 37 * index) % 79 for j in range(79)]
+                extras = [f for f in rotation if f not in frequencies][:visits]
+                sampled.update(extras)
+                for mhz in extras:
+                    with connect(server) as s:
+                        assert exact(s, 5) == struct.pack('>BI', 0xe1, mhz)
+                        data = bytearray(50000)
+                        if mhz == 2403:
+                            # Classic inquiry response on a non-LE frequency.
+                            fhs = bytes.fromhex('2aaea331e3cca2e7543ff0ff387efcc0686b0457fbecf7b91ff70f2b7d20dab2b157019b8a5ec964b646d1d65f29')
+                            for j in range(366):
+                                bit = fhs[j // 8] & (1 << (j % 8))
+                                data[j // 2] |= (15 if bit else 0) << (4 if j % 2 == 0 else 0)
+                            # Unrelated partial capture with a repeated Classic header.
+                            # It must count as candidate link activity only.
+                            code = bytes.fromhex('d546d51903235104abff011cc701fc87')
+                            for j in range(126):
+                                bit = code[j // 8] & (1 << (j % 8))
+                                data[500 + j // 2] |= (15 if bit else 0) << (4 if j % 2 == 0 else 0)
+                        if mhz == 2404:
+                            # LE 2M secondary advertising, channel 0, local name AB.
+                            for j, byte in enumerate(bytes.fromhex('d6be898e47bebbc21e35495b80f09f938094655ea9')):
+                                for k in range(8):
+                                    data[j*2 + k//4] |= (3 if byte & (1 << k) else 0) << (6 - 2*(k%4))
+                        s.sendall(b'AT-PHS4!' + struct.pack('>I', mhz) + bytes(10000) + data)
             for ch in range(1, 14):
                 for server in (a, b):
                     with connect(server) as s:
@@ -165,13 +405,18 @@ def interleaved_sweep(all_channels):
                             assert all(not r['scanning'] for r in live['radios'])
                             assert live['radios'][0]['tuning'] == 2412
                             assert [len(row) for row in live['bins']] == [836, 836]
+                            classic = [r for r in live['senders'] if r.get('band') == 'classic']
+                            assert len(classic) == 1 and classic[0]['id'] == '02:12:34:56:78:9A'
+                            assert classic[0]['mhz'] == 2403
                             assert fetch('frames') == []
                         s.sendall(b'AT-WIFI1' + struct.pack('>HHHH', ch, 400, 0, 0))
             for server in (a, b):
                 spectrum(server, 209, 418)
-            # A failed phase round must still allow the Wi-Fi listener to run.
-            with connect(a) as s:
-                assert exact(s, 5) == struct.pack('>BI', 0xe1, 2402)
+            # Both fixed and extra groups stop after two failed singles and
+            # give the Wi-Fi listener its turn.
+            for f in (2402, 2405, 2403, 2404) if all_channels else (2402, 2425, 2407, 2408):
+                with connect(a) as s:
+                    assert exact(s, 5) == struct.pack('>BI', 0xe1, f)
             with connect(a) as s:
                 assert exact(s, 5) == struct.pack('>BI', 0xe2, 1)
                 for _ in range(50):
@@ -183,7 +428,27 @@ def interleaved_sweep(all_channels):
                 for i in (0, 1):
                     assert [len(f['rows'][i]['bins']) for f in frames if f['rows'][i]] == [1670]
                 report = fetch('talkers?minutes=5')
-                assert report['sampled'] == {rx: 500 * len(frequencies) for rx in ('0', '1')}
+                assert report['sampled'] == {rx: 500 * len(frequencies) + 100 * visits for rx in ('0', '1')}
+                copies = 2 if all_channels else 1
+                assert report['bluetooth']['2403']['classic'] == 2 * copies
+                assert report['classic_links'][str(0x11448c)][0] == copies
+                assert list(report['classic_known']) == ['02:12:34:56:78:9A']
+                assert report['bluetooth']['2403']['ms'] == 100 * copies
+                assert set(map(int, report['bluetooth'])) == sampled
+                if all_channels:
+                    assert len(sampled) == 79
+                    assert sum(f % 2 == 0 for f in sampled) == 40
+                assert set(map(int, report['coverage'])) == frequencies
+                assert report['bluetooth']['2404']['advertising'] == copies
+                assert len(report['senders']) == 2
+                ble = next(r for r in report['senders'] if r['meta'] == 'AB')
+                assert ble['ms'] == report['ble_ms']
+                classic = next(r for r in report['senders'] if r.get('band') == 'classic')
+                assert classic['id'] == '02:12:34:56:78:9A' and classic['count'] == copies
+                assert classic['ms'] == sum(r['ms'] for r in report['bluetooth'].values())
+                history = fetch('airtime?days=1')
+                sender = next(r for r in history['senders'] if r['band'] == 'classic')
+                assert sender['us'] == 366 * copies and sender['id'] == classic['id']
                 assert report['channels'] == channels
                 assert report['coverage']['2480'] == 1000
                 assert report['channel26_ms'] == (1000 if all_channels else 0)
@@ -206,6 +471,7 @@ def hybrid_sweeps(whole=False, survey=False):
 whole_sweeps = true
 wifi_batch = true
 [talkers]
+bluetooth_windows = 0
 channels = [15, 25, 26]
 zigbee_dwell_ms = 500
 rounds = 2
@@ -239,13 +505,12 @@ channels = {list(range(1,14)) if whole else [1]}
         def packets(disconnect=None):
             for n in range(2):
                 outage = survey and disconnect == 0 and n == 0
-                first_group = (2402,) if outage else (2402, 2425)
                 last_group = (2480, next(extra)) if survey else (2480,)
-                for freqs, channels in [(first_group, range(1, 5)), ((2426, 2475), range(5, 9)),
+                for freqs, channels in [((2402, 2425), range(1, 5)), ((2426, 2475), range(5, 9)),
                                         (last_group, range(9, 14))]:
                     for mhz in freqs:
                         with connect(struct.pack('>BI', 0xe1, mhz)) as s:
-                            if outage and mhz == 2402:
+                            if outage and channels.start == 1:
                                 continue
                             if survey and mhz == 2480 and last_group[1] in (2440, 2445):
                                 # A repeated fixed-channel fault must not starve the survey.
@@ -451,7 +716,7 @@ def run():
         txt = txt.replace('settle_ms = 20', 'settle_ms = 4').replace('dwell_ms = 16', 'dwell_ms = 8')
         if os.getenv('TEST_MQTT'):
             txt += '\n[mqtt]\nhost="127.0.0.1"\nport=18884\nid="test_airtrace"\nzigbee2mqtt="z2m"\nespresense="esp"\n'
-        txt += '\n[talkers]\nchannels=[15,25]\n'
+        txt += '\n[talkers]\nbluetooth_windows=0\nchannels=[15,25]\n'
         txt += '\n[wifi]\nbroadcast_names=true\nroaming=true\nchannels=[1,6,11]\nreceivers=["Receiver A"]\n'
         discovery = bool(os.getenv("TEST_DISCOVERY"))
         if discovery:
@@ -529,13 +794,18 @@ def run():
             with urlopen(url+'live', timeout=4) as stream:
                 assert stream.headers.get_content_type() == "text/event-stream"
                 snapshots = []
+                partial = False
                 for line in stream:
                     if line.startswith(b"data:"):
-                        snapshots.append(json.loads(line[5:]))
-                    if len(snapshots) >= 4:
+                        s = json.loads(line[5:])
+                        snapshots.append(s)
+                        partial |= s["radios"][0]["scanning"] and 0 < len(s["bins"][0]) < 1670
+                    # All four initial updates can fall between sweeps while
+                    # the receiver is decoding packets. Allow up to four seconds.
+                    if (len(snapshots) >= 4 and partial) or len(snapshots) >= 16:
                         break
-                assert len({s["now"] for s in snapshots}) == 4
-                assert any(s["radios"][0]["scanning"] and 0<len(s["bins"][0])<1670 for s in snapshots)
+                assert len({s["now"] for s in snapshots}) == len(snapshots) >= 4
+                assert partial
                 assert {h["wifi"] for h in snapshots[-1]["senders"] if "wifi" in h} == {"ap","client"}
                 assert any(h["id"]=="06:05:04:03:02:01" for h in snapshots[-1]["senders"])
             with urlopen(url+'live?interval_ms=1000', timeout=4) as stream:
@@ -763,6 +1033,13 @@ def run():
 
 
 if __name__ == '__main__':
+    phase_sessions(False)
+    phase_sessions(False, fixed_failure=2480)
+    phase_sessions(False, fixed_failure=2425)
+    phase_sessions(True)
+    phase_sessions(True, failed_singles=1)
+    phase_sessions(True, failed_singles=2)
+    phase_sessions(True, failed_singles=2, across_pairs=True)
     managed_requests()
     managed_requests(legacy_timing=True)
     hybrid_sweeps()

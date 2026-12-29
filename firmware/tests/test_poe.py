@@ -82,6 +82,14 @@ class PoeCapture(unittest.TestCase):
                             ROOT / 'tests/wifi_report.c', '-o', binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
 
+    def test_passive_classic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / 'classic'
+            subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Werror', '-fsanitize=undefined',
+                            '-fno-sanitize-recover=all', '-I', ROOT / 'main/poe',
+                            ROOT / 'tests/classic.c', '-o', binary], check=True)
+            subprocess.run([binary], check=True, timeout=10)
+
     def test_transport(self):
         src = (ROOT / 'main/poe/network.c').read_text()
         with tempfile.TemporaryDirectory() as directory:

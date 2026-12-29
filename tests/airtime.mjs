@@ -62,7 +62,7 @@ try {
   const selectedPeriod = p.locator("#airPeriod [aria-pressed=true]");
   assert.equal(await selectedPeriod.innerText(), "24h");
   await p.click('[data-days="7"]');
-  assert.equal(await rows.count(), 15);
+  assert.equal(await rows.count(), 16);
   const palette = await p.locator("#airLegend span").evaluateAll(items =>
     items.map(el => el.style.getPropertyValue("--tone")));
   assert.equal(palette.length, 9);
@@ -130,6 +130,9 @@ try {
   }), [41, true, 0, false]);
   await p.click("[data-days='1']");
   assert.equal(await p.locator(".airBars button").count(), 24);
+  await p.selectOption("#airBand", "classic");
+  assert.equal(await rows.count(), 1);
+  assert.match(await rows.first().innerText(), /Bluetooth Classic/i);
   await p.selectOption("#airBand", "ble");
   assert.equal(await rows.count(), 4);
   const before = await rows.nth(1).innerText();
@@ -141,7 +144,7 @@ try {
   assert.match(await p.innerText("#airMessage"), /No senders/);
   await p.selectOption("#airBand", "");
   await p.click('[data-metric="count"]');
-  assert.equal(await rows.count(), 17);
+  assert.equal(await rows.count(), 18);
   await p.selectOption("#airBand", "wifi");
   assert.equal(await rows.count(), 7);
   assert.equal(await p.locator("#airLegend span").count(), 7);

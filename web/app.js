@@ -561,8 +561,9 @@ const channelPlans = {
     { 0: 37, 12: 38, 39: 39 }[i] ?? i - (i < 12 ? 1 : 2),
     2402 + 2 * i,
   ]),
+  classic: Array.from({ length: 79 }, (_, ch) => [ch, 2402 + ch]),
 };
-const channelNames = { wifi: "Wi-Fi", zigbee: "Zigbee", ble: "BLE" };
+const channelNames = { classic: "Classic", wifi: "Wi-Fi", zigbee: "Zigbee", ble: "BLE" };
 const bleAt = new Map(channelPlans.ble.map(([ch, fc]) => [fc, ch]));
 const range = $("range");
 // Older tabs reject unknown profile fields and can overwrite newer edits.
@@ -666,6 +667,7 @@ for (const [band, plan] of Object.entries(channelPlans)) {
     wifi: "Wi-Fi",
     zigbee: "Zigbee / Thread",
     ble: "Bluetooth LE",
+    classic: "Bluetooth Classic",
   }[band];
   const ordered = [...plan].sort(([a], [b]) => a - b);
   for (const [ch, fc] of ordered) {
@@ -705,7 +707,8 @@ function channelGuide() {
     for (const [ch, fc] of plan) {
       const bin = (fc - 2400) * 20;
       if (bin < lo || bin > hi) continue;
-      const minor = band === "ble" && ch < 37 && full;
+      const minor = full && ((band === "ble" && ch < 37) ||
+        (band === "classic" && ch % 10 !== 0 && ch !== 78));
       const tick = document.createElement(minor ? "i" : "button");
       tick.style.left = (100 * (bin - lo)) / (hi - lo) + "%";
       tick.title =
@@ -1154,6 +1157,7 @@ async function tick() {
     }
     if (!paused || first) render();
     else if (page === "devices") refreshDevices();
+    else if (page === "channels" && !$("bluetoothHint").hidden) refreshBluetooth();
     else if (page === "airtime") airtime.refresh();
     if (
       page === "events" &&
@@ -2445,8 +2449,10 @@ function inGroup(r, filter) {
     case "ap":
     case "client":
       return r.wifi === filter;
+    case "classic":
+      return r.band === "classic";
     case "ble":
-      return !r.wifi && !r.channel;
+      return !r.wifi && !r.channel && r.band !== "classic";
     case "zigbee":
       return !r.wifi && !!r.channel;
     default:
@@ -2504,6 +2510,7 @@ function rankLive(senders, audio) {
   });
 }
 function paintSenders(d) {
+  drawLiveClassic(d.now);
   const list = rankLive(d.senders, d.audio),
     rows = $("liveRows");
   const total = list.reduce((sum, r) => sum + (r.audio ? 0 : r.count), 0);
@@ -2525,7 +2532,9 @@ function paintSenders(d) {
     rows.innerHTML =
       $("liveGroup").value === "audio" && !d.audio
         ? '<div class="hint">No audio counters in the last 5 minutes. Waiting for the transmitter console.</div>'
-        : '<div class="hint">No matching activity in the last 5 minutes.</div>';
+        : $("liveGroup").value === "classic"
+          ? '<div class="hint">No Classic sender addresses heard in the last 5 minutes. Devices appear when a synchronization packet reveals their address. Channels shows all Classic detections.</div>'
+          : '<div class="hint">No matching activity in the last 5 minutes.</div>';
     return;
   }
   // Keep the button associated with its sender across updates and reordering.
@@ -2549,7 +2558,7 @@ function paintSenders(d) {
           ? "wifi"
           : r.channel
             ? "zigbee"
-            : "ble") +
+            : r.band === "classic" ? "classic" : "ble") +
       (age < 1000 ? " fresh" : "");
     const time = !r.last
       ? "None"
@@ -2587,7 +2596,7 @@ function paintSenders(d) {
       : r.wifi
         ? r.group
         : r.channel
-          ? "802.15.4 · " + r.group
+          ? "Zigbee / 802.15.4 · " + r.group
           : r.group;
     const link = !streamer && r.link;
     const lastAP =
@@ -2632,7 +2641,9 @@ function paintSenders(d) {
   if (focused?.isConnected && focused !== document.activeElement)
     focused.focus({ preventScroll: true });
 }
-function channelLabel(mhz, receiver) {
+function channelLabel(mhz, receiver, bluetoothOnly) {
+  if (bluetoothOnly)
+    return "Classic " + (mhz - 2402) + (bleAt.has(mhz) ? " / BLE " + bleAt.get(mhz) : "");
   if (mhz >= 2412 && mhz <= 2472 && (mhz - 2407) % 5 === 0)
     return "Wi-Fi " + (mhz - 2407) / 5;
   if (mhz === 2480 && (
@@ -2645,10 +2656,15 @@ function channelLabel(mhz, receiver) {
     groupTitle((mhz - 2405) / 5 + 11)
   );
 }
+function tuningLabel(r, detail = false) {
+  if (r.paired_mhz) return `Bluetooth ${r.tuning} + ${r.paired_mhz} MHz`;
+  const channel = channelLabel(r.tuning, r.receiver, r.bluetooth_only);
+  return detail ? `${channel} · ${r.tuning} MHz` : channel;
+}
 function listenerStatus(r, i) {
   const label = streamer ? "Receiver " + letter(i) : listenerName(r.receiver);
   const state = r.tuning
-    ? `${channelLabel(r.tuning, r.receiver)} · ${r.tuning} MHz`
+    ? tuningLabel(r, true)
     : r.error
       ? streamer
         ? "Listener unavailable"
@@ -2684,7 +2700,7 @@ function paintNow() {
     .map((r, i) => {
       const n = d.bins[i].length;
       const value = r.tuning
-        ? channelLabel(r.tuning, r.receiver)
+        ? tuningLabel(r)
         : r.scanning
           ? n
             ? Number(mhz(n - 1)).toFixed(1) + " MHz"
@@ -2916,25 +2932,27 @@ function draw(liveOnly = false) {
       g.clip();
       for (const [i, r] of (f?.live ? progress.radios : []).entries()) {
         if (!r.tuning || hide.has(i)) continue;
-        const target = (r.tuning - 2400) * 20;
-        const X = x(target);
-        const glow = g.createLinearGradient(
-          x(target - 22),
-          0,
-          x(target + 22),
-          0,
-        );
-        glow.addColorStop(0, "#8fbcff00");
-        glow.addColorStop(0.5, "#8fbcff45");
-        glow.addColorStop(1, "#8fbcff00");
-        g.fillStyle = glow;
-        g.fillRect(
-          x(target - 22),
-          top,
-          x(target + 22) - x(target - 22),
-          height,
-        );
-        line(X, top, X, base, colors[i]);
+        for (const freq of [r.tuning, r.paired_mhz].filter(Boolean)) {
+          const target = (freq - 2400) * 20;
+          const X = x(target);
+          const glow = g.createLinearGradient(
+            x(target - 22),
+            0,
+            x(target + 22),
+            0,
+          );
+          glow.addColorStop(0, "#8fbcff00");
+          glow.addColorStop(0.5, "#8fbcff45");
+          glow.addColorStop(1, "#8fbcff00");
+          g.fillStyle = glow;
+          g.fillRect(
+            x(target - 22),
+            top,
+            x(target + 22) - x(target - 22),
+            height,
+          );
+          line(X, top, X, base, colors[i]);
+        }
       }
       f?.rows.forEach((s, i) => {
         if (!s || hide.has(i)) return;
@@ -3098,15 +3116,119 @@ function summary() {
     `<small>Highest occupancy across receivers · all signals · Wi-Fi ${wifiWidth} MHz</small>`;
   refreshButtons($("summary"), html);
 }
+// A matched lower address part describes a possible
+// link, never the direction of transmission or an additional sender frame.
+function classicDevices(report, liveAt) {
+  const known = report?.classic_known || {};
+  const ids = Object.keys(known);
+  const byLap = new Map();
+  const lap = (id) => parseInt(id.slice(-8).replaceAll(":", ""), 16);
+  for (const id of ids) {
+    const key = lap(id);
+    byLap.set(key, byLap.has(key) ? null : id);
+  }
+  const rows = [];
+  for (const id of ids) {
+    const key = lap(id);
+    const link = byLap.get(key) === id && report?.classic_links?.[key];
+    const recent = (at) => at && (!liveAt || (at <= liveAt && liveAt - at < 300000));
+    const details = [];
+    if (!liveAt && known[id]) details.push("Verified sender · " + dateTime(known[id]));
+    if (link && recent(link[1]))
+      details.push("Possible link · " + link[0] + " shared code hits · " + dateTime(link[1]));
+    if (!details.length) continue;
+    const name = labels["classic-" + id];
+    rows.push({
+      at: Math.max(link?.[1] || 0, liveAt ? 0 : known[id] || 0),
+      title: name ? name + " · " + id : id,
+      detail: details.join(" / "),
+    });
+  }
+  return rows.sort((a, b) => b.at - a.at);
+}
+function drawClassicRows(target, rows) {
+  const html = rows.map((r) =>
+    `<div><b>${esc(r.title)}</b><small>${esc(r.detail)}</small></div>`).join("");
+  if (target.innerHTML !== html) target.innerHTML = html;
+}
+function drawClassicDiscovery(report) {
+  if (streamer || demo) return;
+  const rows = classicDevices(report);
+  $("classicCount").textContent = "· " + rows.length + " known";
+  $("classicMessage").textContent = (report?.radios || []).map((r) =>
+    listenerName(r.receiver) + " · " + (r.passive_fhs || 0).toLocaleString("en-GB") +
+    " on-board discovery checks since startup").join(" / ");
+  drawClassicRows($("classicDevices"), rows);
+}
+$("classicDiscovery").hidden = streamer || demo;
+$("openClassic").onclick = () => {
+  changePage("devices");
+  $("classicDiscovery").open = true;
+  $("classicDiscovery").scrollIntoView({ block: "center" });
+};
+let classicReport;
+function drawLiveClassic(at) {
+  const show = !demo && !streamer && $("liveGroup").value === "classic";
+  $("liveClassic").hidden = !show;
+  if (!show) return;
+  if (!paused) refreshBluetooth();
+  const hits = Object.values(classicReport?.bluetooth || {}).reduce((n, r) => n + r.classic, 0);
+  const shared = Object.keys(classicReport?.classic_links || {}).length;
+  $("liveClassicStats").textContent = classicReport
+    ? hits.toLocaleString("en-GB") + " access codes · " + shared + " distinct shared codes with headers. Multiple devices can share a code."
+    : paused ? "Resume to refresh link activity." : classicReport === null ? "Link activity unavailable." : "Checking link activity…";
+  drawClassicRows($("liveClassicRows"), classicDevices(classicReport, at));
+}
+
+let bluetoothReport, nextBluetooth = 0, loadingBluetooth = false;
+function refreshBluetooth() {
+  if (loadingBluetooth || Date.now() < nextBluetooth) return;
+  loadingBluetooth = true;
+  api("talkers", { minutes: 5 })
+    .then((d) => { bluetoothReport = d.bluetooth || {}; if (!paused) classicReport = d; })
+    .catch(() => { bluetoothReport = null; if (!paused) classicReport = null; })
+    .finally(() => {
+      nextBluetooth = Date.now() + 5000;
+      loadingBluetooth = false;
+      if (page === "channels") channels();
+    });
+}
+function bluetoothSummary(band, report) {
+  const plan = channelPlans[band];
+  const rows = plan.map(([, fc]) => report[fc]).filter(Boolean);
+  const total = (key) => rows.reduce((n, r) => n + r[key], 0).toLocaleString("en-GB");
+  const counts = band === "classic"
+    ? total("classic") + " access codes"
+    : total("advertising") + " advertising & response frames · " +
+      total("requests") + " requests · " + total("data") + " data frames";
+  return rows.length + "/" + plan.length + " channels sampled · " + counts;
+}
 function channels() {
-  const wifi = $("protocol").value === "Wi-Fi",
-    ble = $("protocol").value === "Bluetooth LE";
-  const width = wifi ? wifiWidth : 2;
+  const protocol = $("protocol").value,
+    wifi = protocol === "Wi-Fi",
+    ble = protocol === "Bluetooth LE",
+    classic = protocol === "Bluetooth Classic";
+  const width = wifi ? wifiWidth : classic ? 1 : 2;
+  const band = wifi ? "wifi" : ble ? "ble" : classic ? "classic" : "zigbee";
   $("channelHint").textContent =
-    `Within each ${width} MHz ${wifi ? "Wi-Fi" : ble ? "Bluetooth LE" : "802.15.4"} window, occupancy is the share of sampled 50 kHz bins at least ${info.busy} dB above the receiver’s floor over up to 20 sweeps. Signals from any source count. Select Inspect to view the spectrum.`;
-  const band = wifi ? "wifi" : ble ? "ble" : "zigbee";
+    `Within each ${width} MHz ${band === "zigbee" ? "802.15.4" : protocol} window, occupancy is the share of sampled 50 kHz bins at least ${info.busy} dB above the receiver’s floor over up to 20 sweeps. Signals from any source count. Select Inspect to view the spectrum.`;
+  $("bluetoothHint").hidden = !(classic || ble);
+  if (classic || ble) {
+    refreshBluetooth();
+    $("bluetoothHint").textContent = bluetoothReport === undefined ? "Checking receiver samples…"
+      : bluetoothReport === null ? "Bluetooth counts unavailable"
+      : !Object.keys(bluetoothReport).length ? "No Bluetooth samples in the last 5 minutes. Packet counting requires [talkers] and phase capture."
+      : "Last 5 min · " + bluetoothSummary(band, bluetoothReport) +
+        (classic ? ". BR/EDR access codes can be shared by multiple devices."
+          : ". Data counts require observed connection setup and recent activity.");
+  }
   const html = channelPlans[band]
     .map(([ch, fc]) => {
+      const sample = (classic || ble) && bluetoothReport?.[fc];
+      const detail = sample
+        ? seconds(sample.ms) + " sampled · " + (classic ? sample.classic + " access codes"
+          : sample.advertising + " advertising / response · " + sample.requests + " requests · " + sample.data + " data")
+        : "Unsampled";
       return `<div class="chan"><div><b>Ch ${ch}${ble && ch >= 37 ? " · Adv" : ""}</b><div class="sub">${fc} MHz</div></div><div>${info.receivers
         .map((r, i) => {
           const v = occupancy(fc, width, i);
@@ -3114,7 +3236,7 @@ function channels() {
         })
         .join(
           "",
-        )}</div><button data-range="${band + ch}" data-fc="${fc}">Inspect</button></div>`;
+        )}</div><button data-range="${band + ch}" data-fc="${fc}">Inspect</button>${(classic || ble) && bluetoothReport ? '<small class="btSample">' + esc(detail) + '</small>' : ""}</div>`;
     })
     .join("");
   refreshButtons($("channelsList"), html);
@@ -3418,7 +3540,7 @@ function radioId(x, n) {
   if (h.length === n && /^[A-F0-9]+$/.test(h))
     return n === 12 ? h.match(/../g).join(":") : h;
 }
-const senderKey = (r) => (r.wifi || r.channel) + "-" + r.id;
+const senderKey = (r) => (r.band === "classic" ? "classic" : r.wifi || r.channel) + "-" + r.id;
 const networksFor = (ch, history) =>
   ch ? zigbeeSources.filter((k) => networkChannel(k, history) === ch) : ["Bluetooth"];
 const groupTitle = (ch) =>
@@ -3539,9 +3661,11 @@ function describeSender(r, pans, history) {
   const network = owners.length === 1 ? owners[0] : null;
   const group = r.channel
     ? (network ? network + " · " : "") + "Ch " + r.channel
-    : bleAt.has(r.mhz)
-      ? "Bluetooth LE · Ch " + bleAt.get(r.mhz)
-      : "Bluetooth LE";
+    : r.band === "classic"
+      ? "Bluetooth Classic" + (r.mhz ? " · Ch " + (r.mhz - 2402) : "")
+      : bleAt.has(r.mhz)
+        ? "Bluetooth LE · Ch " + bleAt.get(r.mhz)
+        : "Bluetooth LE";
   const inferred = network && !saved[network]?.pan;
   return { ...r, label, status, group, inferred };
 }
@@ -3646,8 +3770,10 @@ function associationReason(r, label, history) {
   );
   if (!devices.some((d) => d.ieee || d.nwk || d.mac))
     return "No usable addresses saved for this network. Use Match devices to import them.";
+  if (r.band === "classic")
+    return "Address heard in a Bluetooth Classic synchronization packet. No unique saved device matches it.";
   if (!r.channel)
-    return "No unique Bluetooth address match. Advertised names alone cannot identify a device. Private addresses can change.";
+    return "No unique Bluetooth LE address match. Advertised names alone cannot identify a device. Private addresses can change.";
   if (!r.meta && !prior && r.id.split("/")[1]?.length === 4)
     return "Only a short address has been heard. Waiting for an IEEE address or a matching network entry.";
   return "No unique saved device matches this address and network. Check the channel and import.";
@@ -3686,7 +3812,7 @@ function automaticMatch(r, pans, history) {
     for (const device of net.devices || []) {
       if (!r.channel) {
         if (device.mac === r.id)
-          exact.push({ name: device.name, device, src, tag: "BLE address" });
+          exact.push({ name: device.name, device, src, tag: r.band === "classic" ? "Classic address" : "BLE address" });
       } else if (ieee && device.ieee) {
         if (device.ieee === ieee)
           exact.push({
@@ -3824,6 +3950,7 @@ function audioRow(r, speed) {
 function drawTalkers() {
   const d = counts;
   if (!d) return;
+  drawClassicDiscovery(d);
   const cov = d.coverage;
   const groups = Object.keys(cov)
     .map(Number)
@@ -3866,7 +3993,10 @@ function drawTalkers() {
             listenerStatus(r, i) +
             " · " +
             seconds(d.sampled?.[i] || 0) +
-            " sampled",
+            " sampled" +
+            (r.phase_pairs ? ` · ${r.phase_pairs} paired visits` : "") +
+            (r.pair_fallbacks ? ` · ${r.pair_fallbacks} pair fallbacks` : "") +
+            (r.phase_retries ? ` · ${r.phase_retries} phase retries` : ""),
         )
         .join("   /   ")
     : !d.receiver
@@ -3889,14 +4019,23 @@ function drawTalkers() {
     ch,
     ch === 26 ? (d.channel26_ms ?? cov[2480]) : cov[center(ch)],
   ]);
-  const bleTime = [2402, 2426, 2480].reduce((n, k) => n + (cov[k] || 0), 0);
+  const bt = d.bluetooth;
+  $("bluetoothStats").hidden = !bt || !Object.keys(bt).length;
+  if (!$("bluetoothStats").hidden) {
+    for (const band of ["classic", "ble"])
+      $(band + "Stats").textContent = bluetoothSummary(band, bt);
+  }
+  const bleTime = d.ble_ms ?? [2402, 2426, 2480].reduce((n, k) => n + (cov[k] || 0), 0);
   if (bleTime) cards.push([0, bleTime]);
+  const classicTime = Object.values(bt || {}).reduce((n, w) => n + w.ms, 0);
+  if (classicTime) cards.push(["classic", classicTime]);
   let cardMarkup =
     cards
       .map(([ch, ms]) => {
-        const rows = d.senders.filter((r) => !r.wifi && r.channel === ch),
-          key = ch || "ble";
-        return `<button data-group="${key}" aria-pressed="${String(key) === chosen}"><b>${esc(groupTitle(ch))}</b><strong>${rows.length} <span>sender${rows.length === 1 ? "" : "s"}</span></strong><small>${rows.reduce((n, r) => n + r.count, 0)} frames · ${seconds(ms)} sampled</small></button>`;
+        const key = ch || "ble";
+        const rows = d.senders.filter((r) => inGroup(r, String(key)));
+        const title = ch === "classic" ? "Bluetooth Classic" : groupTitle(ch);
+        return `<button data-group="${key}" aria-pressed="${String(key) === chosen}"><b>${esc(title)}</b><strong>${rows.length} <span>sender${rows.length === 1 ? "" : "s"}</span></strong><small>${rows.reduce((n, r) => n + r.count, 0)} frames · ${seconds(ms)} sampled</small></button>`;
       })
       .join("") +
     (hasAudio
@@ -3917,7 +4056,9 @@ function drawTalkers() {
   for (const row of labelled) {
     const device =
       row.label?.device || (row.label?.tag === "Label" ? senderKey(row) : null);
-    if (device) matchedRows.set(device, matchedRows.has(device) ? null : row);
+    if (!device) continue;
+    if (!matchedRows.has(device)) matchedRows.set(device, []);
+    matchedRows.get(device).push(row);
   }
   const dataOnly = chosen === "wifiData";
   $("rankRate").textContent = dataOnly ? "Data / s" : "Rate / s";
@@ -4009,6 +4150,12 @@ function refreshTalkers() {
         $("listener").textContent = "Counts unavailable · " + e.message;
     });
 }
+$("bluetoothStats").onclick = (e) => {
+  const button = e.target.closest("[data-protocol]");
+  if (!button) return;
+  $("protocol").value = button.dataset.protocol;
+  changePage("channels");
+};
 $("period").onchange = () => {
   nextReport = 0;
   refreshTalkers();
@@ -4603,16 +4750,18 @@ $("deviceFile").onchange = async (e) => {
 let matchedRows = new Map();
 function deviceActivity(d) {
   if (!(counts?.radios?.length || counts?.receiver) || !d.original) return "";
-  const row = matchedRows.get(d.original);
+  const rows = matchedRows.get(d.original) || [];
+  const [row, other] = rows;
+  const activity = (r) => r.count + " frames · " + rate(r).toFixed(2) + "/s";
+  if (d.source === "Bluetooth" && rows.length === 2 && row.id === other.id &&
+      (row.band === "classic") !== (other.band === "classic"))
+    return rows.map((r) =>
+      `<small>${r.band === "classic" ? "Classic" : "BLE"} · ${activity(r)}</small>`).join("");
   const status =
-    row === null
+    other
       ? "Multiple address matches"
       : row
-        ? (row.label.tag === "Possible match" ? "Possible · " : "") +
-          row.count +
-          " frames · " +
-          rate(row).toFixed(2) +
-          "/s"
+        ? (row.label.tag === "Possible match" ? "Possible · " : "") + activity(row)
         : d.nwk || d.mac || d.ieee || d.source === "Manual"
           ? "No matching sender"
           : "No saved address";
@@ -4630,7 +4779,7 @@ function showInventory() {
     const [channel, id] = key.split("-");
     const r = ["ap", "client"].includes(channel)
       ? { wifi: channel, id, channel: 0 }
-      : { channel: Number(channel), id };
+      : channel === "classic" ? { band: "classic", channel: 0, id } : { channel: Number(channel), id };
     const device = lookup(r, pans)?.device;
     if (device) names.set(device, name);
     else

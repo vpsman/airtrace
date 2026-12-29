@@ -182,7 +182,7 @@ const Profiles = (() => {
           (/^(?:1[1-9]|2[0-6])-[A-F0-9]{4}\/(?:[A-F0-9]{4}|[A-F0-9]{16})$/.test(
             id,
           ) ||
-            (/^(0|ap|client)-/.test(id) &&
+            (/^(0|classic|ap|client)-/.test(id) &&
               mac(id.split("-")[1]) &&
               id.split("-").length === 2)),
       );
