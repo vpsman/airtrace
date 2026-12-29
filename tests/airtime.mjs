@@ -521,9 +521,10 @@ try {
   await p.route("**/api/talkers?*", (r) => r.fulfill({ json: {
     networks: { ZHA: 15 }, senders: [light, { ...light, id: "1234/9999", meta: null }], coverage: { 2425: 60000 },
   } }));
-  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
+  const leaders = {
     start: now - 3600000, now, size: 1, step: 3600000, limit: 300, networks: { ZHA: 15 },
-    coverage: [{ band: "zigbee", channel: 15, ms: [60000] }, { band: "ble", channel: 0, ms: [12000] }],
+    coverage: [{ band: "zigbee", channel: 15, ms: [60000] }, { band: "ble", channel: 0, ms: [12000] },
+      { band: "wifi", channel: 1, ms: [60000], timed_ms: [0] }],
     senders: [light, ...Array.from({ length: 300 }, (_, i) => ({
       id: "ble-" + i, band: "ble", channel: 0, count: 2, us: 500, ms: 12000, last: now,
       series: [[2, 500]],
@@ -536,7 +537,8 @@ try {
       { band: "wifi", wifi: "client", channel: 0, senders: 1, count: 1, us: null, series: [[1, 0]], min_ms: 12000, max_ms: 12000 },
       { band: "wifi", wifi: "ap", channel: 0, senders: 2, count: 2, us: null, series: [[2, 0]], min_ms: 60000, max_ms: 60000 },
     ],
-  } }));
+  };
+  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: leaders }));
   await p.goto((process.argv[2] || "http://127.0.0.1:18787/") + "?test=leaders#airtime");
   await p.waitForSelector('.airWinner h2:text("Reading light")');
   assert.equal(await selectedPeriod.innerText(), "7d");
@@ -561,6 +563,24 @@ try {
   assert.match(await p.innerText("#airMessage"), /Choose Frames.*No frames from Wi-Fi clients have timing data/);
   await p.selectOption("#airBand", "wifi");
   assert.match(await p.innerText("#airMessage"), /No Wi-Fi frames have timing data/);
+  // Replay the same 603 senders with timed frames, including both omitted groups.
+  leaders.coverage.find(c => c.band === "wifi").timed_ms = [60000];
+  for (const r of [...leaders.senders, ...leaders.others]) {
+    if (r.band !== "wifi") continue;
+    r.timed = r.count;
+    r.us = r.count * (r.wifi === "ap" ? 500 : 250);
+    r.series = [[r.count, r.us]];
+    if (r.senders) Object.assign(r, { min_timed_ms: r.min_ms, max_timed_ms: r.max_ms });
+    else Object.assign(r, { timed_channel: r.channel, timed_ms: r.ms });
+  }
+  await p.click('[data-days="14"]');
+  await p.waitForSelector("#airReport");
+  for (const [filter, count, time] of [["wifi", 603, "451.25 ms"], ["ap", 302, "301 ms"], ["client", 301, "150.25 ms"]]) {
+    await p.selectOption("#airBand", filter);
+    assert.equal(await p.innerText("#airCount"), "300 of " + count);
+    assert.equal(await p.innerText("#airTrendTitle"), "Captured airtime · " + time);
+    assert((await bars.first().getAttribute("aria-label")).endsWith(" · " + time + " airtime"));
+  }
   await p.selectOption("#airBand", "zigbee");
   assert(await p.isHidden("#airSampling"));
   assert.equal(await p.innerText(".airRing strong"), "100%");
