@@ -142,13 +142,16 @@ try {
   await p.selectOption("#airBand", { label: "Zigbee · Ch 25" });
   assert(await p.isHidden("#airReport"));
   assert.match(await p.innerText("#airMessage"), /No senders/);
-  await p.selectOption("#airBand", "");
+  await p.selectOption("#airBand", "wifi");
+  // The current hour may have no samples yet. Both roles share Wi-Fi coverage.
+  const gapBuckets = () => p.locator(".airBars .gap").evaluateAll(items => items.map(b => b.dataset.bucket));
+  const wifiGaps = await gapBuckets();
   for (const [label, count, subtitle] of [["Wi-Fi APs", 3, "Wi-Fi AP"], ["Wi-Fi clients", 4, "Wi-Fi client"]]) {
     await p.selectOption("#airBand", { label });
     assert.equal(await rows.count(), count);
     assert.equal(await rows.filter({ hasText: subtitle }).count(), count);
     assert.equal(await p.locator("#airLegend span").count(), count);
-    assert.equal(await p.locator(".airBars .gap").count(), 0);
+    assert.deepEqual(await gapBuckets(), wifiGaps);
     assert((await p.innerText("#airWifi")).startsWith(label));
   }
   await p.click('[data-metric="count"]');
@@ -740,6 +743,7 @@ try {
   assert.equal(await rows.first().locator(".airMeter b").innerText(), ">99.9%");
   await p.selectOption("#airBand", "ap");
   assert(await p.isHidden("#airReport"));
+  assert.equal(await p.innerText("#airMessage"), "No frames recorded from Wi-Fi APs in this period.");
   assert.match(await p.innerText("#airWifi"), /^Across all Wi-Fi, receiver limits dropped 1 frame\./);
   await p.selectOption("#airBand", "wifi");
   // The server can indicate a broadcast without sending its name to the tab.

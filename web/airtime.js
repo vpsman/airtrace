@@ -277,6 +277,8 @@ function createAirtime() {
       } else if (metric === "us" && !info.zigbee_channels && !data.coverage.some((c) => c.band === "wifi")) {
         message.textContent = "No airtime sampled yet. Enable [talkers] for Bluetooth and Zigbee / 802.15.4 or " +
           "[wifi] with wifi_airtime on a v6 receiver. History starts with new listening windows.";
+      } else if (role && !frames) {
+        message.textContent = "No frames recorded from " + wifiLabel + " in this period.";
       } else {
         message.textContent = "No senders recorded for this selection yet. History starts with new listening windows after upgrading.";
       }
