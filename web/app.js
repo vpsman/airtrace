@@ -1393,9 +1393,9 @@ function stopReveal() {
   reveals = [];
 }
 motionOK.addEventListener("change", () => {
+  if (page === "monitor" && progress) paintSenders(progress);
   if (!motionOK.matches) {
     stopReveal();
-    if (page === "monitor" && progress) paintSenders(progress);
     draw(true);
   }
 });
@@ -1423,6 +1423,7 @@ function syncStream() {
     return;
   }
   if (stream) return;
+  senderEpoch = undefined;
   receivedAt = Date.now();
   const source = demo
     ? simulation.stream(cadence(), receive, mapping ? 1 : 5)
@@ -2559,78 +2560,128 @@ function senderTrace({ history, prior = [], audio }) {
     total += counts[age] - (counts[age + 60] || 0);
     if (age < 300) rolling[age] = total;
   }
-  return { counts: counts.slice(0, 300), rolling, audio };
-}
-function senderPlot(svg, { counts, rolling, audio }) {
-  // A fixed scale keeps a burst from resizing every earlier point.
+  // Compress flat runs, keeping the neighbours that bound each curve.
   const scale = audio ? 12000 : 35;
-  const height = n => Math.round(4 * (20 - 18 * Math.sqrt(n / (n + scale)))) / 4;
-  // Skip only the interiors of flat runs so brief dips remain visible.
-  let line = "", previous;
+  const points = [], dots = [];
   for (let age = 299; age >= 0; age--) {
-    if (rolling[age] === rolling[age - 1] && rolling[age] === rolling[age + 1]) continue;
-    const x = 300 - age, y = height(rolling[age]);
-    if (!line) line = `M-10 ${y}H${x}`;
-    else {
-      const mid = (previous.x + x) / 2;
-      line += `Q${previous.x} ${previous.y} ${mid} ${(previous.y + y) / 2}`;
-    }
-    previous = { x, y };
+    if (counts[age]) dots.push([age, counts[age] === 1 ? 1.5 : counts[age] < 6 ? 2 : 2.5]);
+    const n = rolling[age];
+    if (n === rolling[age - 1] && n === rolling[age + 1] &&
+        n === rolling[age - 2] && n === rolling[age + 2]) continue;
+    points.push([age, 20 - 18 * Math.sqrt(n / (n + scale))]);
   }
-  line += `L300 ${previous.y}H310`;
-  // Group round strokes by size and recency, keeping the DOM small even
-  // for 100 rows of continuously sampled traffic.
-  const dots = Array(6).fill("");
-  counts.forEach((n, age) => {
-    if (!n) return;
-    const size = n === 1 ? 0 : n < 6 ? 1 : 2;
-    dots[size + (age < 60 ? 3 : 0)] += `M${300 - age} 29h.01`;
-  });
-  svg.closest(".heard").style.setProperty("--edge", previous.y + "px");
-  svg.innerHTML = `<path class="area" d="${line}V22H-10Z"/><path class="trend" d="${line}"/>` +
-    dots.map((d, i) => d ? `<path class="captures" d="${d}" stroke-width="${3 + i % 3}" opacity="${i < 3 ? 0.55 : 1}"/>` : "").join("");
+  return { counts: counts.slice(0, 300), rolling, points, dots };
 }
-function updateSenderTrace(button, sender) {
+// Anchor once per connection. Packet arrival times must not change the
+// position of a capture that is already scrolling across the display.
+let senderEpoch, senderFrame;
+function senderPlot(button, now) {
+  const canvas = button.trace;
+  const { points, dots, clock } = button.traceData;
+  const box = canvas.getBoundingClientRect();
+  if (!box.width || (now !== null && (box.bottom < 0 || box.top > innerHeight))) return;
+  const dpr = Math.max(2, devicePixelRatio);
+  const w = box.width;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(34 * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(34 * dpr);
+  }
+  const g = canvas.getContext("2d");
+  g.setTransform(canvas.width / w, 0, 0, canvas.height / 34, 0, 0);
+  g.clearRect(0, 0, w, 34);
+  const elapsed = now === null ? 0 : (now - clock) / 1000;
+  const x = age => w - 3 - (age + elapsed) * (w - 6) / 300;
+  // Ease just the drawing tip. Historical samples stay fixed to their time.
+  const target = points.at(-1)[1];
+  const tip = now === null || button.drawnAt == null ? target
+    : target + (button.tip - target) * Math.exp(-(now - button.drawnAt) / 220);
+  button.tip = tip;
+  button.drawnAt = now;
+  if (!button.traceFill) {
+    button.traceColor = getComputedStyle(canvas).color;
+    button.traceFill = g.createLinearGradient(0, 2, 0, 22);
+    button.traceFill.addColorStop(0, button.traceColor);
+    button.traceFill.addColorStop(1, "transparent");
+  }
+  const tone = button.traceColor;
+  g.strokeStyle = tone;
+  g.lineWidth = 1.5;
+  g.beginPath();
+  let px = x(299), py = points[0][1];
+  g.moveTo(0, py);
+  for (const [age, height] of points) {
+    const nx = x(age), ny = age ? height : tip;
+    g.quadraticCurveTo(px, py, (px + nx) / 2, (py + ny) / 2);
+    px = nx;
+    py = ny;
+  }
+  g.lineTo(px, py);
+  g.lineTo(w - 3, tip);
+  g.stroke();
+  g.lineTo(w - 3, 22);
+  g.lineTo(0, 22);
+  g.fillStyle = button.traceFill;
+  g.globalAlpha = 0.26;
+  g.fill();
+  g.globalAlpha = 1;
+  g.fillStyle = tone;
+  g.beginPath();
+  g.arc(w - 3, tip, 2.5, 0, Math.PI * 2);
+  g.fill();
+  for (const [age, radius] of dots) {
+    g.globalAlpha = 1 - 0.45 * Math.min(1, Math.max(0, (age + elapsed - 58) / 4));
+    g.beginPath();
+    g.arc(x(age), 29, radius, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.globalAlpha = 1;
+}
+function drawSenderPlots() {
+  cancelAnimationFrame(senderFrame);
+  const rows = $("liveRows");
+  if (!progress || page !== "monitor" || document.hidden || !rows.firstElementChild?.trace) return;
   const moving = !paused && motionOK.matches;
-  const graph = senderTrace(sender);
-  const prev = button.traceData;
-  if (!moving) button.slide?.cancel();
-  // Equal five-minute totals can hide changes in the individual seconds.
-  if (prev && graph.counts.every((n, i) =>
-    n === prev.counts[i] && graph.rolling[i] === prev.rolling[i]
-  )) return;
-  button.traceData = graph;
-  senderPlot(button.trace, graph);
-  // Follow the newest dot's actual age. A wall-clock tick can fall
-  // between captures without any dots moving to the next bucket.
-  const newest = graph.counts.findIndex(Boolean);
-  const old = prev ? prev.counts.findIndex(Boolean) : -1;
-  const step = newest - old;
-  if (step !== 0) button.slide?.cancel();
-  if (moving && old >= 0 && step > 0 && step <= 10) {
-    button.slide = button.trace.animate(
-      [{ transform: `translateX(${step * 100 / 300}%)` }, { transform: "none" }],
-      1000,
-    );
-  }
+  for (const button of rows.children) senderPlot(button, moving ? document.timeline.currentTime : null);
+  if (moving) senderFrame = requestAnimationFrame(drawSenderPlots);
 }
-let senderPointerX;
+let senderPointerX, senderReadingTimer;
 $("liveRows").addEventListener("pointermove", e => {
   senderPointerX = e.clientX;
   const slot = e.target.closest(".senderTrace");
   if (slot) senderReading(slot);
 });
-$("liveRows").addEventListener("pointerleave", () => { senderPointerX = undefined; });
+$("liveRows").addEventListener("pointerleave", () => {
+  senderPointerX = undefined;
+  clearTimeout(senderReadingTimer);
+});
 function senderReading(slot) {
   const button = slot.closest(".heard");
   const { counts, rolling } = button.traceData;
-  const box = button.trace.getBoundingClientRect();
-  const age = Math.min(299, Math.max(0, Math.round(300 * (box.right - senderPointerX) / box.width)));
+  // Read the fixed time axis, allowing for the 3px plot margins.
+  const box = slot.getBoundingClientRect();
+  const position = Math.min(299, Math.max(0, 300 * (box.right - 3 - senderPointerX) / (box.width - 6)));
+  const age = Math.round(position);
+  // The trace can move several seconds between snapshots. Keep a
+  // stationary pointer over the bucket that's actually passing under it.
+  const elapsed = button.drawnAt == null ? 0 : button.drawnAt - button.traceData.clock;
+  const sample = position - elapsed / 1000;
+  const bucket = Math.round(sample);
+  clearTimeout(senderReadingTimer);
+  if (button.drawnAt != null) {
+    senderReadingTimer = setTimeout(() => {
+      if (slot.matches(":hover")) senderReading(slot);
+    }, 10 + (sample - bucket + 0.5) * 1000);
+  }
   const unit = button.dataset.audio === "tx" ? "packets" : button.dataset.audio ? "ACKs" : "frames";
-  slot.title = `${age} s ago · ${counts[age]} ${unit} captured · ${rolling[age]} in the trailing 60 s`;
+  slot.title = counts[bucket] == null
+    ? `${age} s ago · No reading yet`
+    : `${age} s ago · ${counts[bucket]} ${unit} captured · ${rolling[bucket]} in the trailing 60 s`;
 }
 function paintSenders(d) {
   drawLiveClassic(d.now);
+  const offset = d.now - document.timeline.currentTime;
+  if (senderEpoch == null || Math.abs(offset - senderEpoch) > 30000) senderEpoch = offset;
+  const clock = Math.floor(d.now / 1000) * 1000 - senderEpoch;
   const list = rankLive(d.senders, d.audio),
     rows = $("liveRows");
   const total = list.reduce((sum, r) => sum + (r.audio ? 0 : r.count), 0);
@@ -2749,9 +2800,9 @@ function paintSenders(d) {
         .join("\n");
     if (!button.trace) {
       button.innerHTML = `<span class="who"></span>
-        <span class="senderTrace" aria-hidden="true"><svg viewBox="0 0 300 34" preserveAspectRatio="none"></svg></span>
+        <span class="senderTrace" aria-hidden="true"><canvas></canvas></span>
         <span class="frameCount"></span><span class="seen"></span>`;
-      button.trace = button.querySelector(".senderTrace svg");
+      button.trace = button.querySelector(".senderTrace canvas");
     }
     const who = `<i class="protocol" aria-hidden="true">${svg(glyph)}</i><span class="identity">${title}<small class="summaryLine">${esc(subtitle)}</small><span class="fullDetail">${wifiSummary(r)}<small>${details}</small></span></span>`;
     if (button.identityMarkup !== who) {
@@ -2764,11 +2815,13 @@ function paintSenders(d) {
       button.countMarkup = count;
     }
     button.lastElementChild.textContent = time;
-    updateSenderTrace(button, r);
+    button.traceData = senderTrace(r);
+    button.traceData.clock = clock;
     if (rows.children[i] !== button)
       rows.insertBefore(button, rows.children[i] || null);
   });
   for (const b of buttons.values()) b.remove();
+  drawSenderPlots();
   if (senderPointerX !== undefined) {
     const slot = rows.querySelector(".senderTrace:hover");
     if (slot) senderReading(slot);
@@ -5183,6 +5236,7 @@ function refreshDevices() {
     });
 }
 // Sender count, wrapped labels and panel layout can change without a window resize.
+new ResizeObserver(drawSenderPlots).observe($("liveRows"));
 const plotObserver = new ResizeObserver(() => draw());
 plotObserver.observe($("spectrum"));
 plotObserver.observe($("waterfall"));

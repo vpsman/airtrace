@@ -456,10 +456,10 @@ test("Live senders combines five minutes of captures with a rolling minute and r
   await p.waitForSelector(".rx");
   await p.evaluate(() => {
     const start = Math.floor(Date.now() / 1000) * 1000;
-    window.sample = (ms, count, gap = 0, age = 10 + Math.floor(ms / 1000), last = ms - ms % 1000 - age * 1000) => {
+    window.sample = (ms, count, gap = 0, age = 10 + Math.floor(ms / 1000)) => {
       const sender = {
         id: "02:12:34:56:78:9A", channel: 0, mhz: 2402, count,
-        last: start + last,
+        last: start + ms - ms % 1000 - age * 1000,
         history: count ? [[age, count]] : [],
       };
       if (gap) {
@@ -473,9 +473,9 @@ test("Live senders combines five minutes of captures with a rolling minute and r
     };
     sample(0, 9, 289);
   });
-  const plot = p.locator("#liveRows .senderTrace svg");
-  const dots = () => plot.locator(".captures").evaluateAll(paths =>
-    paths.flatMap(path => [...path.getAttribute("d").matchAll(/M(\d+) /g)].map(m => Number(m[1]))).sort((a,b) => a-b));
+  const plot = p.locator("#liveRows .senderTrace canvas");
+  const dots = () => plot.evaluate(canvas =>
+    canvas.closest(".heard").traceData.dots.map(([age]) => 300 - age));
   assert.deepEqual(await dots(), [1, 290]);
   assert.equal(await p.innerText("#liveRows .frameCount"), "18");
   assert.match(await p.innerText("#liveTotal"), /18 frames in 300 s/);
@@ -486,37 +486,57 @@ test("Live senders combines five minutes of captures with a rolling minute and r
     });
     return [rolling[0], rolling[1], rolling[60], rolling[239], rolling[240], rolling[299]];
   }), [5, 7, 4, 0, 8, 10]);
-  assert.equal(await plot.evaluate((svg) => {
-    sample(1000, 9);
-    const [slide] = svg.getAnimations();
-    sample(1250, 10);
-    return !!slide && svg.isConnected && svg.getAnimations()[0] === slide;
-  }), true, "A sub-second count update keeps the trace gliding");
+  await p.evaluate(() => { sample(1000, 9); sample(1250, 10); });
   assert.equal(await p.innerText("#liveRows .frameCount"), "10");
   const slot = p.locator("#liveRows .senderTrace");
   await slot.hover({ position: { x: (await slot.boundingBox()).width * 0.98, y: 15 } });
   assert.match(await slot.getAttribute("title"), /10 in the trailing 60 s/);
   await p.evaluate(() => sample(1300, 11));
   assert.match(await slot.getAttribute("title"), /11 in the trailing 60 s/, "A stationary pointer keeps a live reading");
-  assert.deepEqual(await plot.evaluate(svg => {
-    sample(1400, 10, 0, 0, 1400);
-    sample(2000, 10, 0, 0, 1400);
-    const before = svg.getAnimations().length;
-    sample(2400, 10, 0, 1, 1400);
-    return [before, svg.getAnimations().length];
-  }), [0, 1], "A sparse capture glides only when its age bucket advances");
-  await p.evaluate(() => sample(2500, 10, 0, 59));
+  // Capture the actual drawing coordinates across an idle gap and
+  // uneven updates, including a new dot and a ten-second refresh.
+  assert(await plot.evaluate(async canvas => {
+    const g = canvas.getContext("2d"), arc = g.arc;
+    let x;
+    g.arc = function(cx, cy, ...args) {
+      if (cy === 29 && (x == null || cx < x)) x = cx;
+      return arc.call(this, cx, cy, ...args);
+    };
+    const frame = () => new Promise(requestAnimationFrame);
+    try {
+      const start = await frame();
+      const first = x;
+      let prev = x;
+      const speed = (canvas.getBoundingClientRect().width - 6) / 300000;
+      for (;;) {
+        x = null;
+        const time = await frame();
+        if (x == null || x >= prev || Math.abs(first - x - (time - start) * speed) > 0.01) return false;
+        prev = x;
+        if (time - start >= 1250) break;
+      }
+      for (const [ms, age, gap] of [[2000, 12, 0], [3000, 0, 13], [3250, 0, 13], [13000, 10, 13]]) {
+        x = null;
+        sample(ms, 11, gap, age);
+        if (x == null || Math.abs(x - prev) > 0.01) return false;
+      }
+      return true;
+    } finally {
+      g.arc = arc;
+    }
+  }), "A retained dot scrolls at a constant speed across uneven snapshots");
+  await p.evaluate(() => sample(13500, 10, 0, 59));
   assert.deepEqual(await dots(), [241]);
-  await p.evaluate(() => sample(2750, 10, 0, 60));
+  await p.evaluate(() => sample(14000, 10, 0, 60));
   assert.deepEqual(await dots(), [240], "A flat total does not hide a bucket change");
-  assert.equal(await plot.evaluate(svg => svg.closest(".heard").traceData.rolling[0]), 0);
+  assert.equal(await plot.evaluate(c => c.closest(".heard").traceData.rolling[0]), 0);
   await p.evaluate(() => freeze());
-  assert.equal(await plot.evaluate(svg => svg.getAnimations().length), 0);
+  assert.equal(await plot.evaluate(c => c.closest(".heard").drawnAt), null);
   assert.deepEqual(await dots(), [240]);
   await p.emulateMedia({ reducedMotion: "reduce" });
   await p.evaluate(() => resume());
-  await p.evaluate(() => { sample(2800, 9); sample(3000, 9, 10); });
-  assert.equal(await plot.evaluate(svg => svg.getAnimations().length), 0);
+  await p.evaluate(() => { sample(15000, 9, 0, 12); sample(16000, 9, 10, 13); });
+  assert.equal(await plot.evaluate(c => c.closest(".heard").drawnAt), null);
   assert.deepEqual(await dots(), [277, 287]);
   assert.equal(await p.innerText("#liveRows .frameCount"), "18");
   await p.evaluate(() => sample(61000, 9));
@@ -524,14 +544,18 @@ test("Live senders combines five minutes of captures with a rolling minute and r
   assert.equal(await p.innerText("#liveRows .frameCount"), "9");
   await p.evaluate(() => sample(300000, 0));
   assert.deepEqual(await dots(), []);
-  assert.equal(await plot.evaluate(svg => {
-    const data = { counts: Array(300).fill(0), rolling: Array(300).fill(20) };
-    senderPlot(svg, data);
-    const before = svg.querySelector(".trend").getAttribute("d");
-    data.rolling[42] = 0;
-    senderPlot(svg, data);
-    return svg.querySelector(".trend").getAttribute("d") !== before;
-  }), true, "A one-second dip stays visible");
+  assert(await plot.evaluate(canvas => {
+    const button = canvas.closest(".heard");
+    button.traceData = senderTrace({ history: [[10, 5]] });
+    senderPlot(button, null);
+    const g = canvas.getContext("2d");
+    const y = Math.floor(17 * canvas.height / 34);
+    return !g.getImageData(0, 0, Math.floor(canvas.width * 0.94), y).data.some(Boolean);
+  }), "The trace is flat before a sparse burst");
+  assert(await p.evaluate(() => {
+    const { points } = senderTrace({ history: [[41, 20], [102, 20]] });
+    return points.some(([age, y]) => age === 42 && y === 20);
+  }), "A one-second dip stays visible");
 });
 
 test("Monitor sizing, paging, focus, responsive layout, saved settings and playback", async (t) => {

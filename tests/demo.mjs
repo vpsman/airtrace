@@ -48,6 +48,13 @@ try {
     const start = await p.evaluate(() => progress.now);
     assert.equal(await p.inputValue("#liveInterval"), "250");
     await p.waitForFunction((t) => progress.now > t + 500, start);
+    assert(await p.evaluate(() => {
+      const { audio, now } = progress;
+      const complete = audio.history.filter((_, i) => audio.at - (i + 1) * 2000 >= now - 300000);
+      return audio.history.length === 150 && audio.ms === complete.length * 2000 &&
+        audio.tx === complete.reduce((sum, [, tx]) => sum + tx, 0) &&
+        audio.ack === complete.reduce((sum, [, , ack]) => sum + ack, 0);
+    }), "Monitor plots completion dots but counts only full audio intervals");
     await p.evaluate(() => {
       progress.radios.forEach((r, i) => {
         if (!r.scanning) return;

@@ -1325,7 +1325,7 @@ body:has(#monitor.senderFocus:not([hidden])) :is(#range, #wifiWidth) {
   #monitor:has(#airNow:not([hidden])) .plot {
     flex: 1 0 clamp(170px, calc(50vh - 238px), 250px);
   }
-  #monitor:has(#airNow:not([hidden])) canvas {
+  #monitor:has(#airNow:not([hidden])) .plot canvas {
     position: absolute;
     inset: 0 14px 0 9px;
     width: calc(100% - 23px);
@@ -1587,37 +1587,10 @@ body:has(#monitor.senderFocus:not([hidden])) :is(#range, #wifiWidth) {
     repeating-linear-gradient(to left, transparent 0 calc(20% - 1px), #283340 0 20%) 0 3px / 100% 18px no-repeat,
     linear-gradient(#2b3646, #2b3646) 0 29px / 100% 1px no-repeat;
 }
-.senderTrace::after {
-  content: "";
-  position: absolute;
-  top: var(--edge);
-  right: 3px;
-  transform: translate(50%, -50%);
-  height: 5px;
-  width: 5px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.senderTrace svg {
-  margin-inline: 3px;
-  width: calc(100% - 6px);
+.senderTrace canvas {
   height: 34px;
-  overflow: visible;
   pointer-events: none;
 }
-.senderTrace path {
-  vector-effect: non-scaling-stroke;
-  stroke: currentColor;
-  fill: none;
-}
-.senderTrace .trend {stroke-width: 1.5}
-.senderTrace .area {
-  stroke: none;
-  fill: currentColor;
-  opacity: .18;
-  mask-image: linear-gradient(black, transparent 66%);
-}
-.senderTrace .captures {stroke-linecap: round}
 @media (max-width: 999px) {
   #monitor:has(#airNow:not([hidden])) #spectrum {
     height: clamp(175px, 23vh, 230px);

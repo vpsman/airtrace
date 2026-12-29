@@ -390,11 +390,11 @@ pub fn collect_channels(
             anyhow::anyhow!("Wi-Fi ch {ch} · {e}{hint}")
         })?;
         let mut live = a.live.lock().unwrap();
-        while live.wifi.len() >= 512
+        while live.wifi.len() >= 6 * 512
             || live
                 .wifi
                 .front()
-                .is_some_and(|x| x.at + live::TRACE_MS < w.at)
+                .is_some_and(|x| x.at + u64::from(x.ms) + live::TRACE_MS <= w.at)
         {
             // Capacity eviction can precede normal expiry.
             let removed = live.wifi.pop_front().unwrap();
@@ -552,7 +552,9 @@ pub fn summarize<'a>(
                 if monitor && age < live::TRACE_MS {
                     // Never use an earlier window for the name, channel or count.
                     let v = totals.entry((r.ap, &r.id)).or_default();
-                    *v.prior.entry(age / 1000).or_default() += r.data as u64 + r.beacons as u64;
+                    *v.prior
+                        .entry(live::activity_bucket(t, last, activity_ms))
+                        .or_default() += r.data as u64 + r.beacons as u64;
                 }
                 continue;
             }
@@ -575,7 +577,9 @@ pub fn summarize<'a>(
             v.windows += 1;
             *v.channels.entry(w.ch).or_default() += count;
             if live {
-                *v.history.entry(age / 1000).or_default() += count;
+                *v.history
+                    .entry(live::activity_bucket(t, last, activity_ms))
+                    .or_default() += count;
             }
         }
     }

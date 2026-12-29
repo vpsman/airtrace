@@ -12,6 +12,17 @@ pub const ACTIVITY_MS: u64 = 60_000;
 pub const TRACE_MS: u64 = SENDER_MS + ACTIVITY_MS;
 const MESH_MS: u64 = 86_400_000;
 
+// Monitor scrolls every dot together on clock seconds. Window membership
+// still uses exact timestamps, so fold partial left edges into the last bin.
+pub fn activity_bucket(t: u64, at: u64, activity_ms: u64) -> u64 {
+    let age = t.saturating_sub(at);
+    if activity_ms != SENDER_MS {
+        return age / 1000;
+    }
+    let end = if age < SENDER_MS { SENDER_MS } else { TRACE_MS };
+    (t / 1000).saturating_sub(at / 1000).min(end / 1000 - 1)
+}
+
 // Keep one timestamp per short address and per attempted hop, independently
 // of the small frame buffer used for activity. Keys include channel and PAN.
 #[derive(Default)]
@@ -222,7 +233,7 @@ impl Live {
             }
             if t - w.at >= SENDER_MS {
                 if activity_ms == SENDER_MS && t - w.at < TRACE_MS {
-                    prior.push([(t - w.at) / 1000, w.tx, w.ack]);
+                    prior.push([activity_bucket(t, w.at, activity_ms), w.tx, w.ack]);
                 }
                 continue;
             }
@@ -239,7 +250,7 @@ impl Live {
             // Monitor keeps the completion dot until it moves into prior,
             // even when the interval has just left the whole-interval total.
             if complete || activity_ms == SENDER_MS {
-                history.push([(t - w.at) / 1000, w.tx, w.ack]);
+                history.push([activity_bucket(t, w.at, activity_ms), w.tx, w.ack]);
             }
         }
         let Some(at) = latest else {
@@ -255,7 +266,13 @@ impl Live {
 
     pub fn seen(&mut self, at: u64, mhz: u16, id: &str, meta: Option<String>, peer: Option<u16>) {
         self.mesh.observe(mhz, id, at, peer);
-        if self.heard.len() >= 8192 {
+        // Keep the same per-minute headroom for all six minutes of the trace.
+        while self.heard.len() >= 6 * 8192
+            || self
+                .heard
+                .front()
+                .is_some_and(|h| at.saturating_sub(h.at) >= TRACE_MS)
+        {
             self.heard.pop_front();
         }
         self.heard.push_back(Seen {
@@ -279,13 +296,14 @@ impl Live {
                 11 + (h.mhz - 2405) / 5
             };
             let v = senders.entry((channel, &h.id)).or_default();
+            let bucket = activity_bucket(t, h.at, activity_ms);
             if age >= SENDER_MS {
-                *v.prior.entry(age / 1000).or_default() += 1;
+                *v.prior.entry(bucket).or_default() += 1;
                 continue;
             }
             if age < activity_ms {
                 v.count += 1;
-                *v.history.entry(age / 1000).or_default() += 1;
+                *v.history.entry(bucket).or_default() += 1;
             }
             if h.at >= v.last {
                 v.last = h.at;
@@ -575,6 +593,26 @@ mod tests {
             .get("peers")
             .is_none());
     }
+    #[test]
+    fn monitor_groups_by_clock_second_but_expires_each_capture_at_five_minutes() {
+        let mut live = Live::default();
+        for at in [1100, 1650, 10_500] {
+            live.seen(at, 2402, "02:00:00:00:00:01", None, None);
+        }
+        for now in [11_250, 11_750] {
+            let rows = live.senders(now, false, SENDER_MS);
+            assert_eq!(rows[0]["history"], json!([[1, 1], [10, 2]]));
+        }
+        let rows = live.senders(301_250, false, SENDER_MS);
+        assert_eq!(rows[0]["count"], 2);
+        assert_eq!(rows[0]["history"], json!([[291, 1], [299, 1]]));
+        assert_eq!(rows[0]["prior"], json!([[300, 1]]));
+        assert_eq!(
+            live.senders(11_250, false, ACTIVITY_MS)[0]["history"],
+            json!([[0, 1], [9, 1], [10, 1]])
+        );
+    }
+
     #[test]
     fn quiet_senders_keep_their_identity_but_only_count_the_last_minute() {
         let mut live = Live::default();

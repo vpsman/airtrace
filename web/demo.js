@@ -122,14 +122,16 @@ function createDemo() {
       return [i * 2 + Math.floor((now - at) / 1000), 730 + [0, 2, 8][n % 3], 590 + (n % 15) * 2];
     };
     const history = Array.from({ length: 30 * historyMinutes }, (_, i) => interval(i));
-    const total = (k) => history.reduce((sum, h) => sum + h[k], 0) * (minutes / historyMinutes);
+    // Monitor plots every completion but only counts whole intervals.
+    const complete = historyMinutes === 5 && at < now ? history.slice(0, -1) : history;
+    const total = (k) => complete.reduce((sum, h) => sum + h[k], 0) * (minutes / historyMinutes);
     const audio = {
       at,
       last_ack: at,
       history,
       prior: historyMinutes === 5 ? Array.from({ length: 30 }, (_, i) => interval(i + 150)) : [],
       fresh: true,
-      ms: 60000 * minutes,
+      ms: 2000 * complete.length * (minutes / historyMinutes),
       tx: total(1),
       ack: total(2),
     };
