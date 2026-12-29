@@ -729,14 +729,15 @@ try {
     resetRoamingOwner();
   });
   // A near-total share must stay distinct from a sole sender's 100%.
-  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
+  const clientReport = {
     start: now - 3600000, now, size: 1, step: 3600000, networks: {}, wifi_dropped: 1,
     coverage: [{ band: "wifi", channel: 1, ms: [60000] }],
     senders: [1999, 1].map((count, i) => ({
       band: "wifi", wifi: "client", id: "02:00:00:00:00:0" + (i + 1), channel: 1,
       count, us: null, ms: 60000, last: now, series: [[count, 0]],
     })),
-  } }));
+  };
+  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: clientReport }));
   await p.click('[data-days="7"]');
   await p.waitForSelector('.airWinner b:text("1,999 frames")');
   assert.equal(await p.innerText(".airRing strong"), ">99.9%");
@@ -745,7 +746,14 @@ try {
   assert(await p.isHidden("#airReport"));
   assert.equal(await p.innerText("#airMessage"), "No frames recorded from Wi-Fi APs in this period.");
   assert.match(await p.innerText("#airWifi"), /^Across all Wi-Fi, receiver limits dropped 1 frame\./);
+  // With no senders, the warning identifies Wi-Fi in All radios.
+  clientReport.senders = [];
+  await p.reload();
+  await p.waitForSelector("#airWifi");
+  assert.equal(await p.inputValue("#airBand"), "");
+  assert.match(await p.innerText("#airWifi"), /^Across all Wi-Fi, receiver limits dropped 1 frame\./);
   await p.selectOption("#airBand", "wifi");
+  assert.match(await p.innerText("#airWifi"), /^Receiver limits dropped 1 frame\./);
   // The server can indicate a broadcast without sending its name to the tab.
   let reportNow = now, start = now - 4 * 3600000, ahead = 0, swapLeader = false;
   await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
