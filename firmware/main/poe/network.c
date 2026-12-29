@@ -10,6 +10,7 @@
 #include "esp_eth.h"
 #include "esp_eth_mac_w5500.h"
 #include "esp_eth_phy_w5500.h"
+#include "esp_heap_caps.h"
 #include "esp_event.h"
 #include "esp_timer.h"
 #include "esp_log.h"
@@ -22,7 +23,7 @@ static const char *TAG = "sdr-poe";
 static SemaphoreHandle_t poe_radio_lock;
 static atomic_bool pause_requested;
 
-atomic_uint poe_batches, poe_errors, poe_wifi_reused;
+atomic_uint poe_batches, poe_errors, poe_wifi_reused, poe_pair_backlog;
 
 static void got_ip(void *arg, esp_event_base_t event, int32_t id, void *data) {
     ip_event_got_ip_t *ip = data;
@@ -150,6 +151,11 @@ static bool commands(int fd, receiver_t *rx) {
         }
         if (rx->cmd[0] >= 0xe2 && rx->cmd[0] <= 0xe6)
             return wifi_command(rx, value);
+        if (rx->cmd[0] == 0xe9) {
+            if (value < 2406 || value > 2476) return false;
+            rx->hz = value * 1000000u;
+            rx->rate = 2000000;
+        }
         if (rx->cmd[0] == 0xe1 && value >= 2402 && value <= 2480) {
             rx->hz = value * 1000000u;
             rx->rate = 4000000;
@@ -191,20 +197,44 @@ static bool send_bytes_bounded(int fd, const uint8_t *header, size_t length) {
     return true;
 }
 
-static bool send_header(int fd, uint32_t phase_mhz) {
+static bool send_header(int fd, uint32_t phase_mhz, bool paired) {
     uint8_t header[12] = {'R','T','L','0'};
     if (phase_mhz) {
-        memcpy(header, "AT-PHS4!", 8);
+        memcpy(header, paired ? "AT-PAIR1" : "AT-PHS4!", 8);
         uint32_t mhz = htonl(phase_mhz);
         memcpy(header+8, &mhz, 4);
     }
     return send_bytes_bounded(fd, header, sizeof(header));
 }
 
-static void serve_receiver(int fd) {
+// The paired stream fills the internal queue in 37 ms. During TCP stalls
+// CPU0 can keep draining it into PSRAM. CPU1 must only touch internal RAM.
+// One 0xe9 request covers 20 ms of settling and 100 ms of listening.
+// Finish the last TCP block so the next tuning marker stays aligned.
+#include "classic.h"
+enum { PAIR_SLOTS = (120 * 625 + IQ_BLOCK_BYTES - 1) / IQ_BLOCK_BYTES };
+typedef uint8_t pair_block_t[IQ_BLOCK_BYTES];
+typedef struct {
+    pair_block_t *blocks;
+    unsigned head, tail;
+    classic_scan_t discovery;
+} pair_queue_t;
+
+static void buffer_pair(pair_queue_t *q) {
+    while (q->head < PAIR_SLOTS) {
+        const uint8_t *block = iq_peek(&poe_iq);
+        if (!block) break;
+        memcpy(q->blocks[q->head++], block, IQ_BLOCK_BYTES);
+        iq_release(&poe_iq);
+    }
+    unsigned used = q->head - q->tail;
+    if (used > atomic_load(&poe_pair_backlog)) atomic_store(&poe_pair_backlog, used);
+}
+
+static void stream_receiver(int fd, pair_queue_t *q) {
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    if (!send_header(fd, 0)) return;
+    if (!send_header(fd, 0, false)) return;
     receiver_t rx = {.hz = 2412000000u, .rate = 250000};
     uint32_t hz = 0, rate = 0;
     size_t offset = 0;
@@ -244,7 +274,7 @@ static void serve_receiver(int fd) {
                     if (!read_bounded(fd, rx.cmd, sizeof(rx.cmd))) return;
                     uint32_t value;
                     memcpy(&value, rx.cmd + 1, sizeof(value));
-                    if (!wifi_command(&rx, ntohl(value)) || (i && !send_header(fd, 0))) return;
+                    if (!wifi_command(&rx, ntohl(value)) || (i && !send_header(fd, 0, false))) return;
                 }
                 // The producer is stopped. The v2 report can span several idle slots.
                 uint8_t *out = (uint8_t *)&poe_iq.block;
@@ -263,7 +293,16 @@ static void serve_receiver(int fd) {
         if (!offset && (rx.hz != hz || rx.rate != rate)) {
             if (active) poe_radio_stop();
             active = false;
-            if (rx.rate == 4000000 && !send_header(fd, rx.hz / 1000000u)) break;
+            // Only whole, unsent blocks from the previous tuning remain.
+            q->head = q->tail = 0;
+            q->discovery = (classic_scan_t){0};
+            if (rx.rate == 2000000 && !q->blocks) {
+                q->blocks = heap_caps_malloc(PAIR_SLOTS * sizeof(pair_block_t),
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (!q->blocks) break;
+            }
+            if (rx.rate >= 2000000 &&
+                !send_header(fd, rx.hz / 1000000u, rx.rate == 2000000)) break;
             hz = rx.hz;
             rate = rx.rate;
             active = poe_radio_start(hz, rate);
@@ -272,14 +311,30 @@ static void serve_receiver(int fd) {
                 break;
             }
         }
-        const uint8_t *data = iq_peek(&poe_iq);
+        bool paired = rate == 2000000;
+        if (paired && active) {
+            unsigned previous = q->head;
+            buffer_pair(q);
+            if (q->head == PAIR_SLOTS) {
+                poe_radio_stop();
+                active = false;
+            }
+            // The transmit buffer retains sent blocks through the visit.
+            // Scan new data before its last block can leave the queue.
+            _Static_assert(PAIR_SLOTS * IQ_BLOCK_BYTES == 76320, "pair layout");
+            if (q->head != previous)
+                classic_feed(&q->discovery, (uint8_t *)q->blocks, q->head * IQ_BLOCK_BYTES);
+        }
+        const uint8_t *data = paired ? (q->tail == q->head ? NULL : q->blocks[q->tail])
+                                     : iq_peek(&poe_iq);
         if (data) {
             int n = send(fd, data + offset, IQ_BLOCK_BYTES - offset, MSG_DONTWAIT);
             if (n > 0) {
                 progress = esp_timer_get_time();
                 offset += n;
                 if (offset == IQ_BLOCK_BYTES) {
-                    iq_release(&poe_iq);
+                    if (paired) q->tail++;
+                    else iq_release(&poe_iq);
                     offset = 0;
                     poe_batches++;
                 }
@@ -290,6 +345,12 @@ static void serve_receiver(int fd) {
         vTaskDelay(1);
     }
     if (active) poe_radio_stop();
+}
+
+static void serve_receiver(int fd) {
+    pair_queue_t queue = {0};
+    stream_receiver(fd, &queue);
+    free(queue.blocks);
 }
 
 void poe_main(void) {

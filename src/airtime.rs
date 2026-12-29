@@ -101,20 +101,34 @@ impl<'a> Sample<'a> {
 }
 
 pub fn record_listen(db: &Connection, w: &talkers::Window) -> Result<()> {
-    let ble = matches!(w.mhz, 2402 | 2426 | 2480)
+    let classic = w
+        .bluetooth
+        .as_ref()
+        .map(|_| Sample::new(db, w.at, "classic", 0, w.ms))
+        .transpose()?;
+    let ble = w
+        .heard_ble_band()
         .then(|| Sample::new(db, w.at, "ble", 0, w.ms))
         .transpose()?;
-    let zigbee = ((2405..=2480).contains(&w.mhz)
+    let zigbee = (!w.bluetooth_only
+        && (2405..=2480).contains(&w.mhz)
         && w.mhz.is_multiple_of(5)
         && (w.mhz != 2480 || w.channel26.unwrap_or(w.ms > 500)))
     .then(|| Sample::new(db, w.at, "zigbee", (w.mhz - 2405) / 5 + 11, w.ms))
     .transpose()?;
     for (id, &(n, last)) in &w.counts {
-        let sample = if id.contains(':') { &ble } else { &zigbee };
+        let address = id.strip_prefix(decode::bluetooth::CLASSIC_PREFIX);
+        let sample = if address.is_some() {
+            &classic
+        } else if id.contains(':') {
+            &ble
+        } else {
+            &zigbee
+        };
         if let Some(sample) = sample {
             sample.add(
                 "",
-                id,
+                address.unwrap_or(id),
                 n as u64,
                 w.airtime_us.get(id).copied().unwrap_or(0),
                 last,
@@ -275,7 +289,7 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         let band: String = r.get(1)?;
         let ch: u16 = r.get(2)?;
         let enabled = match band.as_str() {
-            "ble" => cfg.talkers.is_some(),
+            "ble" | "classic" => cfg.talkers.is_some(),
             "zigbee" => cfg
                 .talkers
                 .as_ref()

@@ -115,23 +115,39 @@ impl Store {
                 Ok(json!({"ms":ms,"tx":tx,"ack":ack,"at":at,"last_ack":last_ack,"fresh":before.saturating_sub(at)<10000}))
             })?)
     }
+    #[cfg(test)]
     pub fn save_listen(&mut self, w: &talkers::Window) -> Result<()> {
-        // Independent receivers can start in the same millisecond. Keep
-        // the true sample time in the payload and disambiguate only the key.
-        let data = serde_json::to_string(w)?;
-        let mut key = w.at;
+        self.save_listens(std::slice::from_ref(w))
+    }
+    pub fn save_listens(&mut self, windows: &[talkers::Window]) -> Result<()> {
+        // Simultaneously sampled frequencies must survive or fail together.
         let tx = self.0.transaction()?;
-        while tx.execute(
-            "INSERT INTO listens VALUES(?,?) ON CONFLICT(t) DO NOTHING",
-            params![key, data],
-        )? == 0
-        {
-            key += 1;
+        for w in windows {
+            // Independent receivers can start in the same millisecond. Keep
+            // the true sample time in the payload and disambiguate only the key.
+            let data = serde_json::to_string(w)?;
+            let mut key = w.at;
+            while tx.execute(
+                "INSERT INTO listens VALUES(?,?) ON CONFLICT(t) DO NOTHING",
+                params![key, data],
+            )? == 0
+            {
+                key += 1;
+            }
+            airtime::record_listen(&tx, w)?;
         }
-        airtime::record_listen(&tx, w)?;
         tx.commit()?;
         Ok(())
     }
+    // Reuse retained, verified FHS identities. Empty IDs are coverage rows.
+    pub fn classic_known(&self, cutoff: u64) -> Result<std::collections::BTreeMap<String, u64>> {
+        let mut stmt = self.0.prepare(
+            "SELECT id, max(last) FROM airtime WHERE band='classic' AND id<>'' AND last>=? GROUP BY id"
+        )?;
+        let rows = stmt.query_map([cutoff], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn listens(&self, after: u64) -> Result<Vec<talkers::Window>> {
         let mut items = vec![];
         self.visit_listens(after, |w| items.push(w))?;

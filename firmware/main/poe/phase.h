@@ -10,8 +10,10 @@ typedef struct {
 } phase_state_t;
 static phase_state_t phase;
 static bool phase_mode;
+#include "phase_pair.h"
 
 static inline __attribute__((always_inline)) void phase_block(const uint32_t *p) {
+    if (pair_mode) { phase_pair_block(p); return; }
     unsigned bits = 0;
     int a=phase.i[0], b=phase.q[0], c=phase.i[1], d=phase.q[1];
     int x=phase.i[2], y=phase.q[2];

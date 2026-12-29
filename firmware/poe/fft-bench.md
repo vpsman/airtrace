@@ -305,3 +305,7 @@ the nearest of nine centres from 2406 through 2478 MHz at 9 MHz spacing.
 It masks the central ±250 kHz and frequencies beyond ±9.5 MHz, leaving a margin
 for the FFT cell width. Five or six contiguous 20 MHz views would leave
 centre gaps with that mask. The overlap test rejects uncovered output bins.
+
+### Phase-to-FFT transitions
+
+During the passive discovery rollout, trial firmware reported incomplete ADC writes at the start of a wideband sweep. The final build reads back the bank selection before arming each dump and waits at least 6,384 CPU cycles from trigger before releasing the bank. At 240 MHz this allows 25.6 µs for 1,024 samples at 40 MS/s plus 1 µs for the final writes. The sentinel test, timeout and retry limits remain in effect. Both receivers subsequently completed the two nine-centre sweeps in the [combined trial](bluetooth-pairs.md#passive-discovery-trial).

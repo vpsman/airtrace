@@ -22,6 +22,7 @@ void poe_resume(void);
 extern iq_queue_t poe_iq;
 extern atomic_uint poe_batches, poe_errors, poe_wifi_reused, poe_overflows, poe_bank_error, poe_peak_cycles;
 extern atomic_bool poe_streaming;
+extern atomic_uint poe_pair_backlog;
 #ifdef AIRTRACE_WIDEBAND
 extern atomic_uint fft_incomplete, fft_timeouts, fft_reports, fft_last_error;
 #endif

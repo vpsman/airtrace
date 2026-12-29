@@ -58,6 +58,8 @@ static IRAM_ATTR unsigned fft_capture(uint32_t saved) {
             REG_WRITE(DUMP_CTRL_REG, 0);
             REG_WRITE(DUMP_CONFIG_REG, DUMP_CONFIG_IQ);
             select_banks(saved, 4u);
+            // Complete the bank ownership change before arming the dump.
+            (void)REG_READ(DUMP_BANK_SELECT_REG);
             REG_WRITE(DUMP_CTRL_REG, ctrl);
             trigger = esp_cpu_get_cycle_count();
             REG_WRITE(DUMP_CTRL_REG, ctrl | (1u << 19));
@@ -67,6 +69,11 @@ static IRAM_ATTR unsigned fft_capture(uint32_t saved) {
             if (n >= 2 && !attempt) fft_accumulate(stats, n - 2);
             while (!(REG_READ(DUMP_CTRL_REG) & (1u << 18)) &&
                    esp_cpu_get_cycle_count() - trigger < 240000u) {}
+            // Even if DONE is already asserted after a mode transition,
+            // keep the bank selected for at least 1024 samples at 40 MS/s
+            // plus a microsecond for the final writes. Still verify every
+            // sentinel and retain the existing retry and deadline limits.
+            while (esp_cpu_get_cycle_count() - trigger < 6u * FFT_BINS + 240u) {}
             bool done = REG_READ(DUMP_CTRL_REG) & (1u << 18);
             REG_WRITE(DUMP_CTRL_REG, 0);
             REG_WRITE(DUMP_BANK_SELECT_REG, saved);

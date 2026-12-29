@@ -64,7 +64,7 @@ try {
       });
     });
     await p.click("#pause");
-    for (const group of ["ble", "wifi", "audio", "zigbee", "matched", "wifiLinked"]) {
+    for (const group of ["ble", "classic", "wifi", "audio", "zigbee", "matched", "wifiLinked"]) {
       await p.selectOption("#liveGroup", group);
       assert(await p.isVisible("#liveRows .heard"), group);
     }

@@ -2840,3 +2840,33 @@ details[open] .airChevron {transform:rotate(90deg)}
   .airClientValue {grid-row:1;grid-column:3}
   .airClients .airPattern {grid-row:3;grid-column:2/-1}
 }
+
+.bandTrack.classic, .heard.classic { --tone: #67d4f7; }
+#bluetoothHint { padding-block: 0; color: var(--mint); }
+.btSample { grid-column: 1 / -1; margin-top: -6px; color: var(--muted); }
+#bluetoothStats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  gap: 10px;
+  padding: 12px 20px 0;
+}
+#bluetoothStats button { display: grid; justify-content: start; text-align: left; }
+#bluetoothStats small { color: var(--muted); line-height: 1.5; }
+#bluetoothStats > small { grid-column: 1 / -1; }
+
+#liveClassic, #classicDiscovery {
+  margin: 10px 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+#liveClassic .row {justify-content: space-between; flex-wrap: wrap}
+#classicDiscovery summary {cursor: pointer}
+#classicDiscovery p, .classicList small {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+#classicDiscovery a, #classicDiscovery code {color: #67d4f7}
+.classicList {max-height: 17rem; overflow: auto; overflow-wrap: anywhere}
+.classicList > div {display: grid; gap: 3px; padding: 8px 0}
+.classicList b {font-size: 13px; font-weight: 600}

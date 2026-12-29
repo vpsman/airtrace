@@ -74,6 +74,7 @@ function createDemo() {
     { activity: 8, id: "DE:00:00:00:00:04", frameUs: 192, channel: 0, mhz: 2402 },
     { activity: 14, id: "02:00:00:00:00:06", wifi: "client", channel: 6, mhz: 2437 },
     { activity: 4, id: "02:00:00:00:00:07", wifi: "client", channel: 1, mhz: 2412 },
+    { activity: 3, id: "DE:00:00:00:00:05", frameUs: 366, band: "classic", channel: 0, mhz: 2419 },
   ];
   // Seed each second independently so activity bars scroll with the clock.
   function traffic(now, minutes = 1) {
@@ -105,7 +106,7 @@ function createDemo() {
         last,
         count,
         windows,
-        ms: (station.wifi ? 10000 : station.channel ? 30000 : 15000) * minutes,
+        ms: (station.wifi ? 10000 : station.channel ? 30000 : station.band === "classic" ? 22600 : 15000) * minutes,
         data: count - beacons,
         beacons,
         retries: Math.floor(count / 23),
@@ -232,8 +233,8 @@ function createDemo() {
       { id: "tx", channel: 0, audio: "tx", activity: 800 },
       { id: "rx", channel: 0, audio: "rx", activity: 690 },
     ];
-    devices.forEach(({ activity, id, channel, wifi, ssid, audio, meta, frameUs = wifi === "ap" ? 1280 : wifi ? 416 : 0 }, i) => {
-      const band = audio ? "audio" : wifi ? "wifi" : channel ? "zigbee" : "ble";
+    devices.forEach(({ activity, id, channel, wifi, ssid, audio, meta, band: radio, frameUs = wifi === "ap" ? 1280 : wifi ? 416 : 0 }, i) => {
+      const band = radio || (audio ? "audio" : wifi ? "wifi" : channel ? "zigbee" : "ble");
       const r = { id, band, channel, wifi, ssid, audio, meta, series: {}, count: 0, us: 0, ms: 0 };
       const sample = { band, channel, ms: Array(size).fill(0) };
       if (!coverage.some((c) => c.band === band && c.channel === channel)) coverage.push(sample);
@@ -308,6 +309,16 @@ function createDemo() {
           latest: now,
           radios: radios(now),
           sampled: [52500 * minutes, 52500 * minutes],
+          bluetooth: Object.fromEntries(Array.from({ length: 79 }, (_, i) => {
+            const primary = [0, 24, 78].includes(i);
+            return [2402 + i, {
+              ms: (primary ? 5000 : 100) * minutes,
+              classic: (i * 7 % 5) * minutes,
+              advertising: primary ? 7 * minutes : 0,
+              requests: primary ? minutes : 0,
+              data: i % 8 === 2 && !primary ? minutes : 0,
+            }];
+          })),
           coverage: {
             2425: 30000 * minutes,
             2475: 30000 * minutes,

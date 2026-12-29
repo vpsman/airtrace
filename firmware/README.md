@@ -87,6 +87,7 @@ The JSON at `/status` includes the following diagnostics.
 | `streaming` | Radio worker active |
 | `batches` | Complete TCP payload blocks submitted since boot |
 | `errors`, `overflows` | Receiver errors and full queues since boot |
+| `pair_backlog` | Peak number of unsent paired blocks in PSRAM since boot, out of 53 per visit |
 | `bank_error` | Latest run result. 0 means no detected fault, 2 late switch, 3 bank timeout, 4–6 invalid sample boundaries or length, 7 output queue full |
 | `peak_cycles` | Maximum work before polling the next switch in this run. The nominal 12,288-pair interval at 16 MS/s gives 184,320 CPU cycles at 240 MHz |
 | `uptime_s`, `reset_reason` | Seconds since boot and ESP-IDF's numeric `esp_reset_reason_t`. A software restart reports 3 |
@@ -138,6 +139,10 @@ The build reporting `phase_msps: 4` adds a receive-only extension for counting f
 At 16 MS/s CPU1 removes the gain bits and forms overlapping eight-sample boxcar sums every four raw samples. The sign of the complex cross product at an eight-sample lag produces a hard frequency decision after correcting the S3 spectrum inversion. Four million decisions per second pack MSB first into 500 kB/s. They discard amplitude information. The consumer must drain this stream just like the 250 kS/s I/Q mode. The first 20 ms are discarded by Airtrace after each switch.
 
 The OTA helper additionally tests three seconds of phase streaming and a return to ordinary I/Q before confirming a trial that reports the extension. This test checks stream health. Airtrace separately checks each decoded frame's checksum.
+
+A second 0xe1 command can retune an open connection. Finish reading the old 1440-byte block and check subsequent block boundaries for the new marker. Request a different frequency or mode to trigger a marker. The collector enables this with `phase_batch = true`.
+
+Firmware with `phase_pairs: 1` also accepts 0xe9 for [experimental two-frequency Bluetooth reception](poe/bluetooth-pairs.md). This works independently of the FFT build option. The OTA phase test covers single-frequency streaming. Run the separate paired hardware check before enabling `phase_pairs = true` in the collector.
 
 ## Airtrace Wi-Fi counters
 

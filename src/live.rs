@@ -96,6 +96,14 @@ pub struct Radio {
     pub tuning: Option<u16>,
     pub window_completed: bool,
     pub survey_channel: u16,
+    pub bluetooth_cursor: usize,
+    pub bluetooth_only: bool,
+    pub paired_mhz: Option<u16>,
+    pub phase_reused: u64,
+    pub phase_retries: u64,
+    pub phase_pairs: u64,
+    pub passive_fhs: u64,
+    pub pair_fallbacks: u64,
     pub error: Option<String>,
     pub wifi_error: Option<String>,
     pub health: Health,
@@ -119,6 +127,8 @@ impl App {
 impl Radio {
     pub fn finish_window(&mut self, success: bool) {
         self.tuning = None;
+        self.paired_mhz = None;
+        self.bluetooth_only = false;
         if success {
             // Even a quiet window confirms the receiver is responding.
             self.window_completed = true;
@@ -131,7 +141,9 @@ impl Radio {
     }
 
     fn status(&self, a: &App, i: usize) -> Value {
-        json!({"start":self.start,"scanning":self.scanning,"tuning":self.tuning,"error":self.error.as_ref().or(self.wifi_error.as_ref()),"wifi_error":self.wifi_error,
+        json!({"start":self.start,"scanning":self.scanning,"tuning":self.tuning,"bluetooth_only":self.bluetooth_only,
+            "paired_mhz":self.paired_mhz,"phase_reused":self.phase_reused,"phase_retries":self.phase_retries,
+            "phase_pairs":self.phase_pairs,"passive_fhs":self.passive_fhs,"pair_fallbacks":self.pair_fallbacks,"error":self.error.as_ref().or(self.wifi_error.as_ref()),"wifi_error":self.wifi_error,
             "receiver":a.cfg.receiver[i].name,"connected":self.health.connected,
             "enabled":a.cfg.talkers.is_some() || a.cfg.wifi.as_ref().is_some_and(|w|w.enabled(&a.cfg.receiver[i]))})
     }
@@ -270,6 +282,10 @@ impl Live {
                     "id":id, "channel":channel, "count":v.count, "last":v.last,
                     "mhz":v.mhz, "meta":v.meta, "history":v.history.iter().collect::<Vec<_>>()
                 });
+                if let Some(address) = id.strip_prefix(decode::bluetooth::CLASSIC_PREFIX) {
+                    row["id"] = json!(address);
+                    row["band"] = json!("classic");
+                }
                 // Only expose destinations independently heard on this PAN and
                 // channel. A sender can outlive any one of its recorded hops.
                 if !v.peers.is_empty() {

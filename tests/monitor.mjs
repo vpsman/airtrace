@@ -461,7 +461,7 @@ test("Monitor sizing, paging, focus, responsive layout, saved settings and playb
       );
     });
   }
-  assert.equal(await p.locator("#range option").count(), 70);
+  assert.equal(await p.locator("#range option").count(), 149);
   assert(await p.isVisible(".tools #liveInterval"));
   assert.equal(await p.inputValue("#liveInterval"), "250");
   assert.equal(await p.evaluate(() => stream.url), "/api/live?interval_ms=250");
@@ -668,4 +668,112 @@ test("Monitor sizing, paging, focus, responsive layout, saved settings and playb
   assert(await p.isHidden("#spectrum"));
   assert(await p.isVisible("#senderSnapshot"));
   await p.unrouteAll({ behavior: "wait" });
+});
+
+test("Bluetooth Classic and LE distinguish access codes, frames and channel energy", async (t) => {
+  const p = await newPage(t);
+  await p.goto(url + "?demo#devices");
+  await p.waitForSelector("#classicStats");
+  assert.match(await p.innerText("#classicStats"), /79\/79 channels sampled .* access codes/);
+  assert.match(await p.innerText("#bleStats"), /40\/40 channels sampled .* data frames/);
+  await p.click("#classicStats");
+  await p.waitForSelector(".btSample");
+  assert.match(await p.innerText("#channelHint"), /1 MHz Bluetooth Classic/);
+  assert.equal(await p.locator("#channelsList .chan").count(), 79);
+  assert.match(await p.locator(".chan").first().innerText(), /2402 MHz/);
+  assert.match(await p.locator(".chan").last().innerText(), /2480 MHz/);
+  await p.click("#channelsList [data-range=classic0]");
+  assert.equal(await p.inputValue("#range"), "classic0");
+  await p.click("#channelGuide [data-range=classic1]");
+  assert.equal(await p.inputValue("#range"), "classic1");
+  await p.click("[data-page=channels]");
+  await p.selectOption("#protocol", "Bluetooth LE");
+  assert.equal(await p.locator("#channelsList .chan").count(), 40);
+  assert.match(await p.innerText("#bluetoothHint"), /requests/);
+});
+
+test("One listener displays both simultaneous Bluetooth frequencies", async (t) => {
+  const p = await newPage(t);
+  await p.addInitScript(() => {
+    window.EventSource = class {
+      constructor() {
+        const now = Date.now();
+        const radios = [{
+          receiver: "Receiver A", enabled: true, connected: true, scanning: false,
+          tuning: 2404, paired_mhz: 2412, bluetooth_only: true, start: now,
+        }];
+        this.timer = setInterval(() => this.onmessage({
+          data: JSON.stringify({ now, radios, bins: [[]], senders: [] }),
+        }), 100);
+      }
+      close() { clearInterval(this.timer); }
+    };
+  });
+  await p.goto(url);
+  await p.waitForFunction(() => document.querySelector("#tuneNow").textContent.includes("2404 + 2412 MHz"));
+  assert.match(await p.innerText("#sweepNow"), /Bluetooth 2404 \+ 2412 MHz/);
+});
+
+test("Classic and LE senders can share an address and have independent labels", async (t) => {
+  const p = await newPage(t);
+  await p.addInitScript(() => {
+    window.EventSource = class {
+      constructor() {
+        const now = Date.now();
+        const sender = {
+          id: "02:12:34:56:78:9A", channel: 0, count: 1, last: now, history: [[0, 1]],
+        };
+        const senders = [{ ...sender, band: "classic", mhz: 2403 }, { ...sender, mhz: 2402 }];
+        const radios = [{ receiver: "Receiver A", enabled: true, connected: true, start: now }];
+        this.timer = setInterval(() => this.onmessage({
+          data: JSON.stringify({ now, radios, bins: [[]], senders }),
+        }), 250);
+      }
+      close() { clearInterval(this.timer); }
+    };
+  });
+  await p.goto(url);
+  await p.waitForSelector("#liveRows .heard.classic");
+  const rows = p.locator("#liveRows .heard");
+  assert.equal(await rows.count(), 2);
+  await p.selectOption("#liveGroup", "classic");
+  assert.equal(await rows.count(), 1);
+  assert.match(await rows.innerText(), /Bluetooth Classic/i);
+  await rows.click();
+  await p.fill("#newName", "Desk headphones");
+  await p.click("#labelForm .primary");
+  await p.waitForSelector('#liveRows .heard.classic:has-text("Desk headphones")');
+  await p.selectOption("#liveGroup", "ble");
+  assert.equal(await rows.count(), 1);
+  assert.match(await rows.innerText(), /Bluetooth LE/i);
+  assert.doesNotMatch(await rows.innerText(), /Desk headphones/);
+  await p.reload();
+  await p.selectOption("#liveGroup", "classic");
+  await p.waitForSelector('#liveRows .heard.classic:has-text("Desk headphones")');
+});
+
+test("Passive discovery shows known addresses and suppresses ambiguous matches", async (t) => {
+  const p = await newPage(t);
+  const address = "02:12:34:56:78:9A";
+  const at = Date.now() - 1000;
+  await p.route("**/api/talkers?*", async (route) => {
+    const response = await route.fetch();
+    const report = await response.json();
+    report.classic_known = { [address]: at };
+    report.classic_links = { [0x56789a]: [12, at] };
+    report.bluetooth = { 2403: { classic: 12, ms: 100 } };
+    report.radios = [{receiver: "Receiver A", passive_fhs: 42}];
+    await route.fulfill({ json: report });
+  });
+  await p.goto(url);
+  await p.click("[data-page=devices]");
+  await p.click("#classicDiscovery summary");
+  await p.waitForSelector('#classicDevices:has-text("Possible link")');
+  assert.match(await p.innerText("#classicDevices"), /02:12:34:56:78:9A/);
+  assert.match(await p.innerText("#classicMessage"), /42 on-board/);
+  assert.equal(await p.locator("#importClassic").count(), 0);
+  assert.equal(await p.evaluate(() => classicDevices({
+    classic_known: { "02:12:34:56:78:9A": 1, "02:AA:BB:56:78:9A": 2 },
+    classic_links: { [0x56789a]: [12, 3] },
+  }, 4).length), 0);
 });

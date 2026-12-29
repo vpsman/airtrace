@@ -42,9 +42,9 @@ static esp_err_t status(httpd_req_t *req) {
     hex32(nonce, challenge);
     hex32(elf, esp_app_get_description()->app_elf_sha256);
     snprintf(json, sizeof(json),
-             "{\"board\":\"sdr_poe\",\"phase_msps\":4,\"wifi_counts\":6,\"slot\":\"%s\",\"pending\":%s,\"elf\":\"%s\","
+             "{\"board\":\"sdr_poe\",\"phase_msps\":4,\"phase_pairs\":1,\"passive_fhs\":1,\"wifi_counts\":6,\"slot\":\"%s\",\"pending\":%s,\"elf\":\"%s\","
              "\"nonce\":\"%s\",\"batches\":%u,\"wifi_reused\":%u,\"errors\":%u,\"internal_free\":%u,"
-             "\"streaming\":%s,\"overflows\":%u,\"bank_error\":%u,\"peak_cycles\":%u,"
+             "\"streaming\":%s,\"overflows\":%u,\"bank_error\":%u,\"peak_cycles\":%u,\"pair_backlog\":%u,"
 #ifdef AIRTRACE_WIDEBAND
              "\"fft_reports\":%u,\"fft_incomplete\":%u,\"fft_timeouts\":%u,\"fft_last_error\":%u,"
 #endif
@@ -53,7 +53,7 @@ static esp_err_t status(httpd_req_t *req) {
              atomic_load(&poe_batches), atomic_load(&poe_wifi_reused), atomic_load(&poe_errors),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              atomic_load(&poe_streaming) ? "true" : "false", atomic_load(&poe_overflows),
-             atomic_load(&poe_bank_error), atomic_load(&poe_peak_cycles),
+             atomic_load(&poe_bank_error), atomic_load(&poe_peak_cycles), atomic_load(&poe_pair_backlog),
 #ifdef AIRTRACE_WIDEBAND
              atomic_load(&fft_reports), atomic_load(&fft_incomplete),
              atomic_load(&fft_timeouts), atomic_load(&fft_last_error),

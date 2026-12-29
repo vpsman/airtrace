@@ -40,13 +40,13 @@ function createAirtime() {
       document.title = "Airtrace · " + titles.airtime;
     }
     $("airScope").textContent = air
-      ? "802.15.4, Bluetooth LE and estimated Wi-Fi airtime. Each receiver counts independently."
+      ? "Zigbee / 802.15.4, Bluetooth and estimated Wi-Fi airtime. Each receiver counts independently."
       : "Sampled frame counts across all radios. Each receiver counts independently.";
     for (const b of $("airMetric").children)
       b.setAttribute("aria-pressed", b.dataset.metric === metric);
     const selected = band.value;
-    band.replaceChildren(new Option("All radios", ""), new Option("802.15.4", "zigbee"),
-      new Option("Bluetooth LE", "ble"), new Option("Wi-Fi", "wifi"));
+    band.replaceChildren(new Option("All radios", ""), new Option("Zigbee / 802.15.4", "zigbee"),
+      new Option("Bluetooth LE", "ble"), new Option("Bluetooth Classic", "classic"), new Option("Wi-Fi", "wifi"));
     if (!air) band.append(new Option("Wireless audio", "audio"));
     for (const ch of info?.zigbee_channels || [])
       band.add(new Option("802.15.4 · Ch " + ch, ch));
@@ -158,7 +158,7 @@ function createAirtime() {
       : label?.name || ssid || displayId(r);
     r.key = rowKey(r);
     r.subtitle = r.wifi ? (r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client") :
-      r.channel ? "802.15.4" : "Bluetooth LE";
+      r.channel ? "Zigbee / 802.15.4" : r.band === "classic" ? "Bluetooth Classic" : "Bluetooth LE";
     const channel = displayChannel(r);
     if (channel) r.subtitle += " · Ch " + channel;
     if (wifiTiming(r)) r.subtitle += " · Est.";
@@ -253,7 +253,7 @@ function createAirtime() {
       if (metric === "us" && frames && !timed && !note.hidden) {
         message.textContent = "Choose Frames for Wi-Fi counts. No Wi-Fi frames have timing data in this period.";
       } else if (metric === "us" && !info.zigbee_channels && !data.coverage.some((c) => c.band === "wifi")) {
-        message.textContent = "No airtime sampled yet. Enable [talkers] for Bluetooth LE and 802.15.4 or " +
+        message.textContent = "No airtime sampled yet. Enable [talkers] for Bluetooth and Zigbee / 802.15.4 or " +
           "[wifi] with wifi_airtime on a v6 receiver. History starts with new listening windows.";
       } else {
         message.textContent = "No senders recorded for this selection yet. History starts with new listening windows after upgrading.";

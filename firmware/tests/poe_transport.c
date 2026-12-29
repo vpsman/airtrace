@@ -1,6 +1,7 @@
 // Exercise the production TCP loop with short writes and fragmented commands.
 #include <assert.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <arpa/inet.h>
 #include <netinet/tcp.h>
@@ -8,7 +9,7 @@
 #include "wifi_counts.h"
 
 static atomic_bool pause_requested, poe_streaming;
-static atomic_uint poe_errors, poe_batches, poe_wifi_reused;
+static atomic_uint poe_errors, poe_batches, poe_wifi_reused, poe_pair_backlog;
 static iq_queue_t poe_iq;
 static unsigned starts, stops, received, polls, writes;
 #ifdef AIRTRACE_WIDEBAND
@@ -21,12 +22,13 @@ bool poe_fft_report(unsigned mhz, unsigned shots, fft_report_t *r, const atomic_
     return true;
 }
 #else
-static uint8_t output[12 + 2 * IQ_BLOCK_BYTES];
+static uint8_t output[36 + 2 * IQ_BLOCK_BYTES];
 #endif
 static uint8_t request[] = {0, 0, 1, 1, 6, 2,0,0,0,0,1, 2,0,0,0,0,2};
 static size_t consumed;
 static uint8_t batch[] = {0xe8,0,0,0,2, 0xe6,0,0,0,0x86, 0xe2,0,0,0,11};
-static bool batching, stall_first;
+static bool batching, stall_first, phase_batch;
+static const uint8_t phase_commands[] = {0xe1,0,0,9,108, 0xe9,0,0,9,104}; // 2412, 2408
 static int64_t esp_timer_get_time(void) { return polls * (stall_first ? 10000 : 100); }
 static void vTaskDelay(unsigned ticks) { assert(ticks == 1); }
 
@@ -51,8 +53,14 @@ static size_t poe_wifi_report(unsigned ch, bool names, wifi_inventory_t inv, uin
     return 2;
 }
 static bool poe_radio_start(uint32_t hz, unsigned rate) {
-    assert(!poe_streaming && hz == 2412000000u);
-    assert(rate == (starts ? 125000 : 250000));
+    assert(!poe_streaming);
+    if (phase_batch) {
+        assert(hz == (starts ? 2408000000u : 2412000000u));
+        assert(rate == (starts ? 2000000 : 4000000));
+    } else {
+        assert(hz == 2412000000u);
+        assert(rate == (starts ? 125000 : 250000));
+    }
     starts++;
     poe_streaming = true;
     iq_reset(&poe_iq);
@@ -61,13 +69,25 @@ static bool poe_radio_start(uint32_t hz, unsigned rate) {
 }
 static void poe_radio_stop(void) {
     assert(poe_streaming);
-    if (request[0] != 0xe7 || request[2] != 49) assert(received == 12 + starts * IQ_BLOCK_BYTES);
+    if (phase_batch) {
+        assert(received == 12 + starts * 12 + (starts == 1 ? IQ_BLOCK_BYTES : 2 * IQ_BLOCK_BYTES));
+    } else if (request[0] != 0xe7 || request[2] != 49) assert(received == 12 + starts * IQ_BLOCK_BYTES);
     stops++;
     poe_streaming = false;
 }
 static int control(void *data, size_t n) {
     static const uint8_t command[] = {2, 0, 1, 0xe8, 0x48}; // 125000
     assert(n && ++polls < 500);
+    if (phase_batch) {
+        // Request the pair part-way through sending the single-frequency block.
+        if (consumed < 5 || (received > 24 && consumed < sizeof(phase_commands))) {
+            *(uint8_t *)data = phase_commands[consumed++];
+            return 1;
+        }
+        if (received == 36 + 2 * IQ_BLOCK_BYTES) pause_requested = true;
+        errno = EAGAIN;
+        return -1;
+    }
     if (batching) {
         if (stall_first && consumed == 7) {
             errno = EAGAIN;
@@ -94,7 +114,7 @@ static int control(void *data, size_t n) {
         *(uint8_t *)data = command[(polls - 3) / 2];
         return 1;
     }
-    if (received == sizeof(output)) pause_requested = true;
+    if (received == 12 + 2 * IQ_BLOCK_BYTES) pause_requested = true;
     errno = EAGAIN;
     return -1;
 }
@@ -113,8 +133,42 @@ static int transmit(const void *data, size_t n) {
 #define setsockopt(...) ((void)one)
 #define recv(fd, data, n, flags) control(data, n)
 #define send(fd, data, n, flags) transmit(data, n)
+#define heap_caps_malloc(n, caps) malloc(n)
 #include "transport.h"
+
+static void paired_backpressure(void) {
+    pair_queue_t q = {.blocks = malloc(PAIR_SLOTS * sizeof(pair_block_t))};
+    assert(q.blocks);
+    iq_reset(&poe_iq);
+    // A blocked sender must retain the complete visit across SRAM wraps.
+    // No part of the next block belongs to this window.
+    assert(PAIR_SLOTS == 53);
+    for (unsigned n = 0; n <= PAIR_SLOTS; n++) {
+        for (unsigned j = 0; j < IQ_BLOCK_BYTES / 2; j++) iq_pair(&poe_iq, n, n + 1);
+        buffer_pair(&q);
+    }
+    assert(q.head == PAIR_SLOTS && poe_pair_backlog == PAIR_SLOTS);
+    assert(iq_peek(&poe_iq) && iq_peek(&poe_iq)[0] == (uint8_t)PAIR_SLOTS);
+    for (unsigned n = 0; n < PAIR_SLOTS; n++) {
+        const uint8_t *block = q.blocks[q.tail++];
+        assert(block[0] == (uint8_t)n && block[IQ_BLOCK_BYTES - 1] == (uint8_t)(n + 1));
+        buffer_pair(&q);
+    }
+    assert(q.head == q.tail && iq_peek(&poe_iq) && !poe_iq.full);
+    free(q.blocks);
+}
+
 int main(void) {
+    paired_backpressure();
+    phase_batch = true;
+    serve_receiver(0);
+    assert(starts == 2 && stops == 2 && consumed == 10 && !poe_errors);
+    assert(!memcmp(output + 12, "AT-PHS4!", 8));
+    assert(!memcmp(output + 20, phase_commands + 1, 4));
+    assert(!memcmp(output + 24 + IQ_BLOCK_BYTES, "AT-PAIR1", 8));
+    assert(!memcmp(output + 32 + IQ_BLOCK_BYTES, phase_commands + 6, 4));
+    phase_batch = pause_requested = false;
+    consumed = starts = stops = received = polls = writes = poe_batches = 0;
     batching = true;
     serve_receiver(0);
     assert(!starts && consumed == 15 && received == 26 && poe_wifi_reused == 1);
@@ -271,7 +325,7 @@ int main(void) {
     assert(starts == 2 && stops == 2 && pause_requested && !poe_streaming);
     assert(poe_batches == 2 && !poe_errors);
     assert(!memcmp(output, "RTL0", 4));
-    for (unsigned j = 12; j < sizeof(output); j += 2) {
+    for (unsigned j = 12; j < 12 + 2 * IQ_BLOCK_BYTES; j += 2) {
         assert(output[j] == 129 + (j - 12) / IQ_BLOCK_BYTES);
         assert(output[j+1] == 127);
     }
