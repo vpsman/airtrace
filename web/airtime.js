@@ -8,6 +8,7 @@ function createAirtime() {
   const otherTone = "#61728b";
   const rankStyle = i => `--tone:${tones[i] || otherTone};--rank-text:${tones[i] || "#b3c0d3"}`;
   const band = $("airBand"), search = $("airSearch"), message = $("airMessage");
+  const wifiRoles = new Map([["ap", "Wi-Fi APs"], ["client", "Wi-Fi clients"]]);
   const periodKey = "airtrace.airtimeDays";
   const batch = 25;
   let data, days, metric = "us", seq = 0, next = 0, limit = batch;
@@ -43,9 +44,9 @@ function createAirtime() {
     for (const b of $("airMetric").children)
       b.setAttribute("aria-pressed", b.dataset.metric === metric);
     const selected = band.value;
-    band.replaceChildren(new Option("All radios", ""), new Option("Wi-Fi", "wifi"),
-      new Option("Wi-Fi APs", "ap"), new Option("Wi-Fi clients", "client"),
-      new Option("Zigbee / 802.15.4", "zigbee"));
+    band.replaceChildren(new Option("All radios", ""), new Option("Wi-Fi", "wifi"));
+    for (const [role, label] of wifiRoles) band.add(new Option(label, role));
+    band.add(new Option("Zigbee / 802.15.4", "zigbee"));
     for (const ch of info?.zigbee_channels || [])
       band.add(new Option("Zigbee · Ch " + ch, ch));
     band.append(new Option("Bluetooth LE", "ble"), new Option("Bluetooth Classic", "classic"));
@@ -225,7 +226,7 @@ function createAirtime() {
     if (!data) return;
     const pans = observedPans(data);
     // APs and clients share channel coverage, including quiet intervals.
-    const role = ["ap", "client"].includes(band.value) ? band.value : "";
+    const role = wifiRoles.has(band.value) ? band.value : "";
     const radio = role ? "wifi" : band.value;
     const matchesRadio = (r) => eligible(r) && (!radio || radio === r.band ||
       (r.band === "zigbee" && radio === String(r.channel)));
@@ -240,7 +241,7 @@ function createAirtime() {
     const note = $("airWifi");
     note.hidden = (radio && radio !== "wifi") ||
       (!frames && !data.wifi_dropped && !data.wifi_timing_errors);
-    const wifiLabel = role ? band.selectedOptions[0].text : "Wi-Fi";
+    const wifiLabel = wifiRoles.get(role) ?? "Wi-Fi";
     const notes = [];
     if (frames) {
       notes.push(wifiLabel + " · " + number(timed) + " of " + number(frames) + " frames timed.");
