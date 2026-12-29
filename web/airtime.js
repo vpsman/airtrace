@@ -256,7 +256,8 @@ function createAirtime() {
         (data.wifi_timing_errors === 1 ? " invalid timing record" : " invalid timing records"));
     if (issues.length) {
       const warning = issues.join(" and ") + ".";
-      notes.push(role || !frames ? "Across all Wi-Fi, " + warning : warning[0].toUpperCase() + warning.slice(1));
+      const showScope = role || (!radio && !frames);
+      notes.push(showScope ? "Across all Wi-Fi, " + warning : warning[0].toUpperCase() + warning.slice(1));
     }
     notes.push("Wi-Fi 6 (802.11ax) and multi-stream frames are outside receiver coverage. 40 MHz frames may be missed.");
     note.textContent = notes.join(" ");
