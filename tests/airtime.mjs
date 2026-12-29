@@ -130,6 +130,11 @@ try {
   }), [41, true, 0, false]);
   await p.click("[data-days='1']");
   assert.equal(await p.locator(".airBars button").count(), 24);
+  const radioOptions = [
+    "All radios", "Wi-Fi", "Wi-Fi APs", "Wi-Fi clients", "Zigbee / 802.15.4",
+    "Zigbee · Ch 15", "Zigbee · Ch 25", "Bluetooth LE", "Bluetooth Classic",
+  ];
+  assert.deepEqual(await p.locator("#airBand option").allTextContents(), radioOptions);
   await p.selectOption("#airBand", "classic");
   assert.equal(await rows.count(), 1);
   assert.match(await rows.first().innerText(), /Bluetooth Classic/i);
@@ -156,6 +161,7 @@ try {
   }
   await p.click('[data-metric="count"]');
   assert.equal(await p.inputValue("#airBand"), "client");
+  assert.deepEqual(await p.locator("#airBand option").allTextContents(), [...radioOptions, "Wireless audio"]);
   assert.equal(await rows.count(), 4);
   await p.selectOption("#airBand", "");
   assert.equal(await rows.count(), 18);
@@ -678,7 +684,8 @@ try {
     }), "Keep the value on the same line as a long SSID at " + width);
   }
   assert.equal(await p.innerText(".airRing strong"), "75%");
-  assert.match(await p.innerText("#airWifi"), /600 of 1,300 frames timed.*Receiver limits dropped 3/);
+  assert.match(await p.innerText("#airWifi"),
+    /600 of 1,300 frames timed\. Untimed frames contribute counts only\. Receiver limits dropped 3/);
   assert.doesNotMatch(await p.innerText("#airWifi"), /Across all Wi-Fi/);
   assert.match(await p.innerText("#airWifi"), /Airtrace ignored 2 invalid timing records/);
   await p.selectOption("#airBand", "client");
@@ -730,7 +737,7 @@ try {
   });
   // A near-total share must stay distinct from a sole sender's 100%.
   const clientReport = {
-    start: now - 3600000, now, size: 1, step: 3600000, networks: {}, wifi_dropped: 1,
+    start: now - 3600000, now, size: 1, step: 3600000, networks: {}, wifi_dropped: 1, wifi_timing_errors: 1,
     coverage: [{ band: "wifi", channel: 1, ms: [60000] }],
     senders: [1999, 1].map((count, i) => ({
       band: "wifi", wifi: "client", id: "02:00:00:00:00:0" + (i + 1), channel: 1,
@@ -745,9 +752,11 @@ try {
   await p.selectOption("#airBand", "ap");
   assert(await p.isHidden("#airReport"));
   assert.equal(await p.innerText("#airMessage"), "No frames recorded from Wi-Fi APs in this period.");
-  assert.match(await p.innerText("#airWifi"), /^Across all Wi-Fi, receiver limits dropped 1 frame\./);
+  assert.match(await p.innerText("#airWifi"),
+    /^Across all Wi-Fi, receiver limits dropped 1 frame and Airtrace ignored 1 invalid timing record\./);
   // With no senders, the warning identifies Wi-Fi in All radios.
   clientReport.senders = [];
+  clientReport.wifi_timing_errors = 0;
   await p.reload();
   await p.waitForSelector("#airWifi");
   assert.equal(await p.inputValue("#airBand"), "");
