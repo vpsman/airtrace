@@ -486,6 +486,10 @@ test("Live senders combines five minutes of captures with a rolling minute and r
     });
     return [rolling[0], rolling[1], rolling[60], rolling[239], rolling[240], rolling[299]];
   }), [5, 7, 4, 0, 8, 10]);
+  assert.deepEqual(await p.evaluate(() => {
+    const { counts, dots, rolling } = senderTrace({ history: [[300, 3]], prior: [[300, 5]] });
+    return [counts[300], dots, rolling[300]];
+  }), [3, [[300, 2]], 8], "A partial oldest second shares the trend but only plots in-window captures");
   await p.evaluate(() => { sample(1000, 9); sample(1250, 10); });
   assert.equal(await p.innerText("#liveRows .frameCount"), "10");
   const slot = p.locator("#liveRows .senderTrace");
@@ -515,6 +519,11 @@ test("Live senders combines five minutes of captures with a rolling minute and r
         prev = x;
         if (time - start >= 1250) break;
       }
+      const refresh = document.querySelector("#liveInterval");
+      refresh.value = "10000";
+      x = null;
+      refresh.onchange();
+      if (Math.abs(x - prev) > 0.01) return false;
       for (const [ms, age, gap] of [[2000, 12, 0], [3000, 0, 13], [3250, 0, 13], [13000, 10, 13]]) {
         x = null;
         sample(ms, 11, gap, age);
@@ -530,9 +539,23 @@ test("Live senders combines five minutes of captures with a rolling minute and r
   await p.evaluate(() => sample(14000, 10, 0, 60));
   assert.deepEqual(await dots(), [240], "A flat total does not hide a bucket change");
   assert.equal(await plot.evaluate(c => c.closest(".heard").traceData.rolling[0]), 0);
-  await p.evaluate(() => freeze());
+  assert(await p.evaluate(() => {
+    sample(34000, 9, 0, 0);
+    sample(34250, 9, 0, 0);
+    if (Math.abs(senderElapsed) > 1) return false;
+    stream.onerror();
+    sample(1750, 9, 0, 0);
+    if (Math.abs(senderElapsed) > 1) return false;
+    const slot = document.querySelector("#liveRows .senderTrace");
+    senderPointerX = slot.getBoundingClientRect().right - 3;
+    senderReading(slot);
+    if (!slot.title.includes("Latest reading · 9 frames captured")) return false;
+    const elapsed = senderElapsed;
+    freeze();
+    return senderElapsed === elapsed;
+  }), "A confirmed clock step and a reconnect resync the tip, then pause holds its position");
   assert.equal(await plot.evaluate(c => c.closest(".heard").drawnAt), null);
-  assert.deepEqual(await dots(), [240]);
+  assert.deepEqual(await dots(), [300]);
   await p.emulateMedia({ reducedMotion: "reduce" });
   await p.evaluate(() => resume());
   await p.evaluate(() => { sample(15000, 9, 0, 12); sample(16000, 9, 10, 13); });

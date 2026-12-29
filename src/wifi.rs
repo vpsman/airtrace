@@ -836,7 +836,7 @@ mod tests {
             &mut out,
         );
         assert_eq!(out[1]["count"], 7);
-        assert_eq!(out[1]["history"], json!([[299, 7]]));
+        assert_eq!(out[1]["history"], json!([[300, 7]]));
         assert_eq!(out[1]["ms"], 100);
         out.clear();
         let summary = summarize(

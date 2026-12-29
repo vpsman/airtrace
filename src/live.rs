@@ -12,15 +12,15 @@ pub const ACTIVITY_MS: u64 = 60_000;
 pub const TRACE_MS: u64 = SENDER_MS + ACTIVITY_MS;
 const MESH_MS: u64 = 86_400_000;
 
-// Monitor scrolls every dot together on clock seconds. Window membership
-// still uses exact timestamps, so fold partial left edges into the last bin.
+// The oldest fraction of Monitor's five minutes can fall in clock bucket
+// 300. Keep it there until the exact timestamp expires, so it never jumps
+// back into bucket 299. Earlier clients still use elapsed whole seconds.
 pub fn activity_bucket(t: u64, at: u64, activity_ms: u64) -> u64 {
-    let age = t.saturating_sub(at);
-    if activity_ms != SENDER_MS {
-        return age / 1000;
+    if activity_ms == SENDER_MS {
+        (t / 1000).saturating_sub(at / 1000)
+    } else {
+        t.saturating_sub(at) / 1000
     }
-    let end = if age < SENDER_MS { SENDER_MS } else { TRACE_MS };
-    (t / 1000).saturating_sub(at / 1000).min(end / 1000 - 1)
 }
 
 // Keep one timestamp per short address and per attempted hop, independently
@@ -605,7 +605,7 @@ mod tests {
         }
         let rows = live.senders(301_250, false, SENDER_MS);
         assert_eq!(rows[0]["count"], 2);
-        assert_eq!(rows[0]["history"], json!([[291, 1], [299, 1]]));
+        assert_eq!(rows[0]["history"], json!([[291, 1], [300, 1]]));
         assert_eq!(rows[0]["prior"], json!([[300, 1]]));
         assert_eq!(
             live.senders(11_250, false, ACTIVITY_MS)[0]["history"],
