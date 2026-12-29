@@ -490,6 +490,11 @@ test("Live senders combines five minutes of captures with a rolling minute and r
     const { counts, dots, rolling } = senderTrace({ history: [[300, 3]], prior: [[300, 5]] });
     return [counts[300], dots, rolling[300]];
   }), [3, [[300, 2]], 8], "A partial oldest second shares the trend but only plots in-window captures");
+  assert(await p.evaluate(() => {
+    const { rolling, points } = senderTrace({ history: [[0, 1]], prior: [[360, 3]] });
+    return rolling[0] === 1 && rolling.slice(1).every(n => n === 0) &&
+      points.every(([, y]) => Number.isFinite(y));
+  }), "A partial sixth minute cannot subtract from the visible trace");
   await p.evaluate(() => { sample(1000, 9); sample(1250, 10); });
   assert.equal(await p.innerText("#liveRows .frameCount"), "10");
   const slot = p.locator("#liveRows .senderTrace");
@@ -539,10 +544,19 @@ test("Live senders combines five minutes of captures with a rolling minute and r
   await p.evaluate(() => sample(14000, 10, 0, 60));
   assert.deepEqual(await dots(), [240], "A flat total does not hide a bucket change");
   assert.equal(await plot.evaluate(c => c.closest(".heard").traceData.rolling[0]), 0);
-  assert(await p.evaluate(() => {
+  assert(await p.evaluate(async () => {
+    const before = senderEpoch;
     sample(34000, 9, 0, 0);
     sample(34250, 9, 0, 0);
+    if (senderEpoch !== before) return false;
+    const at = document.timeline.currentTime;
+    while (document.timeline.currentTime - at < 250) await new Promise(requestAnimationFrame);
+    sample(34250 + Math.round(document.timeline.currentTime - at), 9, 0, 0);
     if (Math.abs(senderElapsed) > 1) return false;
+    const synced = senderEpoch;
+    sample(31500, 9, 0, 0);
+    sample(31750, 9, 0, 0);
+    if (senderEpoch !== synced) return false;
     stream.onerror();
     sample(1750, 9, 0, 0);
     if (Math.abs(senderElapsed) > 1) return false;

@@ -1451,12 +1451,16 @@ function syncStream() {
     updateReveals(next);
     remember(next.senders);
     // Only synchronise from fresh data, never a repaint of an old snapshot
-    // during a Refresh change. Confirm clock shifts across two deliveries
-    // so a single delayed packet cannot move the whole graph.
-    const offset = next.now - document.timeline.currentTime;
-    if (!progress || (Math.abs(offset - senderEpoch) > 2000 && Math.abs(offset - lastSenderOffset) < 1000))
+    // during a Refresh change. For a clock shift, wait for two snapshots
+    // whose clocks advance together. Buffered packets arriving in a burst
+    // must not confirm one another and send the trace backwards.
+    const at = document.timeline.currentTime;
+    const offset = next.now - at;
+    const elapsed = at - lastSenderAt;
+    if (!progress || (Math.abs(offset - senderEpoch) > 2000 && elapsed >= 125 &&
+        Math.abs(next.now - progress.now - elapsed) < Math.min(1000, elapsed / 2)))
       senderEpoch = offset;
-    lastSenderOffset = offset;
+    lastSenderAt = at;
     senderElapsed = 0;
     progress = next;
     streamError = false;
@@ -2566,7 +2570,7 @@ function senderTrace({ history, prior = [], audio }) {
   for (const [age, n] of prior) samples[age] += n;
   const rolling = Array(301);
   let total = 0;
-  for (let age = 359; age >= 0; age--) {
+  for (let age = samples.length - 1; age >= 0; age--) {
     total += samples[age] - (samples[age + 60] || 0);
     if (age <= 300) rolling[age] = total;
   }
@@ -2582,7 +2586,7 @@ function senderTrace({ history, prior = [], audio }) {
   }
   return { counts, rolling, points, dots };
 }
-let senderEpoch, lastSenderOffset, senderFrame, senderElapsed = 0;
+let senderEpoch, lastSenderAt, senderFrame, senderElapsed = 0;
 function senderPlot(button, now, viewport) {
   const canvas = button.trace;
   const { points, dots } = button.traceData;
