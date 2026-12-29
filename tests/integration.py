@@ -496,8 +496,13 @@ channels = {list(range(1,14)) if whole else [1]}
             assert exact(s, 5) == expected
             return s
 
-        def wifi():
+        def wifi(wideband):
             with connect(struct.pack('>BI', 0xe2, 1)) as s:
+                with urlopen(f'http://127.0.0.1:{port}/api/live', timeout=2) as stream:
+                    live = next(json.loads(line[5:]) for line in stream if line.startswith(b'data:'))
+                assert live['radios'][0]['wideband'] is wideband
+                assert not live['radios'][0]['scanning']
+                assert 0 < len(live['bins'][0]) <= 1670
                 s.sendall(b'AT-WIFI1' + struct.pack('>HHHH', 1, 400, 0, 0))
 
         extra = iter([2405, 2410, 2415, 2420, 2430, 2435, 2440, 2445])
@@ -544,7 +549,7 @@ channels = {list(range(1,14)) if whole else [1]}
                 if whole:
                     packets()
                 else:
-                    wifi()
+                    wifi(False)
 
         def wideband():
             for i, centre in enumerate(range(2406, 2479, 9)):
@@ -557,7 +562,7 @@ channels = {list(range(1,14)) if whole else [1]}
                     s.sendall(bytes(1440) + header + bytes(720) +
                               struct.pack('<1024f1024I', *power, *power) + bytes(2048))
                 if not whole and i in (3, 8):
-                    wifi()
+                    wifi(True)
 
         p = subprocess.Popen([APP, config], cwd=directory)
         try:

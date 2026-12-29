@@ -2842,6 +2842,8 @@ details[open] .airChevron {transform:rotate(90deg)}
 }
 
 .bandTrack.classic, .heard.classic { --tone: #67d4f7; }
+/* Keep Bluetooth inside the plot's left margin without moving the ticks. */
+.bandTrack.classic > span { font-size: 10px; }
 #bluetoothHint { padding-block: 0; color: var(--mint); }
 .btSample { grid-column: 1 / -1; margin-top: -6px; color: var(--muted); }
 #bluetoothStats {

@@ -492,7 +492,9 @@ const esc = (s) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
-const num = (x) => Math.max(0, Math.min(1669, Math.floor((x - 2400) * 20))),
+const spectrumBins = 1670; // 50 kHz bins from 2400 to 2483.5 MHz in both sweep modes.
+const num = (x) =>
+    Math.max(0, Math.min(spectrumBins - 1, Math.floor((x - 2400) * 20))),
   mhz = (i) => (2400 + (i + 0.5) / 20).toFixed(3);
 const clock = (t) => new Date(t).toLocaleTimeString("en-GB"),
   dateTime = (t) =>
@@ -563,7 +565,7 @@ const channelPlans = {
   ]),
   classic: Array.from({ length: 79 }, (_, ch) => [ch, 2402 + ch]),
 };
-const channelNames = { classic: "Classic", wifi: "Wi-Fi", zigbee: "Zigbee", ble: "BLE" };
+const channelNames = { classic: "Bluetooth", wifi: "Wi-Fi", zigbee: "Zigbee", ble: "BLE" };
 const bleAt = new Map(channelPlans.ble.map(([ch, fc]) => [fc, ch]));
 const range = $("range");
 // Older tabs reject unknown profile fields and can overwrite newer edits.
@@ -684,12 +686,12 @@ for (const [band, plan] of Object.entries(channelPlans)) {
 function windowBins(fc, width) {
   return [
     Math.max(0, Math.round((fc - 2400 - width / 2) * 20)),
-    Math.min(1670, Math.round((fc - 2400 + width / 2) * 20)),
+    Math.min(spectrumBins, Math.round((fc - 2400 + width / 2) * 20)),
   ];
 }
 function span() {
   const fc = +range.selectedOptions[0]?.dataset.fc;
-  return fc ? windowBins(fc, wifiSelected() ? wifiWidth : 10) : [0, 1670];
+  return fc ? windowBins(fc, wifiSelected() ? wifiWidth : 10) : [0, spectrumBins];
 }
 function channelGuide() {
   const guide = $("channelGuide");
@@ -1074,7 +1076,7 @@ function render() {
       return `<div class="rx"><div class="row"><b class="dot" style="color:${colors[i]}"></b><strong>${name(i)}</strong><span class="small ${ok && !demo ? "on" : ""}">${status}</span></div>
  <div class="sub">${demo ? "Simulated input " + letter(i) : esc(r.address)}</div>
  ${s ? `<div class="values"><div>Peak · dBFS<b>${Math.max(...s.bins)}</b></div><div>Floor · dBFS<b>${s.floor}</b></div><div>Busy<b>${s.busy}%</b></div><div>Sweep<b>${(s.elapsed / 1000).toFixed(1)} s</b></div></div>` : `<div class="sub">${f ? "No data in this sweep" : esc(h.error || "Connecting…")}</div>`}
- ${ok && !paused ? `<div class="line" title="Sweep progress"><b style="--c:${colors[i]};width:${h.progress / 16.7}%"></b></div>` : ""}</div>`;
+ ${ok && !paused ? `<div class="line" title="Sweep progress"><b style="--c:${colors[i]};width:${(100 * h.progress) / spectrumBins}%"></b></div>` : ""}</div>`;
     })
     .join("");
   const legend = info.receivers
@@ -1203,14 +1205,14 @@ function imageRow(frame, layer) {
 }
 function rowCanvas() {
   const c = document.createElement("canvas");
-  c.width = 1670;
+  c.width = spectrumBins;
   c.height = 1;
   return c;
 }
 function paintRow(c, rows) {
   const ctx = c.getContext("2d"),
-    im = ctx.createImageData(1670, 1);
-  for (let j = 0; j < 1670; j++) {
+    im = ctx.createImageData(spectrumBins, 1);
+  for (let j = 0; j < spectrumBins; j++) {
     let v = -Infinity;
     for (const row of rows) {
       if (j < (row.edge ?? row.bins.length)) v = Math.max(v, row.bins[j]);
@@ -1229,8 +1231,9 @@ let stream = null,
   streamNetworks,
   streamError = false,
   receivedAt = 0;
-let reveal = null,
+let reveals = [],
   animation = 0,
+  nextPaint = 0,
   statusTimer;
 function scheduleStatus() {
   clearInterval(statusTimer);
@@ -1318,25 +1321,82 @@ for (const id of ["liveInterval", "liveSort", "liveSize"]) {
     }
   };
 }
-function animateTrace() {
-  if (!reveal) return;
+function revealBins(radio, bins, from, now) {
+  return {
+    sweep: radio.start,
+    bins,
+    complete: radio.wideband && bins.length === spectrumBins,
+    from,
+    edge: from,
+    start: now,
+    duration: Math.min(360, cadence() * 0.85),
+  };
+}
+function updateReveals(next) {
+  cancelAnimationFrame(animation);
+  nextPaint = 0;
   const now = performance.now();
-  if (now >= reveal.end) {
-    reveal = null;
-    draw(true);
-    return;
-  }
+  reveals = next.radios.map((radio, i) => {
+    const length = next.bins[i].length;
+    if (!motionOK.matches || (!radio.connected && !radio.scanning))
+      return null;
+    // Finish the received sweep even if the next one starts before we paint.
+    // Progress keeps the latest snapshot, so there's no queue of stale sweeps.
+    const active = reveals[i];
+    if (active?.complete && active.sweep !== radio.start) return active;
+    if (!length) return null;
+    const previous = progress?.radios[i];
+    const same = previous && radio.start === previous.start;
+    // A quick sweep can fit between updates. On open or reconnect, draw an
+    // active sweep from bin zero so its first large batch is visible too.
+    // Show an already idle receiver immediately without replaying its sweep.
+    if (radio.wideband) {
+      if (!previous && !radio.scanning) return null;
+    } else if (!same || !radio.scanning) return null;
+
+    // Start at the last painted bin, even when a new batch arrives early.
+    const received = same ? progress.bins[i].length : 0;
+    if (length < received) return null;
+    if (length === received) return active;
+    const from = same ? (active?.edge ?? received) : 0;
+    return revealBins(radio, next.bins[i], from, now);
+  });
+}
+function animateTrace() {
+  const now = performance.now();
   // Bound redraw cost on high refresh rate screens.
-  if (now >= reveal.nextPaint) {
+  if (now >= nextPaint) {
+    reveals.forEach((r, i) => {
+      if (!r) return;
+      const length = r.bins.length;
+      const fraction = Math.min(1, (now - r.start) / r.duration);
+      r.edge = r.from + Math.floor((length - r.from) * fraction);
+      if (r.edge < length) return;
+      // Start the hold on the frame that actually paints the right edge.
+      if (r.complete) {
+        r.holdUntil ??= now + 160;
+        if (now < r.holdUntil) return;
+      }
+      const radio = progress.radios[i], bins = progress.bins[i];
+      reveals[i] = r.sweep !== radio.start && radio.wideband && bins.length
+        ? revealBins(radio, bins, 0, now)
+        : null;
+    });
     draw(true);
-    reveal.nextPaint = now + 32;
+    nextPaint = now + 32;
   }
-  animation = requestAnimationFrame(animateTrace);
+  if (reveals.some(Boolean)) animation = requestAnimationFrame(animateTrace);
 }
 function stopReveal() {
   cancelAnimationFrame(animation);
-  reveal = null;
+  reveals = [];
 }
+motionOK.addEventListener("change", () => {
+  if (!motionOK.matches) {
+    stopReveal();
+    draw(true);
+  }
+});
 function syncStream() {
   scheduleStatus();
   const live = page === "monitor" && !paused;
@@ -1386,37 +1446,13 @@ function syncStream() {
       tuning: next.receiver === info?.receivers[i]?.name ? next.tuning : null,
       error: next.receiver === info?.receivers[i]?.name ? next.error : null,
     }));
-    stopReveal();
-    // Reveal received samples in acquisition order. Never extrapolate past the data.
-    if (
-      motionOK.matches &&
-      next.radios.some(
-        (r, i) =>
-          r.scanning &&
-          progress?.radios[i] &&
-          r.start === progress.radios[i].start &&
-          next.bins[i].length > progress.bins[i].length,
-      )
-    ) {
-      const duration = Math.min(360, cadence() * 0.85);
-      reveal = {
-        from: next.radios.map((r, i) =>
-          r.scanning && r.start === progress.radios[i]?.start
-            ? progress.bins[i].length
-            : next.bins[i].length,
-        ),
-        end: performance.now() + duration,
-        nextPaint: 0,
-        duration,
-      };
-    }
+    updateReveals(next);
     remember(next.senders);
     progress = next;
     streamError = false;
     receivedAt = Date.now();
     paintNow();
-    if (reveal) animateTrace();
-    else draw(true);
+    animateTrace();
   }
   if (demo) return;
   source.onmessage = (e) => receive(JSON.parse(e.data));
@@ -1448,27 +1484,26 @@ setInterval(() => {
     draw(true);
   }
 }, 1500);
+// The trace can still be drawing received bins while the radio is listening.
+function traceActive(radio, i) {
+  return radio.scanning || !!reveals[i];
+}
 function liveTrace() {
   const f = cur();
   if (paused || !progress) return f;
-  const remaining = reveal
-    ? Math.max(0, (reveal.end - performance.now()) / reveal.duration)
-    : 0;
   return {
     live: true,
-    rows: progress.bins.map((bins, i) => {
+    rows: progress.bins.map((received, i) => {
       const prev = f?.rows[i];
       const radio = progress.radios[i];
       if (!radio.connected && !radio.scanning) return null;
-      const edge = remaining
-        ? bins.length -
-          Math.floor(Math.max(0, bins.length - reveal.from[i]) * remaining)
-        : bins.length;
+      const bins = reveals[i]?.bins ?? received;
+      const edge = reveals[i]?.edge ?? bins.length;
       return edge
         ? {
             bins: bins.slice(0, edge).concat(prev?.bins.slice(edge) || []),
             edge,
-            scanning: radio.scanning,
+            scanning: traceActive(radio, i),
           }
         : prev
           ? { ...prev, edge: 0 }
@@ -2533,7 +2568,7 @@ function paintSenders(d) {
       $("liveGroup").value === "audio" && !d.audio
         ? '<div class="hint">No audio counters in the last 5 minutes. Waiting for the transmitter console.</div>'
         : $("liveGroup").value === "classic"
-          ? '<div class="hint">No Classic sender addresses heard in the last 5 minutes. Devices appear when a synchronization packet reveals their address. Channels shows all Classic detections.</div>'
+          ? '<div class="hint">No Bluetooth Classic sender addresses heard in the last 5 minutes. Devices appear when a synchronization packet reveals their address. Open Channels to see all detections.</div>'
           : '<div class="hint">No matching activity in the last 5 minutes.</div>';
     return;
   }
@@ -2641,9 +2676,10 @@ function paintSenders(d) {
   if (focused?.isConnected && focused !== document.activeElement)
     focused.focus({ preventScroll: true });
 }
-function channelLabel(mhz, receiver, bluetoothOnly) {
+function channelLabel(mhz, receiver, bluetoothOnly, detail = false) {
   if (bluetoothOnly)
-    return "Classic " + (mhz - 2402) + (bleAt.has(mhz) ? " / BLE " + bleAt.get(mhz) : "");
+    return (detail ? "Bluetooth Classic" : channelNames.classic) + " " +
+      (mhz - 2402) + (bleAt.has(mhz) ? " / BLE " + bleAt.get(mhz) : "");
   if (mhz >= 2412 && mhz <= 2472 && (mhz - 2407) % 5 === 0)
     return "Wi-Fi " + (mhz - 2407) / 5;
   if (mhz === 2480 && (
@@ -2658,7 +2694,7 @@ function channelLabel(mhz, receiver, bluetoothOnly) {
 }
 function tuningLabel(r, detail = false) {
   if (r.paired_mhz) return `Bluetooth ${r.tuning} + ${r.paired_mhz} MHz`;
-  const channel = channelLabel(r.tuning, r.receiver, r.bluetooth_only);
+  const channel = channelLabel(r.tuning, r.receiver, r.bluetooth_only, detail);
   return detail ? `${channel} · ${r.tuning} MHz` : channel;
 }
 function listenerStatus(r, i) {
@@ -2708,7 +2744,7 @@ function paintNow() {
           : r.connected
             ? "Hold"
             : "Retrying";
-      return `<span class="readout" style="--tone:${colors[i]}"><b>${letter(i)}</b>${esc(value)}<i><em style="width:${r.scanning ? n / 16.7 : 0}%"></em></i></span>`;
+      return `<span class="readout" style="--tone:${colors[i]}"><b>${letter(i)}</b>${esc(value)}<i><em style="width:${r.scanning ? (100 * n) / spectrumBins : 0}%"></em></i></span>`;
     })
     .join("");
   $("sweepNow").innerHTML =
@@ -2761,6 +2797,9 @@ function draw(liveOnly = false) {
   const [lo, hi] = span(),
     f = liveTrace(),
     marker = pin ?? hover;
+  const showCursor = (s, i) =>
+    s?.scanning && s.edge && s.edge >= lo &&
+    (s.edge < hi || (s.edge === hi && reveals[i]?.holdUntil));
   for (const water of [false, true]) {
     const el = $(water ? "waterfall" : "spectrum"),
       W = el.clientWidth,
@@ -2811,7 +2850,7 @@ function draw(liveOnly = false) {
       const scanning =
         current &&
         progress.radios.some(
-          (r, i) => r.scanning && (layer === -1 || i === layer),
+          (r, i) => traceActive(r, i) && (layer === -1 || i === layer),
         );
       const active = current
         ? f.rows.filter(
@@ -2834,13 +2873,7 @@ function draw(liveOnly = false) {
       );
       if (scanning)
         f.rows.forEach((s, i) => {
-          if (
-            s?.scanning &&
-            s.edge &&
-            s.edge > lo &&
-            s.edge < hi &&
-            (layer === -1 || layer === i)
-          ) {
+          if (showCursor(s, i) && s.edge > lo && (layer === -1 || layer === i)) {
             g.fillStyle = colors[i];
             g.fillRect(x(s.edge) - 1, stripY, 2, stripHeight);
           }
@@ -2918,7 +2951,7 @@ function draw(liveOnly = false) {
       for (let i = 1; i < intervals; i++)
         tick(low + i * (high - low) / intervals);
     } else {
-      const step = hi - lo === 1670 ? (W > 720 ? 10 : 20) :
+      const step = hi - lo === spectrumBins ? (W > 720 ? 10 : 20) :
         W > 600 ? 1 : W > 360 ? 2 : 5;
       for (let v = Math.ceil(low / step) * step; v <= high; v += step) {
         if (x((v - 2400) * 20) <= right - 38) tick(v);
@@ -2986,24 +3019,29 @@ function draw(liveOnly = false) {
         }
         portion(lo, Math.min(limit, edge), s.scanning === false ? 0.45 : 1);
         portion(Math.max(edge, lo), limit, 0.32);
-        if (s.edge && edge < 1670 && edge >= lo && edge < hi && s.scanning) {
+        if (showCursor(s, i)) {
           const tail = g.createLinearGradient(x(edge) - 36, 0, x(edge), 0);
           tail.addColorStop(0, colors[i] + "00");
           tail.addColorStop(1, colors[i] + "22");
           g.fillStyle = tail;
           g.fillRect(x(edge) - 36, top, 36, height);
           line(x(edge), top, x(edge), base, colors[i] + "bb");
-          g.beginPath();
-          g.arc(x(edge), y(s.bins[edge - 1]), 7, 0, 2 * Math.PI);
-          g.fillStyle = colors[i] + "40";
-          g.fill();
-          g.beginPath();
-          g.arc(x(edge), y(s.bins[edge - 1]), 3, 0, 2 * Math.PI);
-          g.fillStyle = colors[i];
-          g.fill();
         }
       });
       g.restore();
+      // Centre the dots on the actual sweep edges, outside the plot clip.
+      f?.rows.forEach((s, i) => {
+        if (hide.has(i) || !showCursor(s, i)) return;
+        const X = x(s.edge), Y = y(s.bins[s.edge - 1]);
+        g.beginPath();
+        g.arc(X, Y, 7, 0, 2 * Math.PI);
+        g.fillStyle = colors[i] + "40";
+        g.fill();
+        g.beginPath();
+        g.arc(X, Y, 3, 0, 2 * Math.PI);
+        g.fillStyle = colors[i];
+        g.fill();
+      });
     }
     if (!f) text("No samples", W / 2, H / 2, "center");
     if (marker != null && marker >= lo && marker < hi) {
@@ -3812,7 +3850,7 @@ function automaticMatch(r, pans, history) {
     for (const device of net.devices || []) {
       if (!r.channel) {
         if (device.mac === r.id)
-          exact.push({ name: device.name, device, src, tag: r.band === "classic" ? "Classic address" : "BLE address" });
+          exact.push({ name: device.name, device, src, tag: r.band === "classic" ? "Bluetooth Classic address" : "BLE address" });
       } else if (ieee && device.ieee) {
         if (device.ieee === ieee)
           exact.push({
@@ -4756,7 +4794,7 @@ function deviceActivity(d) {
   if (d.source === "Bluetooth" && rows.length === 2 && row.id === other.id &&
       (row.band === "classic") !== (other.band === "classic"))
     return rows.map((r) =>
-      `<small>${r.band === "classic" ? "Classic" : "BLE"} · ${activity(r)}</small>`).join("");
+      `<small>${r.band === "classic" ? "Bluetooth Classic" : "BLE"} · ${activity(r)}</small>`).join("");
   const status =
     other
       ? "Multiple address matches"
