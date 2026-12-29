@@ -34,7 +34,7 @@ test("Quick sweep finishes across the spectrum while the receiver listens", asyn
   await p.clock.pauseAt(new Date(now + 1000));
   await p.evaluate(() => {
     window.sweep = (n, m, start = 1) => {
-      const bins = [Array(n).fill(-60), Array(m).fill(-75)];
+      const bins = [Array(n).fill(-60 - start), Array(m).fill(-75)];
       const radios = bins.map((row, i) => ({
         receiver: info.receivers[i].name, connected: true, enabled: true,
         start: i ? 1 : start, wideband: i === 0, scanning: row.length < 1670,
@@ -98,6 +98,18 @@ test("Quick sweep finishes across the spectrum while the receiver listens", asyn
   await p.clock.runFor(100);
   const [partial] = await edges();
   assert(partial > 0 && partial < 1670);
+  // A new sweep can arrive before the completed trace has reached the edge.
+  await p.evaluate(() => sweep(114, 1670, 3));
+  assert.equal(await p.textContent("#sweepNow .phase"), "Sweeping");
+  await p.clock.runFor(160);
+  assert.deepEqual(await painted(), { right: true, strip: "LIVE" });
+  assert.equal(await p.evaluate(() => liveTrace().rows[0].bins[1669]), -62);
+  await p.evaluate(() => sweep(300, 1670, 3));
+  assert.deepEqual(await edges(), [1670, 1670]);
+  await p.clock.runFor(240);
+  const [resumed] = await edges();
+  assert(resumed > 0 && resumed < 300);
+  assert.equal(await p.evaluate(() => liveTrace().rows[0].bins[0]), -63);
   await p.emulateMedia({ reducedMotion: "reduce" });
   await p.evaluate(() => sweep(1670, 1670, 3));
   assert.deepEqual(await edges(), [1670, 1670]);
@@ -869,7 +881,7 @@ test("Passive discovery shows known addresses and suppresses ambiguous matches",
     report.classic_known = { [address]: at };
     report.classic_links = { [0x56789a]: [12, at] };
     report.bluetooth = { 2403: { classic: 12, ms: 100 } };
-    report.radios = [{receiver: "Receiver A", passive_fhs: 42}];
+    report.radios = [{receiver: "Receiver A", passive_fhs: 42, tuning: 2402, bluetooth_only: true}];
     await route.fulfill({ json: report });
   });
   await p.goto(url);
@@ -879,6 +891,7 @@ test("Passive discovery shows known addresses and suppresses ambiguous matches",
   await p.waitForSelector('#classicDevices:has-text("Possible link")');
   assert.match(await p.innerText("#classicDevices"), /02:12:34:56:78:9A/);
   assert.match(await p.innerText("#classicMessage"), /42 on-board/);
+  assert.match(await p.textContent("#listener"), /Bluetooth Classic 0 \/ BLE 37 · 2402 MHz/);
   assert.equal(await p.locator("#importClassic").count(), 0);
   assert.equal(await p.evaluate(() => classicDevices({
     classic_known: { "02:12:34:56:78:9A": 1, "02:AA:BB:56:78:9A": 2 },

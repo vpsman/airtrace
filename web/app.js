@@ -1319,15 +1319,30 @@ for (const id of ["liveInterval", "liveSort", "liveSize"]) {
     }
   };
 }
+function revealBins(radio, bins, from, now) {
+  return {
+    sweep: radio.start,
+    bins,
+    complete: radio.wideband && bins.length === 1670,
+    from,
+    edge: from,
+    start: now,
+    duration: Math.min(360, cadence() * 0.85),
+  };
+}
 function updateReveals(next) {
   cancelAnimationFrame(animation);
   nextPaint = 0;
   const now = performance.now();
-  const duration = Math.min(360, cadence() * 0.85);
   reveals = next.radios.map((radio, i) => {
     const length = next.bins[i].length;
-    if (!motionOK.matches || !length || (!radio.connected && !radio.scanning))
+    if (!motionOK.matches || (!radio.connected && !radio.scanning))
       return null;
+    // Finish the received sweep even if the next one starts before we paint.
+    // Progress keeps the latest snapshot, so there's no queue of stale sweeps.
+    const active = reveals[i];
+    if (active?.complete && active.sweep !== radio.start) return active;
+    if (!length) return null;
     const previous = progress?.radios[i];
     const same = previous && radio.start === previous.start;
     // A quick sweep can start and finish between two updates. Don't replay
@@ -1339,9 +1354,9 @@ function updateReveals(next) {
     // Start at the last painted bin, even when a new batch arrives early.
     const received = same ? progress.bins[i].length : 0;
     if (length < received) return null;
-    if (length === received) return reveals[i];
-    const from = same ? (reveals[i]?.edge ?? received) : 0;
-    return { from, edge: from, start: now, duration };
+    if (length === received) return active;
+    const from = same ? (active?.edge ?? received) : 0;
+    return revealBins(radio, next.bins[i], from, now);
   });
 }
 function animateTrace() {
@@ -1350,16 +1365,19 @@ function animateTrace() {
   if (now >= nextPaint) {
     reveals.forEach((r, i) => {
       if (!r) return;
-      const length = progress.bins[i].length;
+      const length = r.bins.length;
       const fraction = Math.min(1, (now - r.start) / r.duration);
       r.edge = r.from + Math.floor((length - r.from) * fraction);
       if (r.edge < length) return;
       // Start the hold on the frame that actually paints the right edge.
-      if (progress.radios[i].wideband && length === 1670) {
+      if (r.complete) {
         r.holdUntil ??= now + 160;
         if (now < r.holdUntil) return;
       }
-      reveals[i] = null;
+      const radio = progress.radios[i], bins = progress.bins[i];
+      reveals[i] = r.sweep !== radio.start && radio.wideband && bins.length
+        ? revealBins(radio, bins, 0, now)
+        : null;
     });
     draw(true);
     nextPaint = now + 32;
@@ -1472,10 +1490,11 @@ function liveTrace() {
   if (paused || !progress) return f;
   return {
     live: true,
-    rows: progress.bins.map((bins, i) => {
+    rows: progress.bins.map((received, i) => {
       const prev = f?.rows[i];
       const radio = progress.radios[i];
       if (!radio.connected && !radio.scanning) return null;
+      const bins = reveals[i]?.bins ?? received;
       const edge = reveals[i]?.edge ?? bins.length;
       return edge
         ? {
@@ -2654,9 +2673,10 @@ function paintSenders(d) {
   if (focused?.isConnected && focused !== document.activeElement)
     focused.focus({ preventScroll: true });
 }
-function channelLabel(mhz, receiver, bluetoothOnly) {
+function channelLabel(mhz, receiver, bluetoothOnly, detail = false) {
   if (bluetoothOnly)
-    return channelNames.classic + " " + (mhz - 2402) + (bleAt.has(mhz) ? " / BLE " + bleAt.get(mhz) : "");
+    return (detail ? "Bluetooth Classic" : channelNames.classic) + " " +
+      (mhz - 2402) + (bleAt.has(mhz) ? " / BLE " + bleAt.get(mhz) : "");
   if (mhz >= 2412 && mhz <= 2472 && (mhz - 2407) % 5 === 0)
     return "Wi-Fi " + (mhz - 2407) / 5;
   if (mhz === 2480 && (
@@ -2671,7 +2691,7 @@ function channelLabel(mhz, receiver, bluetoothOnly) {
 }
 function tuningLabel(r, detail = false) {
   if (r.paired_mhz) return `Bluetooth ${r.tuning} + ${r.paired_mhz} MHz`;
-  const channel = channelLabel(r.tuning, r.receiver, r.bluetooth_only);
+  const channel = channelLabel(r.tuning, r.receiver, r.bluetooth_only, detail);
   return detail ? `${channel} · ${r.tuning} MHz` : channel;
 }
 function listenerStatus(r, i) {
