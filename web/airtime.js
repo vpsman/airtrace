@@ -29,8 +29,6 @@ function createAirtime() {
   const wifiTiming = (r) => metric === "us" && r.band === "wifi";
   const displayChannel = (r) => wifiTiming(r) ? r.timed_channel : r.channel;
   const sampled = (r) => wifiTiming(r) ? r.timed_ms : r.ms;
-  const matches = (r) => eligible(r) && (!band.value || band.value === r.band ||
-    (r.band === "zigbee" && band.value === String(r.channel)));
 
   function controls() {
     const air = metric === "us";
@@ -45,11 +43,13 @@ function createAirtime() {
     for (const b of $("airMetric").children)
       b.setAttribute("aria-pressed", b.dataset.metric === metric);
     const selected = band.value;
-    band.replaceChildren(new Option("All radios", ""), new Option("Zigbee / 802.15.4", "zigbee"),
-      new Option("Bluetooth LE", "ble"), new Option("Bluetooth Classic", "classic"), new Option("Wi-Fi", "wifi"));
-    if (!air) band.append(new Option("Wireless audio", "audio"));
+    band.replaceChildren(new Option("All radios", ""), new Option("Wi-Fi", "wifi"),
+      new Option("Wi-Fi APs", "ap"), new Option("Wi-Fi clients", "client"),
+      new Option("Zigbee / 802.15.4", "zigbee"));
     for (const ch of info?.zigbee_channels || [])
-      band.add(new Option("802.15.4 · Ch " + ch, ch));
+      band.add(new Option("Zigbee · Ch " + ch, ch));
+    band.append(new Option("Bluetooth LE", "ble"), new Option("Bluetooth Classic", "classic"));
+    if (!air) band.append(new Option("Wireless audio", "audio"));
     band.value = selected;
     if (band.selectedIndex < 0) band.selectedIndex = 0;
     $("airBoard").classList.toggle("framesOnly", !air);
@@ -224,19 +224,29 @@ function createAirtime() {
     if (active && !clientAddresses.has(active.button)) setReveal(null);
     if (!data) return;
     const pans = observedPans(data);
-    const candidates = data.senders.filter((r) => matches(r) && r[metric] > 0)
+    // APs and clients share channel coverage, including quiet intervals.
+    const role = ["ap", "client"].includes(band.value) ? band.value : "";
+    const radio = role ? "wifi" : band.value;
+    const matchesRadio = (r) => eligible(r) && (!radio || radio === r.band ||
+      (r.band === "zigbee" && radio === String(r.channel)));
+    const matchesRole = (r) => !role || r.wifi === role;
+    const matches = (r) => matchesRadio(r) && matchesRole(r) && r[metric] > 0;
+    const candidates = data.senders.filter(matches)
       .sort((a, b) => b[metric] - a[metric] || b.last - a.last);
-    const others = (data.others || []).filter((r) => matches(r) && r[metric] > 0);
-    const wifi = data.senders.concat(data.others || []).filter((r) => r.band === "wifi");
+    const others = (data.others || []).filter(matches);
+    const wifi = data.senders.concat(data.others || []).filter((r) => r.band === "wifi" && matchesRole(r));
     const frames = sum(wifi.map((r) => r.count)), timed = sum(wifi.map((r) => r.timed || 0));
     const timingEnabled = data.coverage.some((c) => c.band === "wifi" && c.timed_ms?.some(Boolean));
     const note = $("airWifi");
-    note.hidden = (band.value && band.value !== "wifi") ||
+    note.hidden = (radio && radio !== "wifi") ||
       (!frames && !data.wifi_dropped && !data.wifi_timing_errors);
-    note.textContent = "Wi-Fi · " + number(timed) + " of " + number(frames) + " frames timed." +
+    const wifiLabel = role ? band.selectedOptions[0].text : "Wi-Fi";
+    note.textContent = wifiLabel + " · " + number(timed) + " of " + number(frames) + " frames timed." +
       (frames && !timingEnabled ? " Estimates need receiver firmware v6 and wifi_airtime enabled." :
         timed < frames ? " Untimed frames contribute counts only." : "") +
-      (data.wifi_dropped ? " Receiver limits dropped " + number(data.wifi_dropped) + " more." : "") +
+      (role && (data.wifi_dropped || data.wifi_timing_errors) ? " All Wi-Fi ·" : "") +
+      (data.wifi_dropped ? " Receiver limits dropped " + number(data.wifi_dropped) +
+        (data.wifi_dropped === 1 ? " frame." : " frames.") : "") +
       (data.wifi_timing_errors ? " Ignored " + number(data.wifi_timing_errors) +
         (data.wifi_timing_errors === 1 ? " invalid timing record." : " invalid timing records.") : "") +
       " Wi-Fi 6 (802.11ax) and multi-stream frames are outside receiver coverage. 40 MHz frames may be missed.";
@@ -251,7 +261,7 @@ function createAirtime() {
     message.hidden = !!ranked.length;
     if (!ranked.length) {
       if (metric === "us" && frames && !timed && !note.hidden) {
-        message.textContent = "Choose Frames for Wi-Fi counts. No Wi-Fi frames have timing data in this period.";
+        message.textContent = "Choose Frames for Wi-Fi counts. No timing data for " + wifiLabel + " in this period.";
       } else if (metric === "us" && !info.zigbee_channels && !data.coverage.some((c) => c.band === "wifi")) {
         message.textContent = "No airtime sampled yet. Enable [talkers] for Bluetooth and Zigbee / 802.15.4 or " +
           "[wifi] with wifi_airtime on a v6 receiver. History starts with new listening windows.";
@@ -281,7 +291,7 @@ function createAirtime() {
         g.values[slot] += pair[metric === "us" ? 1 : 0];
     });
     leader(groups);
-    chart(groups);
+    chart(groups, data.coverage.filter(matchesRadio));
     rows();
   }
 
@@ -341,9 +351,8 @@ function createAirtime() {
   window.addEventListener("scroll", () => {
     if (!tip.hidden && !barInView(plot.querySelector(".airBars").getBoundingClientRect())) tip.hidden = true;
   }, {passive:true});
-  function chart(groups) {
+  function chart(groups, coverage) {
     const { start, origin = start, step, size, now } = data;
-    const coverage = data.coverage.filter(matches);
     const amounts = Array.from({ length: size }, (_, i) => sum(groups.map((g) => g.values[i])));
     const max = Math.max(...amounts);
     const unit = metric === "us" ? "airtime" : "frames";

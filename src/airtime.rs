@@ -151,8 +151,6 @@ pub fn record_audio(db: &Connection, w: &audio::Interval) -> Result<()> {
 struct Sender {
     id: String,
     #[serde(skip)]
-    role: String,
-    #[serde(skip)]
     keep: bool,
     count: u64,
     #[serde(skip)]
@@ -279,7 +277,7 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
     let mut wifi_ms = BTreeMap::<u16, Coverage>::new();
     let mut wifi_dropped = 0;
     let mut wifi_timing_errors = 0;
-    let mut groups = BTreeMap::<(String, u16), Group>::new();
+    let mut groups = BTreeMap::<(String, u16, String), Group>::new();
     // Bring each sender's hours together before trimming finished senders.
     // Empty role/ID sorts coverage first. ID before channel combines Wi-Fi tunings.
     let mut stmt = db.prepare(
@@ -345,18 +343,14 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         else {
             continue;
         };
-        let group = groups.entry((band, key_ch)).or_default();
-        if group
-            .rows
-            .last()
-            .is_none_or(|row| row.id != id || row.role != role)
-        {
+        // Keep Wi-Fi AP and client rankings and omitted totals independent.
+        let group = groups.entry((band, key_ch, role)).or_default();
+        if group.rows.last().is_none_or(|row| row.id != id) {
             if group.rows.len() >= 3 * LIMIT {
                 group.compact();
             }
             group.rows.push(Sender {
                 id,
-                role,
                 ..Default::default()
             });
         }
@@ -391,19 +385,15 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
     }
     let mut items = vec![];
     let mut others = vec![];
-    for ((band, channel), mut group) in groups {
+    for ((band, channel, role), mut group) in groups {
         group.compact();
         let names = match &cfg.wifi {
-            Some(cfg) if band == "wifi" => wifi::broadcast_names(
+            Some(cfg) if band == "wifi" && role == "ap" => wifi::broadcast_names(
                 db,
                 cfg,
                 start,
                 now,
-                group
-                    .rows
-                    .iter()
-                    .filter(|s| s.role == "ap")
-                    .map(|s| s.id.as_str()),
+                group.rows.iter().map(|s| s.id.as_str()),
             )?,
             _ => BTreeMap::new(),
         };
@@ -413,6 +403,7 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
                 "count":rest.other.count,"us":has_time.then_some(rest.other.us),
                 "series":rest.other.series});
             if band == "wifi" {
+                row["wifi"] = json!(role);
                 row["timed"] = json!(rest.other.timed);
                 row["min_timed_ms"] = json!(rest.min_timed_ms);
                 row["max_timed_ms"] = json!(rest.max_timed_ms);
@@ -423,15 +414,13 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
             let mut row = json!(sender);
             row["channel"] = json!(sender.channels.iter().max_by_key(|(_, n)| *n).unwrap().0);
             row["band"] = json!(band);
-            if !sender.role.is_empty() {
-                row[&band] = json!(sender.role);
+            if !role.is_empty() {
+                row[&band] = json!(role);
                 if sender.us == 0 {
                     row["us"] = Value::Null;
                 }
-                if sender.role == "ap" {
-                    if let Some(name) = names.get(sender.id.as_str()) {
-                        row["ssid"] = json!(name);
-                    }
+                if let Some(name) = names.get(sender.id.as_str()) {
+                    row["ssid"] = json!(name);
                 }
                 if band == "wifi" {
                     row["timed"] = json!(sender.timed);
@@ -839,26 +828,39 @@ mod tests {
     }
 
     #[test]
-    fn omitted_wifi_totals_keep_untimed_senders_out_of_airtime() {
+    fn omitted_wifi_totals_are_separate_by_role_and_timing() {
         let mut cfg = example();
         cfg.wifi = Some(toml::from_str("channels=[1]").unwrap());
         let db = Store::open(":memory:").unwrap();
         let now = now();
         let sample = Sample::wifi(&db.0, now, 1, 400, true, 0, 0).unwrap();
         for i in 0..=LIMIT {
-            sample.add("ap", &i.to_string(), 5, 0, now, None).unwrap();
+            sample
+                .add("ap", &i.to_string(), 5, 160, now, Some(&"2".into()))
+                .unwrap();
             sample
                 .add("client", &i.to_string(), 2, 80, now, Some(&"1".into()))
                 .unwrap();
         }
+        sample.add("ap", "untimed", 1, 0, now, None).unwrap();
         let report = history(&db.0, &cfg, now, 1).unwrap();
-        let rest = &report["others"];
+        let rows = report["senders"].as_array().unwrap();
+        for role in ["ap", "client"] {
+            assert_eq!(rows.iter().filter(|r| r["wifi"] == role).count(), LIMIT);
+        }
+        let rest = report["others"].as_array().unwrap();
+        assert_eq!(rest.len(), 3);
+        assert_eq!(rest[0]["wifi"], "ap");
         assert_eq!(rest[0]["senders"], 1);
         assert!(rest[0]["us"].is_null());
+        assert_eq!(rest[1]["wifi"], "ap");
         assert_eq!(rest[1]["senders"], 1);
-        assert_eq!(rest[1]["timed"], 1);
-        assert_eq!(rest[1]["min_timed_ms"], 400);
-        assert_eq!(rest[1]["series"]["23"], json!([2, 80]));
+        assert_eq!(rest[1]["series"]["23"], json!([5, 160]));
+        assert_eq!(rest[2]["wifi"], "client");
+        assert_eq!(rest[2]["senders"], 1);
+        assert_eq!(rest[2]["timed"], 1);
+        assert_eq!(rest[2]["min_timed_ms"], 400);
+        assert_eq!(rest[2]["series"]["23"], json!([2, 80]));
     }
 
     #[test]

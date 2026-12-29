@@ -139,11 +139,22 @@ try {
   await p.fill("#airSearch", await rows.nth(1).locator(".airIdentity b").textContent());
   assert.equal(await rows.count(), 1);
   assert.equal(await rows.first().innerText(), before);
-  await p.selectOption("#airBand", "25");
+  await p.selectOption("#airBand", { label: "Zigbee · Ch 25" });
   assert(await p.isHidden("#airReport"));
   assert.match(await p.innerText("#airMessage"), /No senders/);
   await p.selectOption("#airBand", "");
+  for (const [label, count, subtitle] of [["Wi-Fi APs", 3, "Wi-Fi AP"], ["Wi-Fi clients", 4, "Wi-Fi client"]]) {
+    await p.selectOption("#airBand", { label });
+    assert.equal(await rows.count(), count);
+    assert.equal(await rows.filter({ hasText: subtitle }).count(), count);
+    assert.equal(await p.locator("#airLegend span").count(), count);
+    assert.equal(await p.locator(".airBars .gap").count(), 0);
+    assert((await p.innerText("#airWifi")).startsWith(label));
+  }
   await p.click('[data-metric="count"]');
+  assert.equal(await p.inputValue("#airBand"), "client");
+  assert.equal(await rows.count(), 4);
+  await p.selectOption("#airBand", "");
   assert.equal(await rows.count(), 18);
   await p.selectOption("#airBand", "wifi");
   assert.equal(await rows.count(), 7);
@@ -516,13 +527,14 @@ try {
     senders: [light, ...Array.from({ length: 300 }, (_, i) => ({
       id: "ble-" + i, band: "ble", channel: 0, count: 2, us: 500, ms: 12000, last: now,
       series: [[2, 500]],
-    })), ...Array.from({ length: 300 }, (_, i) => ({
-      id: "wifi-" + i, band: "wifi", wifi: "client", channel: 1, count: 2, us: null,
+    })), ...["ap", "client"].flatMap(wifi => Array.from({ length: 300 }, (_, i) => ({
+      id: wifi + "-" + i, band: "wifi", wifi, channel: 1, count: 2, us: null,
       ms: 60000, last: now, series: [[2, 0]],
-    }))],
+    })))],
     others: [
       { band: "ble", channel: 0, senders: 300, count: 600, us: 150000, series: [[600, 150000]], min_ms: 12000, max_ms: 12000 },
-      { band: "wifi", channel: 0, senders: 1, count: 1, us: null, series: [[1, 0]], min_ms: 12000, max_ms: 12000 },
+      { band: "wifi", wifi: "client", channel: 0, senders: 1, count: 1, us: null, series: [[1, 0]], min_ms: 12000, max_ms: 12000 },
+      { band: "wifi", wifi: "ap", channel: 0, senders: 2, count: 2, us: null, series: [[2, 0]], min_ms: 60000, max_ms: 60000 },
     ],
   } }));
   await p.goto((process.argv[2] || "http://127.0.0.1:18787/") + "?test=leaders#airtime");
@@ -530,12 +542,20 @@ try {
   assert.equal(await selectedPeriod.innerText(), "7d");
   assert.equal(await p.innerText(".airRing strong"), "50%");
   assert.equal(await p.innerText("#airCount"), "300 of 601");
-  assert.match(await p.innerText("#airWifi"), /0 of 601 frames timed/);
+  assert.match(await p.innerText("#airWifi"), /0 of 1,203 frames timed/);
   assert(await p.isVisible("#airSampling"));
   await p.click('[data-metric="count"]');
   await p.selectOption("#airBand", "wifi");
-  assert.equal(await p.innerText("#airCount"), "300 of 301");
+  assert.equal(await p.innerText("#airCount"), "300 of 603");
+  assert.equal(await p.innerText("#airTrendTitle"), "Captured frames · 1,203");
   assert(await p.isVisible("#airSampling"));
+  await p.selectOption("#airBand", "ap");
+  assert.equal(await p.innerText("#airCount"), "300 of 302");
+  assert.equal(await p.innerText("#airTrendTitle"), "Captured frames · 602");
+  assert(await p.isHidden("#airSampling"));
+  await p.selectOption("#airBand", "client");
+  assert.equal(await p.innerText("#airCount"), "300 of 301");
+  assert.equal(await p.innerText("#airTrendTitle"), "Captured frames · 601");
   await p.click('[data-metric="us"]');
   assert(await p.isHidden("#airReport"));
   assert.match(await p.innerText("#airMessage"), /Choose Frames/);
@@ -610,7 +630,9 @@ try {
     coverage: [{ band: "wifi", channel: 1, ms: [3000, 2000], timed_ms: [0, 2000] }],
     senders: [light, { band: "wifi", wifi: "ap", id: "02:00:00:00:00:01", channel: 6, ssid,
       timed_channel: 1, count: 1200, timed: 600, us: 900000, ms: 5000, timed_ms: 2000,
-      last: now, series: [[500, 0], [700, 900000]] }],
+      last: now, series: [[500, 0], [700, 900000]] },
+      { band: "wifi", wifi: "client", id: "02:00:00:00:00:02", channel: 1,
+        count: 100, timed: 0, us: null, ms: 5000, last: now, series: [[100, 0]] }],
   } }));
   await p.click('[data-days="14"]');
   await p.waitForSelector('.airWinner:has-text("Wi-Fi AP")');
@@ -631,8 +653,20 @@ try {
     }), "Keep the value on the same line as a long SSID at " + width);
   }
   assert.equal(await p.innerText(".airRing strong"), "75%");
-  assert.match(await p.innerText("#airWifi"), /600 of 1,200 frames timed.*dropped 3/);
+  assert.match(await p.innerText("#airWifi"), /600 of 1,300 frames timed.*dropped 3/);
   assert.match(await p.innerText("#airWifi"), /Ignored 2 invalid timing records/);
+  await p.selectOption("#airBand", "client");
+  assert(await p.isHidden("#airReport"));
+  assert.match(await p.innerText("#airMessage"), /Choose Frames/);
+  assert.match(await p.innerText("#airWifi"), /0 of 100 frames timed.*All Wi-Fi · Receiver limits dropped 3 frames/);
+  await p.click('[data-metric="count"]');
+  assert.equal(await p.innerText(".airRing strong"), "100%");
+  assert.match(await bars.last().getAttribute("aria-label"), / · 0 frames/);
+  await p.selectOption("#airBand", "ap");
+  assert.equal(await p.innerText("#airTrendTitle"), "Captured frames · 1,200");
+  assert.match(await p.innerText("#airWifi"), /600 of 1,200 frames timed/);
+  await p.click('[data-metric="us"]');
+  await p.selectOption("#airBand", "");
   assert.match(await rows.first().innerText(), /Ch 1/);
   assert.equal(await rows.first().locator(".airSpeed").innerText(), "450.00");
   await rows.first().click();
