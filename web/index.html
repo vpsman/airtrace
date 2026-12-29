@@ -183,7 +183,7 @@
             </div>
             <details class="airHelp">
               <summary>How are senders ranked?</summary>
-              <p>Airtime combines decoded Zigbee / 802.15.4, Bluetooth LE and Classic synchronization frames with estimated Wi-Fi beacon and data durations. Shared Classic access codes alone and BLE data frames cannot identify individual senders and are excluded. Share is each sender’s fraction of that total within the selected radio filter. The bars compare senders with the leader.</p>
+              <p>Airtime combines decoded Zigbee / 802.15.4, Bluetooth LE and Bluetooth Classic synchronization frames with estimated Wi-Fi beacon and data durations. Shared Bluetooth Classic access codes and BLE data frames are excluded because they cannot identify individual senders. Share is each sender’s fraction of that total within the selected radio filter. The bars compare senders with the leader.</p>
               <p>Expand a Wi-Fi AP to rank clients sending to that radio in the selected period. Client shares and graphs use tracked uploads only. Hover over a client’s bars to see interval starts and totals. In Airtime, stripes on a client graph mark uploads without timing. Switch to Frames to see their counts.</p>
               <p>Each 400 ms window uses the last AP heard from that client. Radios sharing an SSID stay separate. The server stores client totals from new samples. Only the browser managing Wi-Fi tracking can read them.</p>
               <p>Wi-Fi estimates use frame lengths and radio rates. Aggregated frames omit shared overhead. The receiver misses Wi-Fi 6 (802.11ax) transmissions and frames using multiple spatial streams. It listens on a single 20 MHz channel and may miss 40 MHz frames. Busy devices can rank low even when every captured frame has timing. Only timed frames contribute airtime. The Wi-Fi airtime rate uses timing-enabled scans on channels with timed observations.</p>
@@ -328,8 +328,8 @@
               <div id="liveRows"></div>
               <section id="liveClassic" hidden>
                 <div class="row">
-                  <b>Classic activity · 5 min</b>
-                  <button id="openClassic" class="link">Classic discovery →</button>
+                  <b>Bluetooth Classic activity · 5 min</b>
+                  <button id="openClassic" class="link">Bluetooth Classic discovery →</button>
                 </div>
                 <div class="hint" id="liveClassicStats"></div>
                 <div id="liveClassicRows" class="classicList"></div>
@@ -373,11 +373,11 @@
               <div id="bluetoothStats" hidden>
                 <button data-protocol="Bluetooth Classic"><b>Bluetooth Classic · BR/EDR</b><small id="classicStats"></small></button>
                 <button data-protocol="Bluetooth LE"><b>Bluetooth LE</b><small id="bleStats"></small></button>
-                <small>Access codes can be shared by multiple devices. Classic devices appear when a synchronization packet reveals the sender’s address. Select a radio to inspect channels over the last 5 minutes.</small>
+                <small>Access codes can be shared by multiple devices. Bluetooth Classic devices appear when a synchronization packet reveals the sender’s address. Select a radio to inspect channels over the last 5 minutes.</small>
               </div>
               <details id="classicDiscovery" hidden>
-                <summary>Classic discovery <span id="classicCount"></span></summary>
-                <p>Receivers listen for Classic synchronization packets during normal scans.
+                <summary>Bluetooth Classic discovery <span id="classicCount"></span></summary>
+                <p>Receivers listen for Bluetooth Classic synchronization packets during normal scans.
                   Airtrace sends no inquiries. A device can stay connected for hours without
                   sending another full address.</p>
                 <p>A possible link matches the last 24 address bits of one known device.

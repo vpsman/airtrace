@@ -313,9 +313,11 @@ fn receiver_loop(a: Shared, i: usize, tx: Recorder) {
     // Start each location with the same sweep. No barrier on slower peers.
     loop {
         let start = now();
+        let wide = remaining > 0;
         {
             let mut s = state.lock().unwrap();
             s.start = start;
+            s.wideband = wide;
             s.scanning = true;
             s.bins.clear();
             s.health.progress = 0;
@@ -338,7 +340,6 @@ fn receiver_loop(a: Shared, i: usize, tx: Recorder) {
             }
             state.lock().unwrap().scanning = true;
         };
-        let wide = remaining > 0;
         let result = if wide {
             match wideband::sweep(r, &a.cfg, progress, listen) {
                 Ok((bins, timing)) => {

@@ -92,6 +92,7 @@ impl Mesh {
 pub struct Radio {
     pub start: u64,
     pub bins: Vec<i8>,
+    pub wideband: bool,
     pub scanning: bool,
     pub tuning: Option<u16>,
     pub window_completed: bool,
@@ -144,7 +145,7 @@ impl Radio {
     }
 
     fn status(&self, a: &App, i: usize) -> Value {
-        json!({"start":self.start,"scanning":self.scanning,"tuning":self.tuning,"bluetooth_only":self.bluetooth_only,
+        json!({"start":self.start,"wideband":self.wideband,"scanning":self.scanning,"tuning":self.tuning,"bluetooth_only":self.bluetooth_only,
             "paired_mhz":self.paired_mhz,"phase_reused":self.phase_reused,"phase_retries":self.phase_retries,
             "phase_pairs":self.phase_pairs,"passive_fhs":self.passive_fhs,"pair_fallbacks":self.pair_fallbacks,"error":self.error.as_ref().or(self.wifi_error.as_ref()),"wifi_error":self.wifi_error,
             "receiver":a.cfg.receiver[i].name,"connected":self.health.connected,

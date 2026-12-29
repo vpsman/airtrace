@@ -22,6 +22,88 @@ async function newPage(t) {
 
 const selectedWidth = (p) => p.getAttribute("#wifiWidth [aria-pressed=true]", "value");
 
+test("Quick sweep finishes across the spectrum while the receiver listens", async (t) => {
+  const p = await newPage(t);
+  await p.addInitScript(() => {
+    window.EventSource = class { close() {} };
+  });
+  await p.goto(url);
+  await p.waitForSelector(".rx");
+  const now = Date.now();
+  await p.clock.install({ time: new Date(now) });
+  await p.clock.pauseAt(new Date(now + 1000));
+  await p.evaluate(() => {
+    window.sweep = (n, m, start = 1) => {
+      const bins = [Array(n).fill(-60), Array(m).fill(-75)];
+      const radios = bins.map((row, i) => ({
+        receiver: info.receivers[i].name, connected: true, enabled: true,
+        start: i ? 1 : start, wideband: i === 0, scanning: row.length < 1670,
+        tuning: row.length === 1670 ? 2412 : null,
+      }));
+      stream.onmessage({ data: JSON.stringify({ now: Date.now(), radios, bins, senders: [] }) });
+    };
+  });
+  const edges = () => p.evaluate(() => liveTrace().rows.map((r) => r?.edge ?? 0));
+  let previous = 0;
+  for (const n of [114, 300, 480, 660, 840, 1020, 1200, 1380]) {
+    await p.evaluate((n) => sweep(n, 720), n);
+    await p.clock.runFor(100);
+    const [edge, conventional] = await edges();
+    assert(edge > previous && edge < n);
+    assert.equal(conventional, 720);
+    await p.clock.runFor(150);
+    assert.deepEqual(await edges(), [n, 720]);
+    previous = n;
+  }
+
+  await p.evaluate(() => sweep(1670, 1670));
+  assert.equal(await p.textContent("#sweepNow .phase"), "Listening");
+  await p.clock.runFor(100);
+  const [last, iq] = await edges();
+  assert(last > 1380 && last < 1670);
+  assert.equal(iq, 1670);
+  assert.equal(await p.evaluate(() => liveTrace().rows[1].scanning), false);
+  await p.evaluate(() => sweep(1670, 1670));
+  const [repeated] = await edges();
+  assert(repeated >= last && repeated < 1670, "Repeated samples preserve the moving edge");
+  await p.clock.runFor(160);
+  const painted = () => p.evaluate(() => {
+    const g = $("spectrum").getContext("2d"), w = $("waterfall").getContext("2d");
+    const arc = g.arc, fillText = w.fillText;
+    const result = { right: false, strip: "" };
+    try {
+      g.arc = function (x, ...args) {
+        if (x === g.canvas.clientWidth - 14) result.right = true;
+        return arc.call(this, x, ...args);
+      };
+      w.fillText = function (text, ...args) {
+        if (["LIVE", "HOLD"].includes(text)) result.strip = text;
+        return fillText.call(this, text, ...args);
+      };
+      draw(true);
+      return result;
+    } finally {
+      g.arc = arc;
+      w.fillText = fillText;
+    }
+  });
+  assert.deepEqual(await edges(), [1670, 1670]);
+  assert.deepEqual(await painted(), { right: true, strip: "LIVE" });
+  await p.clock.runFor(200);
+  assert.deepEqual(await painted(), { right: false, strip: "HOLD" });
+  assert.equal(await p.evaluate(() => liveTrace().rows[0].scanning), false);
+
+  // A slower refresh can deliver an entire new sweep in one update.
+  await p.evaluate(() => sweep(1670, 1670, 2));
+  await p.clock.runFor(100);
+  const [partial] = await edges();
+  assert(partial > 0 && partial < 1670);
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await p.evaluate(() => sweep(1670, 1670, 3));
+  assert.deepEqual(await edges(), [1670, 1670]);
+  assert.deepEqual(await painted(), { right: false, strip: "HOLD" });
+});
+
 test("Wi-Fi selection before the first receiver status", async (t) => {
   const p = await newPage(t);
   let releaseStatus;
@@ -684,6 +766,10 @@ test("Bluetooth Classic and LE distinguish access codes, frames and channel ener
   assert.match(await p.locator(".chan").last().innerText(), /2480 MHz/);
   await p.click("#channelsList [data-range=classic0]");
   assert.equal(await p.inputValue("#range"), "classic0");
+  assert.equal(await p.textContent("#range option:checked"), "Bluetooth 0 · 2402 MHz");
+  assert.equal(await p.textContent("#channelGuide .classic > span"), "Bluetooth");
+  assert.equal(await p.getAttribute("#channelGuide [data-range=classic1]", "aria-label"),
+    "Bluetooth 1 · 2403 MHz");
   await p.click("#channelGuide [data-range=classic1]");
   assert.equal(await p.inputValue("#range"), "classic1");
   await p.click("[data-page=channels]");
@@ -729,6 +815,8 @@ test("One listener displays both simultaneous Bluetooth frequencies", async (t) 
   await p.goto(url);
   await p.waitForFunction(() => document.querySelector("#tuneNow").textContent.includes("2404 + 2412 MHz"));
   assert.match(await p.innerText("#sweepNow"), /Bluetooth 2404 \+ 2412 MHz/);
+  assert.equal(await p.evaluate(() => channelLabel(2403, "Receiver A", true)), "Bluetooth 1");
+  assert.equal(await p.evaluate(() => channelLabel(2402, "Receiver A", true)), "Bluetooth 0 / BLE 37");
 });
 
 test("Classic and LE senders can share an address and have independent labels", async (t) => {
@@ -755,6 +843,8 @@ test("Classic and LE senders can share an address and have independent labels", 
   assert.equal(await rows.count(), 2);
   await p.selectOption("#liveGroup", "classic");
   assert.equal(await rows.count(), 1);
+  assert.match(await p.textContent("#liveClassic .row b"), /Bluetooth Classic activity/);
+  assert.match(await p.textContent("#openClassic"), /Bluetooth Classic discovery/);
   assert.match(await rows.innerText(), /Bluetooth Classic/i);
   await rows.click();
   await p.fill("#newName", "Desk headphones");
@@ -784,6 +874,7 @@ test("Passive discovery shows known addresses and suppresses ambiguous matches",
   });
   await p.goto(url);
   await p.click("[data-page=devices]");
+  assert.match(await p.textContent("#classicDiscovery summary"), /Bluetooth Classic discovery/);
   await p.click("#classicDiscovery summary");
   await p.waitForSelector('#classicDevices:has-text("Possible link")');
   assert.match(await p.innerText("#classicDevices"), /02:12:34:56:78:9A/);
@@ -808,6 +899,6 @@ test("Known devices shows separate Classic and LE activity for one address", asy
     drawTalkers();
     return document.querySelector("#inventory").textContent;
   });
-  assert.match(activity, /Classic · 3 frames · 3\.00\/s/);
+  assert.match(activity, /Bluetooth Classic · 3 frames · 3\.00\/s/);
   assert.match(activity, /BLE · 2 frames · 2\.00\/s/);
 });
