@@ -831,7 +831,7 @@ test("One listener displays both simultaneous Bluetooth frequencies", async (t) 
   assert.equal(await p.evaluate(() => channelLabel(2402, "Receiver A", true)), "Bluetooth 0 / BLE 37");
 });
 
-test("Classic and LE senders can share an address and have independent labels", async (t) => {
+test("Bluetooth Classic and LE senders can share an address and have independent labels", async (t) => {
   const p = await newPage(t);
   await p.addInitScript(() => {
     window.EventSource = class {
@@ -899,7 +899,7 @@ test("Passive discovery shows known addresses and suppresses ambiguous matches",
   }, 4).length), 0);
 });
 
-test("Known devices shows separate Classic and LE activity for one address", async (t) => {
+test("Known devices shows separate Bluetooth Classic and LE activity for one address", async (t) => {
   const p = await newPage(t);
   await p.goto(url + "#devices");
   await p.waitForFunction(() => counts?.senders);

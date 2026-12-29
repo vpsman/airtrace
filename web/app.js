@@ -492,7 +492,9 @@ const esc = (s) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
-const num = (x) => Math.max(0, Math.min(1669, Math.floor((x - 2400) * 20))),
+const spectrumBins = 1670; // 50 kHz bins from 2400 to 2483.5 MHz in both sweep modes.
+const num = (x) =>
+    Math.max(0, Math.min(spectrumBins - 1, Math.floor((x - 2400) * 20))),
   mhz = (i) => (2400 + (i + 0.5) / 20).toFixed(3);
 const clock = (t) => new Date(t).toLocaleTimeString("en-GB"),
   dateTime = (t) =>
@@ -684,12 +686,12 @@ for (const [band, plan] of Object.entries(channelPlans)) {
 function windowBins(fc, width) {
   return [
     Math.max(0, Math.round((fc - 2400 - width / 2) * 20)),
-    Math.min(1670, Math.round((fc - 2400 + width / 2) * 20)),
+    Math.min(spectrumBins, Math.round((fc - 2400 + width / 2) * 20)),
   ];
 }
 function span() {
   const fc = +range.selectedOptions[0]?.dataset.fc;
-  return fc ? windowBins(fc, wifiSelected() ? wifiWidth : 10) : [0, 1670];
+  return fc ? windowBins(fc, wifiSelected() ? wifiWidth : 10) : [0, spectrumBins];
 }
 function channelGuide() {
   const guide = $("channelGuide");
@@ -1074,7 +1076,7 @@ function render() {
       return `<div class="rx"><div class="row"><b class="dot" style="color:${colors[i]}"></b><strong>${name(i)}</strong><span class="small ${ok && !demo ? "on" : ""}">${status}</span></div>
  <div class="sub">${demo ? "Simulated input " + letter(i) : esc(r.address)}</div>
  ${s ? `<div class="values"><div>Peak · dBFS<b>${Math.max(...s.bins)}</b></div><div>Floor · dBFS<b>${s.floor}</b></div><div>Busy<b>${s.busy}%</b></div><div>Sweep<b>${(s.elapsed / 1000).toFixed(1)} s</b></div></div>` : `<div class="sub">${f ? "No data in this sweep" : esc(h.error || "Connecting…")}</div>`}
- ${ok && !paused ? `<div class="line" title="Sweep progress"><b style="--c:${colors[i]};width:${h.progress / 16.7}%"></b></div>` : ""}</div>`;
+ ${ok && !paused ? `<div class="line" title="Sweep progress"><b style="--c:${colors[i]};width:${(100 * h.progress) / spectrumBins}%"></b></div>` : ""}</div>`;
     })
     .join("");
   const legend = info.receivers
@@ -1203,14 +1205,14 @@ function imageRow(frame, layer) {
 }
 function rowCanvas() {
   const c = document.createElement("canvas");
-  c.width = 1670;
+  c.width = spectrumBins;
   c.height = 1;
   return c;
 }
 function paintRow(c, rows) {
   const ctx = c.getContext("2d"),
-    im = ctx.createImageData(1670, 1);
-  for (let j = 0; j < 1670; j++) {
+    im = ctx.createImageData(spectrumBins, 1);
+  for (let j = 0; j < spectrumBins; j++) {
     let v = -Infinity;
     for (const row of rows) {
       if (j < (row.edge ?? row.bins.length)) v = Math.max(v, row.bins[j]);
@@ -1323,7 +1325,7 @@ function revealBins(radio, bins, from, now) {
   return {
     sweep: radio.start,
     bins,
-    complete: radio.wideband && bins.length === 1670,
+    complete: radio.wideband && bins.length === spectrumBins,
     from,
     edge: from,
     start: now,
@@ -2741,7 +2743,7 @@ function paintNow() {
           : r.connected
             ? "Hold"
             : "Retrying";
-      return `<span class="readout" style="--tone:${colors[i]}"><b>${letter(i)}</b>${esc(value)}<i><em style="width:${r.scanning ? n / 16.7 : 0}%"></em></i></span>`;
+      return `<span class="readout" style="--tone:${colors[i]}"><b>${letter(i)}</b>${esc(value)}<i><em style="width:${r.scanning ? (100 * n) / spectrumBins : 0}%"></em></i></span>`;
     })
     .join("");
   $("sweepNow").innerHTML =
@@ -2948,7 +2950,7 @@ function draw(liveOnly = false) {
       for (let i = 1; i < intervals; i++)
         tick(low + i * (high - low) / intervals);
     } else {
-      const step = hi - lo === 1670 ? (W > 720 ? 10 : 20) :
+      const step = hi - lo === spectrumBins ? (W > 720 ? 10 : 20) :
         W > 600 ? 1 : W > 360 ? 2 : 5;
       for (let v = Math.ceil(low / step) * step; v <= high; v += step) {
         if (x((v - 2400) * 20) <= right - 38) tick(v);
