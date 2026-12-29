@@ -590,19 +590,24 @@ fn summarize(db: &Store, after: u64, cfg: &Settings) -> Result<Value> {
 // Classic identities still come from the current request.
 pub type DayCache = Arc<tokio::sync::Mutex<Option<(u64, Value)>>>;
 
-async fn day_summary(a: Shared, at: u64) -> Result<Value> {
-    let mut cache = a.day_listens.clone().lock_owned().await;
-    if let Some((_, summary)) = cache
-        .as_ref()
-        .filter(|(created, _)| at.abs_diff(*created) < 60_000)
-    {
-        return Ok(summary.clone());
-    }
+async fn phase_summary(a: Shared, at: u64, minutes: u64) -> Result<Value> {
+    let cache = if minutes == 1440 {
+        let cache = a.day_listens.clone().lock_owned().await;
+        if let Some((_, summary)) = cache
+            .as_ref()
+            .filter(|(created, _)| at.abs_diff(*created) < 60_000)
+        {
+            return Ok(summary.clone());
+        }
+        Some(cache)
+    } else {
+        None
+    };
     // Keep the scan off both the async executor and the recorder's connection.
     // The worker owns the guard even if the requesting tab closes mid-scan.
     tokio::task::spawn_blocking(move || {
         let cfg = a.cfg.talkers.as_ref().unwrap();
-        let after = at.saturating_sub(86_400_000);
+        let after = at.saturating_sub(60_000 * minutes);
         let summary = if a.cfg.database == ":memory:" {
             summarize(&a.db.lock().unwrap(), after, cfg)?
         } else {
@@ -612,7 +617,9 @@ async fn day_summary(a: Shared, at: u64) -> Result<Value> {
             )?);
             summarize(&reader, after, cfg)?
         };
-        *cache = Some((at, summary.clone()));
+        if let Some(mut cache) = cache {
+            *cache = Some((at, summary.clone()));
+        }
         Ok(summary)
     })
     .await?
@@ -649,11 +656,9 @@ pub async fn report(State(a): State<Shared>, Query(p): Query<QueryOptions>) -> W
         Value::Null
     };
     let mut result = if let Some(cfg) = &a.cfg.talkers {
-        let mut result = if p.minutes == 1440 {
-            day_summary(a.clone(), now).await.map_err(fail)?
-        } else {
-            summarize(&a.db.lock().unwrap(), after, cfg).map_err(fail)?
-        };
+        let mut result = phase_summary(a.clone(), now, p.minutes)
+            .await
+            .map_err(fail)?;
         result["channels"] = json!(cfg.channels());
         let cutoff = now.saturating_sub(a.cfg.retention_days * 86_400_000);
         result["classic_known"] =

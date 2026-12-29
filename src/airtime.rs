@@ -11,7 +11,9 @@ pub const SCHEMA: &str = "
         t INTEGER, band TEXT, ch INTEGER, role TEXT, id TEXT,
         ms INTEGER, frames INTEGER, us INTEGER, last INTEGER, meta TEXT,
         PRIMARY KEY(t, band, ch, role, id)
-    ) WITHOUT ROWID;";
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS airtime_classic ON airtime(id, last)
+        WHERE band='classic' AND id<>'';";
 
 pub struct Sample<'a> {
     db: &'a Connection,
