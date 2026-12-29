@@ -130,6 +130,11 @@ try {
   }), [41, true, 0, false]);
   await p.click("[data-days='1']");
   assert.equal(await p.locator(".airBars button").count(), 24);
+  const radioOptions = [
+    "All radios", "Wi-Fi", "Wi-Fi APs", "Wi-Fi clients", "Zigbee / 802.15.4",
+    "Zigbee · Ch 15", "Zigbee · Ch 25", "Bluetooth LE", "Bluetooth Classic",
+  ];
+  assert.deepEqual(await p.locator("#airBand option").allTextContents(), radioOptions);
   await p.selectOption("#airBand", "classic");
   assert.equal(await rows.count(), 1);
   assert.match(await rows.first().innerText(), /Bluetooth Classic/i);
@@ -139,11 +144,28 @@ try {
   await p.fill("#airSearch", await rows.nth(1).locator(".airIdentity b").textContent());
   assert.equal(await rows.count(), 1);
   assert.equal(await rows.first().innerText(), before);
-  await p.selectOption("#airBand", "25");
+  await p.selectOption("#airBand", { label: "Zigbee · Ch 25" });
   assert(await p.isHidden("#airReport"));
+  assert(await p.isHidden("#airWifi"));
   assert.match(await p.innerText("#airMessage"), /No senders/);
-  await p.selectOption("#airBand", "");
+  await p.selectOption("#airBand", "wifi");
+  // The current hour may have no samples yet. Both roles share Wi-Fi coverage.
+  const gapBuckets = () => p.locator(".airBars .gap").evaluateAll(items => items.map(b => b.dataset.bucket));
+  const wifiGaps = await gapBuckets();
+  for (const [label, count, subtitle] of [["Wi-Fi APs", 3, "Wi-Fi AP"], ["Wi-Fi clients", 4, "Wi-Fi client"]]) {
+    await p.selectOption("#airBand", { label });
+    assert.equal(await rows.count(), count);
+    assert.equal(await rows.filter({ hasText: subtitle }).count(), count);
+    assert.equal(await p.locator("#airLegend span").count(), count);
+    assert.deepEqual(await gapBuckets(), wifiGaps);
+    assert(await p.isVisible("#airWifi"), label + " timing note should be visible");
+    assert((await p.innerText("#airWifi")).startsWith(label));
+  }
   await p.click('[data-metric="count"]');
+  assert.equal(await p.inputValue("#airBand"), "client");
+  assert.deepEqual(await p.locator("#airBand option").allTextContents(), [...radioOptions, "Wireless audio"]);
+  assert.equal(await rows.count(), 4);
+  await p.selectOption("#airBand", "");
   assert.equal(await rows.count(), 18);
   await p.selectOption("#airBand", "wifi");
   assert.equal(await rows.count(), 7);
@@ -510,35 +532,66 @@ try {
   await p.route("**/api/talkers?*", (r) => r.fulfill({ json: {
     networks: { ZHA: 15 }, senders: [light, { ...light, id: "1234/9999", meta: null }], coverage: { 2425: 60000 },
   } }));
-  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
+  const leaders = {
     start: now - 3600000, now, size: 1, step: 3600000, limit: 300, networks: { ZHA: 15 },
-    coverage: [{ band: "zigbee", channel: 15, ms: [60000] }, { band: "ble", channel: 0, ms: [12000] }],
+    coverage: [{ band: "zigbee", channel: 15, ms: [60000] }, { band: "ble", channel: 0, ms: [12000] },
+      { band: "wifi", channel: 1, ms: [60000], timed_ms: [0] }],
     senders: [light, ...Array.from({ length: 300 }, (_, i) => ({
       id: "ble-" + i, band: "ble", channel: 0, count: 2, us: 500, ms: 12000, last: now,
       series: [[2, 500]],
-    })), ...Array.from({ length: 300 }, (_, i) => ({
-      id: "wifi-" + i, band: "wifi", wifi: "client", channel: 1, count: 2, us: null,
+    })), ...["ap", "client"].flatMap(wifi => Array.from({ length: 300 }, (_, i) => ({
+      id: wifi + "-" + i, band: "wifi", wifi, channel: 1, count: 2, us: null,
       ms: 60000, last: now, series: [[2, 0]],
-    }))],
+    })))],
     others: [
       { band: "ble", channel: 0, senders: 300, count: 600, us: 150000, series: [[600, 150000]], min_ms: 12000, max_ms: 12000 },
-      { band: "wifi", channel: 0, senders: 1, count: 1, us: null, series: [[1, 0]], min_ms: 12000, max_ms: 12000 },
+      { band: "wifi", wifi: "client", channel: 0, senders: 1, count: 1, us: null, series: [[1, 0]], min_ms: 12000, max_ms: 12000 },
+      { band: "wifi", wifi: "ap", channel: 0, senders: 2, count: 2, us: null, series: [[2, 0]], min_ms: 60000, max_ms: 60000 },
     ],
-  } }));
+  };
+  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: leaders }));
   await p.goto((process.argv[2] || "http://127.0.0.1:18787/") + "?test=leaders#airtime");
   await p.waitForSelector('.airWinner h2:text("Reading light")');
   assert.equal(await selectedPeriod.innerText(), "7d");
   assert.equal(await p.innerText(".airRing strong"), "50%");
   assert.equal(await p.innerText("#airCount"), "300 of 601");
-  assert.match(await p.innerText("#airWifi"), /0 of 601 frames timed/);
+  assert.match(await p.innerText("#airWifi"), /0 of 1,203 frames timed/);
   assert(await p.isVisible("#airSampling"));
   await p.click('[data-metric="count"]');
   await p.selectOption("#airBand", "wifi");
-  assert.equal(await p.innerText("#airCount"), "300 of 301");
+  assert.equal(await p.innerText("#airCount"), "300 of 603");
+  assert.equal(await p.innerText("#airTrendTitle"), "Captured frames · 1,203");
   assert(await p.isVisible("#airSampling"));
+  await p.selectOption("#airBand", "ap");
+  assert.equal(await p.innerText("#airCount"), "300 of 302");
+  assert.equal(await p.innerText("#airTrendTitle"), "Captured frames · 602");
+  assert(await p.isHidden("#airSampling"));
+  await p.selectOption("#airBand", "client");
+  assert.equal(await p.innerText("#airCount"), "300 of 301");
+  assert.equal(await p.innerText("#airTrendTitle"), "Captured frames · 601");
   await p.click('[data-metric="us"]');
   assert(await p.isHidden("#airReport"));
-  assert.match(await p.innerText("#airMessage"), /Choose Frames/);
+  assert.match(await p.innerText("#airMessage"), /Choose Frames.*No frames from Wi-Fi clients have timing data/);
+  await p.selectOption("#airBand", "wifi");
+  assert.match(await p.innerText("#airMessage"), /No Wi-Fi frames have timing data/);
+  // Replay the same 603 senders with timed frames, including both omitted groups.
+  leaders.coverage.find(c => c.band === "wifi").timed_ms = [60000];
+  for (const r of [...leaders.senders, ...leaders.others]) {
+    if (r.band !== "wifi") continue;
+    r.timed = r.count;
+    r.us = r.count * (r.wifi === "ap" ? 500 : 250);
+    r.series = [[r.count, r.us]];
+    if (r.senders) Object.assign(r, { min_timed_ms: r.min_ms, max_timed_ms: r.max_ms });
+    else Object.assign(r, { timed_channel: r.channel, timed_ms: r.ms });
+  }
+  await p.click('[data-days="14"]');
+  await p.waitForSelector("#airReport");
+  for (const [filter, count, time] of [["wifi", 603, "451.25 ms"], ["ap", 302, "301 ms"], ["client", 301, "150.25 ms"]]) {
+    await p.selectOption("#airBand", filter);
+    assert.equal(await p.innerText("#airCount"), "300 of " + count);
+    assert.equal(await p.innerText("#airTrendTitle"), "Captured airtime · " + time);
+    assert((await bars.first().getAttribute("aria-label")).endsWith(" · " + time + " airtime"));
+  }
   await p.selectOption("#airBand", "zigbee");
   assert(await p.isHidden("#airSampling"));
   assert.equal(await p.innerText(".airRing strong"), "100%");
@@ -607,10 +660,13 @@ try {
   const ssid = "Café <b> & patio".padEnd(31, "W");
   await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
     start: now - 7200000, now, size: 2, step: 3600000, networks: {}, wifi_dropped: 3, wifi_timing_errors: 2,
-    coverage: [{ band: "wifi", channel: 1, ms: [3000, 2000], timed_ms: [0, 2000] }],
+    coverage: [{ band: "wifi", channel: 1, ms: [3000, 2000], timed_ms: [0, 2000] },
+      { band: "zigbee", channel: 15, ms: [60000, 0] }],
     senders: [light, { band: "wifi", wifi: "ap", id: "02:00:00:00:00:01", channel: 6, ssid,
       timed_channel: 1, count: 1200, timed: 600, us: 900000, ms: 5000, timed_ms: 2000,
-      last: now, series: [[500, 0], [700, 900000]] }],
+      last: now, series: [[500, 0], [700, 900000]] },
+      { band: "wifi", wifi: "client", id: "02:00:00:00:00:02", channel: 1,
+        count: 100, timed: 0, us: null, ms: 5000, last: now, series: [[100, 0]] }],
   } }));
   await p.click('[data-days="14"]');
   await p.waitForSelector('.airWinner:has-text("Wi-Fi AP")');
@@ -631,8 +687,27 @@ try {
     }), "Keep the value on the same line as a long SSID at " + width);
   }
   assert.equal(await p.innerText(".airRing strong"), "75%");
-  assert.match(await p.innerText("#airWifi"), /600 of 1,200 frames timed.*dropped 3/);
-  assert.match(await p.innerText("#airWifi"), /Ignored 2 invalid timing records/);
+  assert.match(await p.innerText("#airWifi"),
+    /600 of 1,300 frames timed\. Untimed frames contribute counts only\. Receiver limits dropped 3/);
+  assert.doesNotMatch(await p.innerText("#airWifi"), /Across all Wi-Fi/);
+  assert.match(await p.innerText("#airWifi"), /Airtrace ignored 2 invalid timing records/);
+  await p.selectOption("#airBand", "client");
+  assert(await p.isHidden("#airReport"));
+  assert.match(await p.innerText("#airMessage"), /Choose Frames/);
+  assert(await p.isVisible("#airWifi"));
+  const clientNote = await p.innerText("#airWifi");
+  assert.match(clientNote, /0 of 100 frames timed\. Untimed frames contribute counts only\./);
+  assert.match(clientNote, /Across all Wi-Fi, receiver limits dropped 3 frames and Airtrace ignored 2 invalid timing records/);
+  await p.click('[data-metric="count"]');
+  assert.equal(await p.innerText(".airRing strong"), "100%");
+  assert.match(await bars.last().getAttribute("aria-label"), / · 0 frames/);
+  await p.selectOption("#airBand", "ap");
+  assert.equal(await p.innerText("#airTrendTitle"), "Captured frames · 1,200");
+  assert.match(await p.innerText("#airWifi"), /600 of 1,200 frames timed\. Untimed frames contribute counts only\./);
+  await p.click('[data-metric="us"]');
+  // Zigbee samples cannot supply missing Wi-Fi timing.
+  assert.match(await bars.first().getAttribute("aria-label"), / · No timed samples$/);
+  await p.selectOption("#airBand", "");
   assert.match(await rows.first().innerText(), /Ch 1/);
   assert.equal(await rows.first().locator(".airSpeed").innerText(), "450.00");
   await rows.first().click();
@@ -668,18 +743,37 @@ try {
     resetRoamingOwner();
   });
   // A near-total share must stay distinct from a sole sender's 100%.
-  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
-    start: now - 3600000, now, size: 1, step: 3600000, networks: {},
-    coverage: [{ band: "wifi", channel: 1, ms: [60000] }],
+  const clientReport = {
+    start: now - 7200000, now, size: 2, step: 3600000, networks: {}, wifi_dropped: 1, wifi_timing_errors: 1,
+    coverage: [{ band: "wifi", channel: 1, ms: [60000, 0] }, { band: "ble", channel: 0, ms: [0, 1000] }],
     senders: [1999, 1].map((count, i) => ({
       band: "wifi", wifi: "client", id: "02:00:00:00:00:0" + (i + 1), channel: 1,
-      count, us: null, ms: 60000, last: now, series: [[count, 0]],
+      count, us: null, ms: 60000, last: now - 3600000, series: [[count, 0]],
     })),
-  } }));
+  };
+  await p.route("**/api/airtime?*", (r) => r.fulfill({ json: clientReport }));
   await p.click('[data-days="7"]');
   await p.waitForSelector('.airWinner b:text("1,999 frames")');
   assert.equal(await p.innerText(".airRing strong"), ">99.9%");
   assert.equal(await rows.first().locator(".airMeter b").innerText(), ">99.9%");
+  // An interval with only BLE samples must show a gap for Wi-Fi clients.
+  await p.selectOption("#airBand", "client");
+  assert.match(await bars.last().getAttribute("aria-label"), / · No samples$/);
+  await p.selectOption("#airBand", "ap");
+  assert(await p.isHidden("#airReport"));
+  assert.equal(await p.innerText("#airMessage"), "No frames recorded from Wi-Fi APs in this period.");
+  assert(await p.isVisible("#airWifi"));
+  assert.match(await p.innerText("#airWifi"),
+    /^Across all Wi-Fi, receiver limits dropped 1 frame and Airtrace ignored 1 invalid timing record\./);
+  // With no senders, the warning identifies Wi-Fi in All radios.
+  clientReport.senders = [];
+  clientReport.wifi_timing_errors = 0;
+  await p.reload();
+  await p.waitForSelector("#airWifi");
+  assert.equal(await p.inputValue("#airBand"), "");
+  assert.match(await p.innerText("#airWifi"), /^Across all Wi-Fi, receiver limits dropped 1 frame\./);
+  await p.selectOption("#airBand", "wifi");
+  assert.match(await p.innerText("#airWifi"), /^Receiver limits dropped 1 frame\./);
   // The server can indicate a broadcast without sending its name to the tab.
   let reportNow = now, start = now - 4 * 3600000, ahead = 0, swapLeader = false;
   await p.route("**/api/airtime?*", (r) => r.fulfill({ json: {
