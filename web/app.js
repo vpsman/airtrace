@@ -2582,12 +2582,16 @@ function syncSenderClock(next) {
   const at = document.timeline.currentTime;
   const stamp = next.monotonic_ms ?? next.now;
   const offset = stamp - at;
-  if (!progress || senderClock.start === at || next.monotonic_ms < progress.monotonic_ms) {
-    // Align to the newest snapshot of the first frame, including reconnects.
+  if (!progress || senderClock.start === at || next.monotonic_ms < progress.monotonic_ms ||
+      (next.monotonic_ms == null && next.now < progress.now)) {
+    // Reconnect, server restart or an older server's wall-clock step.
     senderClock = { start: at, at, offset };
   }
   senderClock.target = offset;
-  senderClock.second = stamp - next.now % 1000;
+  senderClock.second = stamp - stamp % 1000;
+  // A snapshot proves its second has already begun. After a suspend or
+  // buffered startup, catch up immediately instead of pinning new dots.
+  if (at + senderClock.offset < senderClock.second) senderClock.offset = offset;
 }
 function senderScroll(now) {
   const clock = senderClock;

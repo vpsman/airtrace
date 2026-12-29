@@ -453,9 +453,10 @@ test("Monitor keeps a monotonic server clock across refresh changes", async (t) 
   await p.waitForFunction(() => Number.isFinite(progress?.monotonic_ms));
   const first = await p.evaluate(() => progress.monotonic_ms);
   await p.waitForFunction(t => progress.monotonic_ms > t, first);
-  const last = await p.evaluate(() => progress.monotonic_ms);
+  const [last, anchor] = await p.evaluate(() => [progress.monotonic_ms, senderClock.start]);
   await p.selectOption("#liveInterval", "500");
   await p.waitForFunction(t => progress.monotonic_ms > t, last);
+  assert.equal(await p.evaluate(() => senderClock.start), anchor);
 });
 
 test("Live senders combines five minutes of captures with a rolling minute and respects pause", async (t) => {
@@ -542,10 +543,19 @@ test("Live senders combines five minutes of captures with a rolling minute and r
       x = null;
       refresh.onchange();
       if (Math.abs(x - prev) > 0.01) return false;
-      for (const [ms, age, gap] of [[2000, 12, 0], [3000, 0, 13], [3250, 0, 13], [13000, 10, 13]]) {
-        x = null;
-        sample(ms, 11, gap, age);
-        if (x == null || Math.abs(x - prev) > 0.01) return false;
+      // Deliver delayed snapshots at one instant, then advance by ten seconds.
+      const timeline = document.timeline;
+      const at = timeline.currentTime;
+      try {
+        for (const [ms, age, gap, delta] of [[500, 10, 0, 0], [1000, 0, 11, 0],
+            [1250, 0, 11, 0], [11250, 10, 11, 10000]]) {
+          Object.defineProperty(timeline, "currentTime", { configurable: true, value: at + delta });
+          x = null;
+          sample(ms, 11, gap, age);
+          if (x == null || Math.abs(x - prev + delta * speed) > 0.03) return false;
+        }
+      } finally {
+        delete timeline.currentTime;
       }
       return true;
     } finally {
@@ -576,10 +586,30 @@ test("Live senders combines five minutes of captures with a rolling minute and r
         if (position <= previous || Math.abs(position - (10 + (time - start) / 1000)) > 0.02) return false;
         previous = position;
       }
-      // Wall time moves forward and backward without a delivery delay.
-      for (const ms of [42000, 22000]) {
-        sample(ms, 9, 0, 0, 12000);
-        if (Math.abs(senderElapsed) > 0.02) return false;
+      // Keep the same capture as wall time steps in both directions.
+      for (const [ms, stamp] of [[42500, 12250], [20500, 12500]]) {
+        time += 250;
+        sample(ms, 9, 0, 22, stamp);
+        if (Math.abs(22 + senderElapsed - previous - 0.25) > 0.02) return false;
+        previous = 22 + senderElapsed;
+      }
+      // Buffered startup can span frames. A suspended browser can also
+      // fall minutes behind even though the stream stays connected.
+      stream.onerror();
+      sample(0, 9, 0, 1);
+      for (const stamp of [10000, 20000, 620000]) {
+        time += 20;
+        sample(stamp, 9, 0, 1);
+        if (Math.abs(senderElapsed) > 0.01) return false;
+        time += 20;
+        drawSenderPlots();
+        if (senderElapsed <= 0) return false;
+      }
+      stream.onerror();
+      for (const ms of [10000, 30000, 10000]) {
+        time += 20;
+        sample(ms, 9, 0, 1, null);
+        if (Math.abs(senderElapsed) > 0.01) return false;
       }
     } finally {
       delete timeline.currentTime;

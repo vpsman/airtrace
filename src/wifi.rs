@@ -66,6 +66,8 @@ impl Settings {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Window {
     pub at: u64,
+    #[serde(skip)]
+    steady_at: u64,
     pub rx: usize,
     pub ch: u8,
     ms: u16,
@@ -197,8 +199,10 @@ fn decode_report(
         word(&buf, 8) == u16::from(wire_channel(ch, timing)) && ms == DWELL_MS && count <= 80,
         "Invalid Wi-Fi report"
     );
+    let clock = live::Clock::read();
     let mut w = Window {
-        at: now().saturating_sub(ms.into()),
+        at: clock.wall.saturating_sub(ms.into()),
+        steady_at: clock.steady.saturating_sub(ms.into()),
         rx,
         ch,
         ms,
@@ -389,18 +393,20 @@ pub fn collect_channels(
             };
             anyhow::anyhow!("Wi-Fi ch {ch} · {e}{hint}")
         })?;
+        let mut sample = w.clone();
+        sample.at = w.steady_at;
         let mut live = a.live.lock().unwrap();
         while live.wifi.len() >= 6 * 512
             || live
                 .wifi
                 .front()
-                .is_some_and(|x| x.at + u64::from(x.ms) + live::TRACE_MS <= w.at)
+                .is_some_and(|x| x.at + u64::from(x.ms) + live::TRACE_MS <= sample.at)
         {
             // Capacity eviction can precede normal expiry.
             let removed = live.wifi.pop_front().unwrap();
             live.wifi_cutoff = live.wifi_cutoff.max(removed.at + 1);
         }
-        live.wifi.push_back(Arc::new(w.clone()));
+        live.wifi.push_back(Arc::new(sample));
         drop(live);
         submit(tx, Recording::Wifi(w, links));
     }
@@ -509,10 +515,12 @@ pub enum Period<'a> {
 
 pub fn summarize<'a>(
     windows: impl Iterator<Item = &'a Window>,
-    t: u64,
+    clock: impl Into<live::Clock>,
     period: Period<'_>,
     out: &mut Vec<Value>,
 ) -> Value {
+    let clock = clock.into();
+    let t = clock.steady;
     let (plan, from, activity_ms) = match period {
         Period::Live(cutoff, activity_ms) => (
             None,
@@ -568,7 +576,7 @@ pub fn summarize<'a>(
             v.last = v.last.max(last);
             let count = r.data as u64 + r.beacons as u64;
             *v.channels.entry(w.ch).or_default() += count;
-            if live && t.saturating_sub(w.at) < live::ACTIVITY_MS {
+            if live && t.saturating_sub(if monitor { last } else { w.at }) < live::ACTIVITY_MS {
                 *v.recent_channels.entry(w.ch).or_default() += count;
             }
             if !active && !monitor {
@@ -606,7 +614,7 @@ pub fn summarize<'a>(
         let mut row = json!({"id":id,"wifi":if ap{"ap"}else{"client"},"channel":ch,"mhz":2407+5*ch as u16,
             "ssid":v.name.visible_since(from),
             "ms":ms,"count":v.data+v.beacons,"data":v.data,"beacons":v.beacons,"retries":v.retries,
-            "windows":v.windows,"last":v.last,"history":v.history.into_iter().collect::<Vec<_>>()});
+            "windows":v.windows,"last":clock.wall_at(v.last),"history":v.history.into_iter().collect::<Vec<_>>()});
         if !v.prior.is_empty() {
             row["prior"] = json!(v.prior.into_iter().collect::<Vec<_>>());
         }
@@ -783,6 +791,7 @@ mod tests {
     fn roles_are_separate_and_quiet_windows_count() {
         let mut w = Window {
             at: 1000,
+            steady_at: 1000,
             rx: 0,
             ch: 1,
             ms: 400,
@@ -900,7 +909,14 @@ mod tests {
         b.at = 2000;
         b.rows[0].beacons = 0;
         b.rows[0].data = 1;
-        for (now, channel, count) in [(3000, 1, 8), (61_500, 6, 1), (63_000, 1, 0)] {
+        for (now, channel, count, monitor_channel) in [
+            (3000, 1, 8, 1),
+            (61_500, 6, 1, 6),
+            // The dwell started over a minute ago, but its last frame is still recent.
+            (62_200, 1, 0, 6),
+            (62_300, 1, 0, 1),
+            (63_000, 1, 0, 1),
+        ] {
             out.clear();
             summarize(
                 [&w, &b].into_iter(),
@@ -920,7 +936,7 @@ mod tests {
                 Period::Live(0, live::SENDER_MS),
                 &mut out,
             );
-            assert_eq!(out[1]["channel"], channel);
+            assert_eq!(out[1]["channel"], monitor_channel);
             assert_eq!(out[1]["count"], 8);
             assert_eq!(out[1]["ms"], 800);
         }

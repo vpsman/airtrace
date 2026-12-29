@@ -219,11 +219,11 @@ function createDemo() {
     });
   }
   function snapshot(minutes) {
-    const now = Date.now(),
+    const now = Math.floor(performance.timeOrigin + performance.now()),
       state = radios(now);
     return {
       now,
-      monotonic_ms: performance.now(),
+      monotonic_ms: now,
       radios: state,
       ...traffic(now, minutes, minutes),
       bins: state.map((r, i) => frame(r.start + scan).rows[i].bins.slice(0, r.progress)),

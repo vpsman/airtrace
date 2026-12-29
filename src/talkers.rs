@@ -208,13 +208,14 @@ pub fn merge(slot: &mut Option<String>, value: Option<&str>, ble: bool) {
     }
 }
 impl Window {
-    fn add(&mut self, app: &App, hit: decode::Hit) {
+    fn add(&mut self, app: &App, start: live::Clock, hit: decode::Hit) {
         let (id, meta, peer) = hit.address;
         let ble = id.contains(':');
         if !ble && self.channel26 == Some(false) {
             return;
         }
-        let t = self.at + hit.offset as u64 / 4000;
+        let offset = hit.offset as u64 / 4000;
+        let t = start.wall + offset;
         let v = self.counts.entry(id.clone()).or_default();
         v.0 += 1;
         // On-board discoveries can arrive after later host-decoded hits.
@@ -230,7 +231,11 @@ impl Window {
         if let Some(dst) = peer {
             self.hops.entry(id.clone()).or_default().insert(dst, t);
         }
-        app.live.lock().unwrap().seen(t, self.mhz, &id, meta, peer);
+        let at = live::Clock {
+            wall: t,
+            steady: start.steady + offset,
+        };
+        app.live.lock().unwrap().seen(at, self.mhz, &id, meta, peer);
     }
 }
 
@@ -247,7 +252,8 @@ impl Listener<'_> {
         let win = self
             .session
             .capture(receiver, mhz, false, ms, |s, retryable| {
-                let at = now();
+                let start = live::Clock::read();
+                let at = start.wall;
                 let mut win = Window {
                     rx: Some(self.i),
                     mhz,
@@ -280,13 +286,13 @@ impl Listener<'_> {
                         pending.extend(hits);
                     } else {
                         for hit in hits {
-                            win.add(a, hit);
+                            win.add(a, start, hit);
                         }
                     }
                     previous = end;
                 }
                 for hit in pending {
-                    win.add(a, hit);
+                    win.add(a, start, hit);
                 }
                 win.classic_links = survey.activity();
                 win.bluetooth = Some(a.bluetooth.lock().unwrap().finish(survey));
@@ -299,7 +305,7 @@ impl Listener<'_> {
         let a = self.app;
         let receiver = &a.cfg.receiver[self.i];
         let (
-            at,
+            start,
             phase::Pair {
                 raw,
                 power,
@@ -308,8 +314,9 @@ impl Listener<'_> {
         ) = self
             .session
             .capture(receiver, low + 4, true, EXTRA_MS, |s, _| {
-                Ok((now(), phase::read_pair(s)?))
+                Ok((live::Clock::read(), phase::read_pair(s)?))
             })?;
+        let at = start.wall;
         if discovery.is_some() {
             a.radios[self.i].lock().unwrap().passive_fhs += 1;
         }
@@ -343,7 +350,7 @@ impl Listener<'_> {
                     ..Default::default()
                 };
                 for hit in hits {
-                    w.add(a, hit);
+                    w.add(a, start, hit);
                 }
                 w
             })

@@ -12,6 +12,43 @@ pub const ACTIVITY_MS: u64 = 60_000;
 pub const TRACE_MS: u64 = SENDER_MS + ACTIVITY_MS;
 const MESH_MS: u64 = 86_400_000;
 
+// Timestamp volatile captures and snapshots on the same continuous clock.
+// Wall time is still used for recordings, mesh data and API timestamps.
+#[derive(Clone, Copy)]
+pub struct Clock {
+    pub wall: u64,
+    pub steady: u64,
+}
+
+impl Clock {
+    pub fn read() -> Self {
+        static ORIGIN: std::sync::LazyLock<(Instant, u64)> =
+            std::sync::LazyLock::new(|| (Instant::now(), now()));
+        let steady = ORIGIN.1 + ORIGIN.0.elapsed().as_millis() as u64;
+        Self {
+            wall: now(),
+            steady,
+        }
+    }
+
+    pub fn wall_at(self, steady: u64) -> u64 {
+        self.wall
+            .saturating_add_signed(steady as i64 - self.steady as i64)
+    }
+
+    pub fn steady_at(self, wall: u64) -> u64 {
+        self.steady
+            .saturating_add_signed(wall as i64 - self.wall as i64)
+    }
+}
+
+// Stored history and fixed-time fixtures already use a single time base.
+impl From<u64> for Clock {
+    fn from(t: u64) -> Self {
+        Self { wall: t, steady: t }
+    }
+}
+
 // The oldest fraction of Monitor's five minutes can fall in clock bucket
 // 300. Keep it there until the exact timestamp expires, so it never jumps
 // back into bucket 299. Earlier clients still use elapsed whole seconds.
@@ -217,7 +254,9 @@ impl Live {
         self.audio.push_back(*interval);
     }
 
-    fn audio_report(&self, t: u64, activity_ms: u64) -> Value {
+    fn audio_report(&self, clock: impl Into<Clock>, activity_ms: u64) -> Value {
+        let clock = clock.into();
+        let t = clock.steady;
         let mut ms = 0;
         let mut tx = 0;
         let mut ack = 0;
@@ -237,9 +276,9 @@ impl Live {
                 }
                 continue;
             }
-            latest = Some(w.at);
+            latest = Some(clock.wall_at(w.at));
             if w.ack > 0 {
-                last_ack = Some(w.at);
+                last_ack = Some(clock.wall_at(w.at));
             }
             let complete = w.at.saturating_sub(w.ms) >= t.saturating_sub(activity_ms);
             if complete {
@@ -257,15 +296,24 @@ impl Live {
             return Value::Null;
         };
         let mut report = json!({"at":at,"last_ack":last_ack,"ms":ms,"tx":tx,"ack":ack,
-            "fresh": t-at < 10_000,"history":history});
+            "fresh": clock.wall.saturating_sub(at) < 10_000,"history":history});
         if !prior.is_empty() {
             report["prior"] = json!(prior);
         }
         report
     }
 
-    pub fn seen(&mut self, at: u64, mhz: u16, id: &str, meta: Option<String>, peer: Option<u16>) {
-        self.mesh.observe(mhz, id, at, peer);
+    pub fn seen(
+        &mut self,
+        at: impl Into<Clock>,
+        mhz: u16,
+        id: &str,
+        meta: Option<String>,
+        peer: Option<u16>,
+    ) {
+        let at = at.into();
+        self.mesh.observe(mhz, id, at.wall, peer);
+        let at = at.steady;
         // Keep the same per-minute headroom for all six minutes of the trace.
         while self.heard.len() >= 6 * 8192
             || self
@@ -283,7 +331,9 @@ impl Live {
             peer,
         });
     }
-    fn senders(&self, t: u64, topology: bool, activity_ms: u64) -> Vec<Value> {
+    fn senders(&self, clock: impl Into<Clock>, topology: bool, activity_ms: u64) -> Vec<Value> {
+        let clock = clock.into();
+        let t = clock.steady;
         let mut senders = BTreeMap::<(u16, &str), Recent>::new();
         for h in &self.heard {
             let age = t.saturating_sub(h.at);
@@ -305,20 +355,21 @@ impl Live {
                 v.count += 1;
                 *v.history.entry(bucket).or_default() += 1;
             }
-            if h.at >= v.last {
-                v.last = h.at;
+            let at = clock.wall_at(h.at);
+            if at >= v.last {
+                v.last = at;
                 v.mhz = h.mhz
             }
             if let Some(dst) = h.peer {
                 let last = v.peers.entry(dst).or_default();
-                *last = (*last).max(h.at);
+                *last = (*last).max(at);
             }
             talkers::merge(&mut v.meta, h.meta.as_deref(), channel == 0);
         }
         // Remove prior-only addresses before resolving any peer links.
         senders.retain(|_, v| v.mhz != 0);
         if topology {
-            self.mesh.include(t, &mut senders);
+            self.mesh.include(clock.wall, &mut senders);
         }
         let mut rows: Vec<_> = senders.iter().collect();
         rows.sort_by_key(|(_, v)| std::cmp::Reverse(v.last));
@@ -386,11 +437,7 @@ pub async fn stream(
         (a, timer),
         move |(a, mut timer)| async move {
             timer.tick().await;
-            // A process-wide reference survives stream cadence changes. Capture
-            // both times together, before assembling a potentially large snapshot.
-            static CLOCK: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
-            let monotonic_ms = CLOCK.elapsed().as_millis() as u64;
-            let t = now();
+            let clock = Clock::read();
             let mut bins = Vec::new();
             let mut radios = Vec::new();
             for (i, r) in a.radios.iter().enumerate() {
@@ -401,23 +448,23 @@ pub async fn stream(
             let (mut senders, windows, cutoff, audio) = {
                 let live = a.live.lock().unwrap();
                 (
-                    live.senders(t, topology, activity_ms),
+                    live.senders(clock, topology, activity_ms),
                     live.wifi.clone(),
                     live.wifi_cutoff,
-                    live.audio_report(t, activity_ms),
+                    live.audio_report(clock, activity_ms),
                 )
             };
             let wifi = wifi::summarize(
                 windows.iter().map(Arc::as_ref),
-                t,
+                clock,
                 wifi::Period::Live(cutoff, activity_ms),
                 &mut senders,
             );
             let cfg = a.cfg.talkers.as_ref();
-            let mut body = json!({"now":t,"radios":radios,"bins":bins,"senders":senders,"wifi":wifi,"audio":audio,
+            let mut body = json!({"now":clock.wall,"radios":radios,"bins":bins,"senders":senders,"wifi":wifi,"audio":audio,
                 "networks":cfg.map(|c|&c.networks)});
             if activity_ms == SENDER_MS {
-                body["monotonic_ms"] = json!(monotonic_ms);
+                body["monotonic_ms"] = json!(clock.steady);
             }
             Some((Ok(Event::default().data(body.to_string())), (a, timer)))
         },
@@ -600,6 +647,30 @@ mod tests {
             .get("peers")
             .is_none());
     }
+    #[test]
+    fn retained_captures_age_on_the_same_clock_across_wall_time_steps() {
+        let mut live = Live::default();
+        let start = Clock::from(100_750);
+        live.seen(start, 2402, "02:00:00:00:00:01", None, None);
+        live.audio_interval(&audio::Interval {
+            at: start.steady,
+            ms: 2000,
+            tx: 5,
+            ack: 3,
+        });
+        for (wall, steady) in [(140_250, 140_250), (120_750, 140_500), (180_000, 141_000)] {
+            let clock = Clock { wall, steady };
+            let expected = json!([[steady / 1000 - 100, 1]]);
+            let row = &live.senders(clock, false, SENDER_MS)[0];
+            assert_eq!(row["history"], expected);
+            assert_eq!(row["last"], wall - (steady - start.steady));
+            let report = live.audio_report(clock, SENDER_MS);
+            assert_eq!(report["history"], json!([[steady / 1000 - 100, 5, 3]]));
+            assert_eq!(report["last_ack"], row["last"]);
+            assert_eq!(clock.steady_at(wall - 100), steady - 100);
+        }
+    }
+
     #[test]
     fn monitor_groups_by_clock_second_but_expires_each_capture_at_five_minutes() {
         let mut live = Live::default();
