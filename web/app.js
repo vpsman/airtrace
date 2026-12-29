@@ -899,7 +899,14 @@ function stop() {
   playing = false;
   $("play").textContent = "Play";
 }
+const pausedTips = new Map();
 function freeze() {
+  // Preserve partially eased tips through filtering and paging while paused.
+  if (!paused && progress) {
+    for (const row of $("liveRows").children) {
+      if (row.drawnAt != null) pausedTips.set(row.dataset.label, row.tip);
+    }
+  }
   paused = true;
   syncStream();
   if (progress) paintSenders(progress);
@@ -910,6 +917,7 @@ function freeze() {
 }
 async function resume() {
   stop();
+  pausedTips.clear();
   progress = null;
   paused = false;
   syncStream();
@@ -2611,7 +2619,10 @@ function senderPlot(button, now, viewport) {
   const canvas = button.trace;
   const { seconds, points, dots } = button.traceData;
   const box = canvas.getBoundingClientRect();
-  if (!box.width || (viewport && (box.bottom < viewport.top || box.top > viewport.bottom))) return;
+  if (!box.width || (viewport && (box.bottom < viewport.top || box.top > viewport.bottom))) {
+    button.drawnAt = null;
+    return;
+  }
   const dpr = Math.max(2, devicePixelRatio);
   const w = box.width;
   if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(34 * dpr)) {
@@ -2625,8 +2636,10 @@ function senderPlot(button, now, viewport) {
   const x = age => w - 3 - Math.max(0, age + elapsed) * (w - 6) / seconds;
   // Ease just the drawing tip. Historical samples stay fixed to their time.
   const target = points.at(-1)[1];
-  const tip = now === null || button.drawnAt == null ? target
-    : target + (button.tip - target) * Math.exp(-(now - button.drawnAt) / 220);
+  let tip = target;
+  if (paused) tip = pausedTips.get(button.dataset.label) ?? target;
+  else if (now !== null && button.drawnAt != null)
+    tip += (button.tip - target) * Math.exp(-(now - button.drawnAt) / 220);
   button.tip = tip;
   button.drawnAt = now;
   if (!button.traceFill) {
@@ -2661,7 +2674,8 @@ function senderPlot(button, now, viewport) {
   g.arc(w - 3, tip, 2.5, 0, Math.PI * 2);
   g.fill();
   for (const [age, radius] of dots) {
-    g.globalAlpha = 1 - 0.45 * Math.min(1, Math.max(0, (age + elapsed - 58) / 4));
+    if (seconds === 300)
+      g.globalAlpha = 1 - 0.45 * Math.min(1, Math.max(0, (age + elapsed - 58) / 4));
     g.beginPath();
     g.arc(x(age), 29, radius, 0, Math.PI * 2);
     g.fill();
@@ -2699,21 +2713,23 @@ function senderReading(slot) {
   const { seconds, counts, rolling } = button.traceData;
   // Read the fixed time axis, allowing for the 3px plot margins.
   const box = slot.getBoundingClientRect();
-  const position = Math.min(rolling ? seconds : seconds - 1, Math.max(0, seconds * (box.right - 3 - senderPointerX) / (box.width - 6)));
-  const age = Math.round(position);
+  const position = Math.max(0, seconds * (box.right - 3 - senderPointerX) / (box.width - 6));
+  const oldest = rolling ? seconds : seconds - 1;
+  const age = Math.min(oldest, Math.round(position));
   // The trace can move several seconds between snapshots. Keep a
   // stationary pointer over the bucket that's actually passing under it.
-  const sample = position === 0 ? 0 : position - senderElapsed;
-  const bucket = Math.max(0, Math.min(seconds, Math.round(sample)));
+  // A dot can remain visible in the left margin as it scrolls past 300 s.
+  const sample = position - senderElapsed;
+  const bucket = Math.max(0, Math.min(oldest, Math.round(sample)));
   clearTimeout(senderReadingTimer);
   if (button.drawnAt != null && bucket > 0) {
     senderReadingTimer = setTimeout(() => {
       if (slot.matches(":hover")) senderReading(slot);
     }, 10 + (sample - bucket + 0.5) * 1000);
   }
-  const unit = button.dataset.audio === "tx" ? "packets" : button.dataset.audio ? "ACKs" : "frames";
+  const unit = button.dataset.audio === "tx" ? "packet" : button.dataset.audio ? "ACK" : "frame";
   const when = bucket === 0 ? "Latest reading" : `${age} s ago`;
-  slot.title = `${when} · ${counts[bucket]} ${unit} captured` +
+  slot.title = `${when} · ${counts[bucket]} ${unit}${counts[bucket] === 1 ? "" : "s"} captured` +
     (rolling ? ` · ${rolling[bucket]} in the trailing 60 s` : "");
 }
 function paintSenders(d) {

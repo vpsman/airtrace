@@ -20,16 +20,19 @@ pub struct Clock {
     pub steady: u64,
 }
 
-// Linux's Instant stops during suspend. Boot time includes sleep, so old
-// captures cannot return as fresh frames when a collector wakes up.
-#[cfg(target_os = "linux")]
+// Use a clock that includes sleep so old captures cannot return as fresh
+// frames when a collector wakes up. The clock names differ by platform.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn ticks_ms() -> u64 {
     use rustix::time::{clock_gettime, ClockId};
+    #[cfg(target_os = "linux")]
     let t = clock_gettime(ClockId::Boottime);
+    #[cfg(target_os = "macos")]
+    let t = clock_gettime(ClockId::Monotonic);
     t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn ticks_ms() -> u64 {
     static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
     START.elapsed().as_millis() as u64

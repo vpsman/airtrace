@@ -567,6 +567,35 @@ test("Live senders combines five minutes of captures with a rolling minute and r
   await p.evaluate(() => sample(14000, 10, 0, 60));
   assert.deepEqual(await dots(), [240], "A flat total does not hide a bucket change");
   assert.equal(await plot.evaluate(c => c.closest(".heard").traceData.rolling[0]), 0);
+  const edges = await plot.evaluate(canvas => {
+    const g = canvas.getContext("2d"), arc = g.arc;
+    let opacity;
+    g.arc = function(x, y, ...args) {
+      if (y === 29) opacity = this.globalAlpha;
+      return arc.call(this, x, y, ...args);
+    };
+    try {
+      sample(15000, 3, 0, 59, null);
+    } finally {
+      g.arc = arc;
+    }
+    sample(300750, 3, 0, 300);
+    const slot = canvas.closest(".senderTrace");
+    const box = slot.getBoundingClientRect();
+    senderPointerX = box.right - 3 - (300 + senderElapsed) * (box.width - 6) / 300;
+    senderReading(slot);
+    const hover = slot.title;
+    const row = canvas.closest(".heard");
+    sample(300750, 900, 0, 0);
+    const tip = row.tip;
+    freeze();
+    paintNow();
+    return { opacity, hover, jump: row.tip - tip };
+  });
+  assert.deepEqual(edges, {
+    opacity: 1, hover: "300 s ago · 3 frames captured · 3 in the trailing 60 s", jump: 0,
+  });
+  await p.evaluate(() => resume());
   assert(await p.evaluate(() => {
     // Replay a slowly draining queue, then a clock step. Server time and
     // packet arrival time are independently controlled in this replay.

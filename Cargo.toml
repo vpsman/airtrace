@@ -21,7 +21,7 @@ rusqlite = {version="0.44",features=["bundled","fallible_uint"]}
 rustfft = "6"
 rumqttc = {version="0.24",default-features=false}
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = {version="1",features=["time"]}
 
 [profile.release]
