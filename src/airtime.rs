@@ -343,7 +343,7 @@ fn history(db: &Connection, cfg: &Config, now: u64, days: u64) -> Result<Value> 
         else {
             continue;
         };
-        // Keep Wi-Fi AP and client rankings and omitted totals independent.
+        // Rank and trim each role independently (Wi-Fi AP/client, audio tx/rx).
         let group = groups.entry((band, key_ch, role)).or_default();
         if group.rows.last().is_none_or(|row| row.id != id) {
             if group.rows.len() >= 3 * LIMIT {

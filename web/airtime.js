@@ -241,6 +241,12 @@ function createAirtime() {
     note.hidden = (radio && radio !== "wifi") ||
       (!frames && !data.wifi_dropped && !data.wifi_timing_errors);
     const wifiLabel = role ? band.selectedOptions[0].text : "Wi-Fi";
+    const notes = [];
+    if (frames) {
+      notes.push(wifiLabel + " · " + number(timed) + " of " + number(frames) + " frames timed.");
+      if (!timingEnabled) notes.push("Estimates need receiver firmware v6 and wifi_airtime enabled.");
+      else if (timed < frames) notes.push("Untimed frames contribute counts only.");
+    }
     const issues = [];
     if (data.wifi_dropped)
       issues.push("receiver limits dropped " + number(data.wifi_dropped) +
@@ -248,16 +254,12 @@ function createAirtime() {
     if (data.wifi_timing_errors)
       issues.push("Airtrace ignored " + number(data.wifi_timing_errors) +
         (data.wifi_timing_errors === 1 ? " invalid timing record" : " invalid timing records"));
-    let warning = issues.join(" and ");
-    if (warning) {
-      warning = role ? "Across all Wi-Fi, " + warning : warning[0].toUpperCase() + warning.slice(1);
-      warning = " " + warning + ".";
+    if (issues.length) {
+      const warning = issues.join(" and ") + ".";
+      notes.push(role || !frames ? "Across all Wi-Fi, " + warning : warning[0].toUpperCase() + warning.slice(1));
     }
-    note.textContent = wifiLabel + " · " + number(timed) + " of " + number(frames) + " frames timed." +
-      (frames && !timingEnabled ? " Estimates need receiver firmware v6 and wifi_airtime enabled." :
-        timed < frames ? " Untimed frames contribute counts only." : "") +
-      warning +
-      " Wi-Fi 6 (802.11ax) and multi-stream frames are outside receiver coverage. 40 MHz frames may be missed.";
+    notes.push("Wi-Fi 6 (802.11ax) and multi-stream frames are outside receiver coverage. 40 MHz frames may be missed.");
+    note.textContent = notes.join(" ");
     senderCount = candidates.length + sum(others.map((r) => r.senders));
     ranked = candidates.slice(0, data.limit);
     ranked.forEach((r, i) => {
