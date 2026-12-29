@@ -138,7 +138,7 @@ try {
   await p.selectOption("#liveGroup", "audio");
   assert.equal(await p.locator("#liveRows .heard").count(), 2);
   assert.equal(await p.locator("#liveRows .addressMask").count(), 0);
-  assert.equal(await p.locator("#liveRows .ticks i").count(), 1);
+  assert.equal(await p.locator("#liveRows .senderTrace .captures").count(), 1);
   assert.equal(await p.innerText('#liveRows [data-audio="rx"] .seen'), "None");
   assert((await p.evaluate(() => document.body.scrollWidth)) <= 320);
   await p.click('#liveRows [data-audio="tx"]');

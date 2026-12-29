@@ -447,6 +447,93 @@ test("Wi-Fi occupancy across widths on the same recorded sweeps", async (t) => {
   assert(readings[1], "eight occupancy readings fit the panel");
 });
 
+test("Live senders combines five minutes of captures with a rolling minute and respects pause", async (t) => {
+  const p = await newPage(t);
+  await p.addInitScript(() => {
+    window.EventSource = class { close() {} };
+  });
+  await p.goto(url);
+  await p.waitForSelector(".rx");
+  await p.evaluate(() => {
+    const start = Math.floor(Date.now() / 1000) * 1000;
+    window.sample = (ms, count, gap = 0, age = 10 + Math.floor(ms / 1000), last = ms - ms % 1000 - age * 1000) => {
+      const sender = {
+        id: "02:12:34:56:78:9A", channel: 0, mhz: 2402, count,
+        last: start + last,
+        history: count ? [[age, count]] : [],
+      };
+      if (gap) {
+        sender.history.push([sender.history[0][0] + gap, count]);
+        sender.count += count;
+      }
+      const radios = [{ receiver: "Receiver A", enabled: true, connected: true, start }];
+      stream.onmessage({ data: JSON.stringify({
+        now: start + ms, radios, bins: [[]], senders: [sender],
+      }) });
+    };
+    sample(0, 9, 289);
+  });
+  const plot = p.locator("#liveRows .senderTrace svg");
+  const dots = () => plot.locator(".captures").evaluateAll(paths =>
+    paths.flatMap(path => [...path.getAttribute("d").matchAll(/M(\d+) /g)].map(m => Number(m[1]))).sort((a,b) => a-b));
+  assert.deepEqual(await dots(), [1, 290]);
+  assert.equal(await p.innerText("#liveRows .frameCount"), "18");
+  assert.match(await p.innerText("#liveTotal"), /18 frames in 300 s/);
+  assert.match(await p.locator("#liveRows .heard").getAttribute("aria-label"), /18 frames in 300 seconds/);
+  assert.deepEqual(await p.evaluate(() => {
+    const { rolling } = senderTrace({
+      history: [[0, 2], [59, 3], [60, 4], [299, 8]], prior: [[300, 2], [359, 7]],
+    });
+    return [rolling[0], rolling[1], rolling[60], rolling[239], rolling[240], rolling[299]];
+  }), [5, 7, 4, 0, 8, 10]);
+  assert.equal(await plot.evaluate((svg) => {
+    sample(1000, 9);
+    const [slide] = svg.getAnimations();
+    sample(1250, 10);
+    return !!slide && svg.isConnected && svg.getAnimations()[0] === slide;
+  }), true, "A sub-second count update keeps the trace gliding");
+  assert.equal(await p.innerText("#liveRows .frameCount"), "10");
+  const slot = p.locator("#liveRows .senderTrace");
+  await slot.hover({ position: { x: (await slot.boundingBox()).width * 0.98, y: 15 } });
+  assert.match(await slot.getAttribute("title"), /10 in the trailing 60 s/);
+  await p.evaluate(() => sample(1300, 11));
+  assert.match(await slot.getAttribute("title"), /11 in the trailing 60 s/, "A stationary pointer keeps a live reading");
+  assert.deepEqual(await plot.evaluate(svg => {
+    sample(1400, 10, 0, 0, 1400);
+    sample(2000, 10, 0, 0, 1400);
+    const before = svg.getAnimations().length;
+    sample(2400, 10, 0, 1, 1400);
+    return [before, svg.getAnimations().length];
+  }), [0, 1], "A sparse capture glides only when its age bucket advances");
+  await p.evaluate(() => sample(2500, 10, 0, 59));
+  assert.deepEqual(await dots(), [241]);
+  await p.evaluate(() => sample(2750, 10, 0, 60));
+  assert.deepEqual(await dots(), [240], "A flat total does not hide a bucket change");
+  assert.equal(await plot.evaluate(svg => svg.closest(".heard").traceData.rolling[0]), 0);
+  await p.evaluate(() => freeze());
+  assert.equal(await plot.evaluate(svg => svg.getAnimations().length), 0);
+  assert.deepEqual(await dots(), [240]);
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await p.evaluate(() => resume());
+  await p.evaluate(() => { sample(2800, 9); sample(3000, 9, 10); });
+  assert.equal(await plot.evaluate(svg => svg.getAnimations().length), 0);
+  assert.deepEqual(await dots(), [277, 287]);
+  assert.equal(await p.innerText("#liveRows .frameCount"), "18");
+  await p.evaluate(() => sample(61000, 9));
+  assert.deepEqual(await dots(), [229], "A quiet sender retains captures older than a minute");
+  assert.equal(await p.innerText("#liveRows .frameCount"), "9");
+  await p.evaluate(() => sample(300000, 0));
+  assert.deepEqual(await dots(), []);
+  assert.equal(await plot.evaluate(svg => {
+    const data = { counts: Array(300).fill(0), rolling: Array(300).fill(20) };
+    senderPlot(svg, data);
+    const before = svg.querySelector(".trend").getAttribute("d");
+    data.rolling[42] = 0;
+    senderPlot(svg, data);
+    return svg.querySelector(".trend").getAttribute("d") !== before;
+  }), true, "A one-second dip stays visible");
+});
+
 test("Monitor sizing, paging, focus, responsive layout, saved settings and playback", async (t) => {
   const p = await newPage(t);
   await p.route(/\/api\/(status|frames)\?/, async (route) => {
@@ -565,8 +652,8 @@ test("Monitor sizing, paging, focus, responsive layout, saved settings and playb
   assert.equal(await p.locator("#range option").count(), 149);
   assert(await p.isVisible(".tools #liveInterval"));
   assert.equal(await p.inputValue("#liveInterval"), "250");
-  assert.equal(await p.evaluate(() => stream.url), "/api/live?interval_ms=250");
-  assert.match(await p.innerText("#liveTotal"), /124 senders in 5 min .* in 60 s/);
+  assert.equal(await p.evaluate(() => stream.url), "/api/live?interval_ms=250&activity_s=300");
+  assert.match(await p.innerText("#liveTotal"), /124 senders in 5 min .* in 300 s/);
   assert.deepEqual(
     await p.evaluate(() => {
       const quiet = progress.senders.slice(0, 2).map((r, i) => ({
@@ -731,7 +818,7 @@ test("Monitor sizing, paging, focus, responsive layout, saved settings and playb
   assert.equal(await p.inputValue("#liveInterval"), "2000");
   assert.equal(await selectedWidth(p), "5");
   assert(await p.isHidden("#wifiWidth"));
-  assert.equal(await p.evaluate(() => stream.url), "/api/live?interval_ms=2000");
+  assert.equal(await p.evaluate(() => stream.url), "/api/live?interval_ms=2000&activity_s=300");
   assert.equal(await rows.count(), 16);
   await p.click("#liveNext");
   const snapshot = await rows.allInnerTexts();

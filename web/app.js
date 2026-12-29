@@ -902,6 +902,7 @@ function stop() {
 function freeze() {
   paused = true;
   syncStream();
+  if (progress) paintSenders(progress);
   stop();
   serial++;
   $("timeline").hidden = false;
@@ -1394,6 +1395,7 @@ function stopReveal() {
 motionOK.addEventListener("change", () => {
   if (!motionOK.matches) {
     stopReveal();
+    if (page === "monitor" && progress) paintSenders(progress);
     draw(true);
   }
 });
@@ -1423,8 +1425,8 @@ function syncStream() {
   if (stream) return;
   receivedAt = Date.now();
   const source = demo
-    ? simulation.stream(cadence(), receive)
-    : new EventSource("/api/live?interval_ms=" + cadence() + (mapping ? "&topology=true" : ""));
+    ? simulation.stream(cadence(), receive, mapping ? 1 : 5)
+    : new EventSource("/api/live?interval_ms=" + cadence() + (mapping ? "&topology=true" : "&activity_s=300"));
   stream = source;
   function receive(next) {
     if (source !== stream) return;
@@ -2519,6 +2521,7 @@ function rankLive(senders, audio) {
         title: r.name,
         group: "ESB telemetry",
         channel: Infinity,
+        prior: audio.prior?.map(([sec, n, ack]) => [sec, tx ? n : ack]),
         history: audio.history
           .map(([sec, n, ack]) => [sec, tx ? n : ack])
           .filter(([, n]) => n > 0),
@@ -2544,6 +2547,88 @@ function rankLive(senders, audio) {
     );
   });
 }
+// Seed the trailing minute with older samples, then drop them before
+// plotting the five minutes of capture dots. The server supplies the total.
+function senderTrace({ history, prior = [], audio }) {
+  const counts = Array(360).fill(0);
+  for (const [age, n] of history) counts[age] += n;
+  for (const [age, n] of prior) counts[age] += n;
+  const rolling = Array(300);
+  let total = 0;
+  for (let age = 359; age >= 0; age--) {
+    total += counts[age] - (counts[age + 60] || 0);
+    if (age < 300) rolling[age] = total;
+  }
+  return { counts: counts.slice(0, 300), rolling, audio };
+}
+function senderPlot(svg, { counts, rolling, audio }) {
+  // A fixed scale keeps a burst from resizing every earlier point.
+  const scale = audio ? 12000 : 35;
+  const height = n => Math.round(4 * (20 - 18 * Math.sqrt(n / (n + scale)))) / 4;
+  // Skip only the interiors of flat runs so brief dips remain visible.
+  let line = "", previous;
+  for (let age = 299; age >= 0; age--) {
+    if (rolling[age] === rolling[age - 1] && rolling[age] === rolling[age + 1]) continue;
+    const x = 300 - age, y = height(rolling[age]);
+    if (!line) line = `M-10 ${y}H${x}`;
+    else {
+      const mid = (previous.x + x) / 2;
+      line += `Q${previous.x} ${previous.y} ${mid} ${(previous.y + y) / 2}`;
+    }
+    previous = { x, y };
+  }
+  line += `L300 ${previous.y}H310`;
+  // Group round strokes by size and recency, keeping the DOM small even
+  // for 100 rows of continuously sampled traffic.
+  const dots = Array(6).fill("");
+  counts.forEach((n, age) => {
+    if (!n) return;
+    const size = n === 1 ? 0 : n < 6 ? 1 : 2;
+    dots[size + (age < 60 ? 3 : 0)] += `M${300 - age} 29h.01`;
+  });
+  svg.closest(".heard").style.setProperty("--edge", previous.y + "px");
+  svg.innerHTML = `<path class="area" d="${line}V22H-10Z"/><path class="trend" d="${line}"/>` +
+    dots.map((d, i) => d ? `<path class="captures" d="${d}" stroke-width="${3 + i % 3}" opacity="${i < 3 ? 0.55 : 1}"/>` : "").join("");
+}
+function updateSenderTrace(button, sender) {
+  const moving = !paused && motionOK.matches;
+  const graph = senderTrace(sender);
+  const prev = button.traceData;
+  if (!moving) button.slide?.cancel();
+  // Equal five-minute totals can hide changes in the individual seconds.
+  if (prev && graph.counts.every((n, i) =>
+    n === prev.counts[i] && graph.rolling[i] === prev.rolling[i]
+  )) return;
+  button.traceData = graph;
+  senderPlot(button.trace, graph);
+  // Follow the newest dot's actual age. A wall-clock tick can fall
+  // between captures without any dots moving to the next bucket.
+  const newest = graph.counts.findIndex(Boolean);
+  const old = prev ? prev.counts.findIndex(Boolean) : -1;
+  const step = newest - old;
+  if (step !== 0) button.slide?.cancel();
+  if (moving && old >= 0 && step > 0 && step <= 10) {
+    button.slide = button.trace.animate(
+      [{ transform: `translateX(${step * 100 / 300}%)` }, { transform: "none" }],
+      1000,
+    );
+  }
+}
+let senderPointerX;
+$("liveRows").addEventListener("pointermove", e => {
+  senderPointerX = e.clientX;
+  const slot = e.target.closest(".senderTrace");
+  if (slot) senderReading(slot);
+});
+$("liveRows").addEventListener("pointerleave", () => { senderPointerX = undefined; });
+function senderReading(slot) {
+  const button = slot.closest(".heard");
+  const { counts, rolling } = button.traceData;
+  const box = button.trace.getBoundingClientRect();
+  const age = Math.min(299, Math.max(0, Math.round(300 * (box.right - senderPointerX) / box.width)));
+  const unit = button.dataset.audio === "tx" ? "packets" : button.dataset.audio ? "ACKs" : "frames";
+  slot.title = `${age} s ago · ${counts[age]} ${unit} captured · ${rolling[age]} in the trailing 60 s`;
+}
 function paintSenders(d) {
   drawLiveClassic(d.now);
   const list = rankLive(d.senders, d.audio),
@@ -2561,7 +2646,7 @@ function paintSenders(d) {
     );
   $("liveTotal").textContent =
     `${list.length} sender${list.length === 1 ? "" : "s"} in 5 min` +
-    (totals.length ? " · " + totals.join(" · ") + " in 60 s" : "");
+    (totals.length ? " · " + totals.join(" · ") + " in 300 s" : "");
   const visible = pageOfSenders(list);
   if (!list.length) {
     rows.innerHTML =
@@ -2608,7 +2693,7 @@ function paintSenders(d) {
 
     button.setAttribute(
       "aria-label",
-      `${r.title}, ${senderStatus(r)}, ${r.group},${!streamer && r.wifi === "ap" ? " " + clientCount(r.clients) + "," : ""} ${r.count} ${unit} in 60 seconds, last heard ${time}`,
+      `${r.title}, ${senderStatus(r)}, ${r.group},${!streamer && r.wifi === "ap" ? " " + clientCount(r.clients) + "," : ""} ${r.count} ${unit} in 300 seconds, last heard ${time}`,
     );
     const title =
       streamer && !r.audio
@@ -2662,17 +2747,32 @@ function paintSenders(d) {
       ]
         .filter(Boolean)
         .join("\n");
-    const html = `<span class="who"><i class="protocol" aria-hidden="true">${svg(glyph)}</i><span class="identity">${title}<small class="summaryLine">${esc(subtitle)}</small><span class="fullDetail">${wifiSummary(r)}<small>${details}</small></span></span></span>
-      <span class="ticks" aria-hidden="true">${r.history.map(([sec, n]) => `<i title="${n} ${unit} · ${sec} s ago" style="left:${((59 - sec) * 100) / 60}%;height:${Math.min(100, 12 + 19 * Math.log2(n + 1))}%"></i>`).join("")}</span>
-      <span class="frameCount">${r.count}${r.count ? `<i style="width:${(r.count * 100) / max}%"></i>` : ""}</span><span class="seen">${time}</span>`;
-    if (button.liveContent !== html) {
-      refreshMarkup(button, html);
-      button.liveContent = html;
+    if (!button.trace) {
+      button.innerHTML = `<span class="who"></span>
+        <span class="senderTrace" aria-hidden="true"><svg viewBox="0 0 300 34" preserveAspectRatio="none"></svg></span>
+        <span class="frameCount"></span><span class="seen"></span>`;
+      button.trace = button.querySelector(".senderTrace svg");
     }
+    const who = `<i class="protocol" aria-hidden="true">${svg(glyph)}</i><span class="identity">${title}<small class="summaryLine">${esc(subtitle)}</small><span class="fullDetail">${wifiSummary(r)}<small>${details}</small></span></span>`;
+    if (button.identityMarkup !== who) {
+      refreshMarkup(button.firstElementChild, who);
+      button.identityMarkup = who;
+    }
+    const count = `${r.count}${r.count ? `<i style="width:${(r.count * 100) / max}%"></i>` : ""}`;
+    if (button.countMarkup !== count) {
+      button.querySelector(".frameCount").innerHTML = count;
+      button.countMarkup = count;
+    }
+    button.lastElementChild.textContent = time;
+    updateSenderTrace(button, r);
     if (rows.children[i] !== button)
       rows.insertBefore(button, rows.children[i] || null);
   });
   for (const b of buttons.values()) b.remove();
+  if (senderPointerX !== undefined) {
+    const slot = rows.querySelector(".senderTrace:hover");
+    if (slot) senderReading(slot);
+  }
   if (focused?.isConnected && focused !== document.activeElement)
     focused.focus({ preventScroll: true });
 }

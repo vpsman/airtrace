@@ -394,9 +394,9 @@ pub fn collect_channels(
             || live
                 .wifi
                 .front()
-                .is_some_and(|x| x.at + live::SENDER_MS < w.at)
+                .is_some_and(|x| x.at + live::TRACE_MS < w.at)
         {
-            // Capacity eviction can precede the normal five-minute expiry.
+            // Capacity eviction can precede normal expiry.
             let removed = live.wifi.pop_front().unwrap();
             live.wifi_cutoff = live.wifi_cutoff.max(removed.at + 1);
         }
@@ -500,9 +500,10 @@ struct Totals {
     channels: BTreeMap<u8, u64>,
     older_channels: BTreeMap<u8, u64>,
     history: BTreeMap<u64, u64>,
+    prior: BTreeMap<u64, u64>,
 }
 pub enum Period<'a> {
-    Live(u64),                  // Earliest retained window after queue eviction.
+    Live(u64, u64), // Earliest retained window and requested activity duration in ms.
     History(u64, &'a Settings), // Start of the requested interval and current plan.
 }
 
@@ -512,31 +513,47 @@ pub fn summarize<'a>(
     period: Period<'_>,
     out: &mut Vec<Value>,
 ) -> Value {
-    let (plan, from) = match period {
-        Period::Live(cutoff) => (
+    let (plan, from, activity_ms) = match period {
+        Period::Live(cutoff, activity_ms) => (
             None,
             safe_start(cutoff.max(t.saturating_sub(live::SENDER_MS - 1))),
+            activity_ms,
         ),
         Period::History(start, cfg) => (
             Some(cfg),
             safe_start(start.max(t.saturating_sub(RETENTION_MS))),
+            0,
         ),
     };
     let live = plan.is_none();
+    let monitor = activity_ms == live::SENDER_MS;
     let names = plan.is_none_or(|cfg| cfg.broadcast_names);
     let mut coverage = BTreeMap::<u8, u64>::new();
     let mut dropped = 0u64;
     let mut totals = BTreeMap::<(bool, &str), Totals>::new();
     for w in windows {
         let selected = plan.is_none_or(|cfg| cfg.channels.contains(&w.ch));
-        let active = !live || t.saturating_sub(w.at) < live::ACTIVITY_MS;
-        if selected && active {
-            *coverage.entry(w.ch).or_default() += w.ms as u64;
+        let active = !live || t.saturating_sub(w.at) < activity_ms;
+        // Monitor assigns a row to its last frame. At the left edge only
+        // the overlapping part of the dwell counts toward channel coverage.
+        let mut covered = u64::from(w.ms);
+        if monitor {
+            let first = t.saturating_sub(live::SENDER_MS - 1);
+            covered = covered.saturating_sub(first.saturating_sub(w.at));
+        }
+        if selected && (active || monitor) && covered > 0 {
+            *coverage.entry(w.ch).or_default() += covered;
             dropped += w.dropped as u64;
         }
         for r in w.report_rows(selected) {
             let last = w.at + r.offset as u64;
-            if live && t.saturating_sub(last) >= live::SENDER_MS {
+            let age = t.saturating_sub(last);
+            if live && age >= live::SENDER_MS {
+                if monitor && age < live::TRACE_MS {
+                    // Never use an earlier window for the name, channel or count.
+                    let v = totals.entry((r.ap, &r.id)).or_default();
+                    *v.prior.entry(age / 1000).or_default() += r.data as u64 + r.beacons as u64;
+                }
                 continue;
             }
             let v = totals.entry((r.ap, &r.id)).or_default();
@@ -548,7 +565,7 @@ pub fn summarize<'a>(
             }
             v.last = v.last.max(last);
             let count = r.data as u64 + r.beacons as u64;
-            if !active {
+            if !active && !monitor {
                 *v.older_channels.entry(w.ch).or_default() += count;
                 continue;
             }
@@ -558,7 +575,7 @@ pub fn summarize<'a>(
             v.windows += 1;
             *v.channels.entry(w.ch).or_default() += count;
             if live {
-                *v.history.entry(t.saturating_sub(last) / 1000).or_default() += count;
+                *v.history.entry(age / 1000).or_default() += count;
             }
         }
     }
@@ -575,12 +592,14 @@ pub fn summarize<'a>(
         // One identity across tunings. Include quiet windows on every channel
         // where this transmitter was actually heard.
         let ms: u64 = v.channels.keys().map(|k| coverage[k]).sum();
-        out.push(
-            json!({"id":id,"wifi":if ap{"ap"}else{"client"},"channel":ch,"mhz":2407+5*ch as u16,
+        let mut row = json!({"id":id,"wifi":if ap{"ap"}else{"client"},"channel":ch,"mhz":2407+5*ch as u16,
             "ssid":v.name.visible_since(from),
             "ms":ms,"count":v.data+v.beacons,"data":v.data,"beacons":v.beacons,"retries":v.retries,
-            "windows":v.windows,"last":v.last,"history":v.history.into_iter().collect::<Vec<_>>()}),
-        );
+            "windows":v.windows,"last":v.last,"history":v.history.into_iter().collect::<Vec<_>>()});
+        if !v.prior.is_empty() {
+            row["prior"] = json!(v.prior.into_iter().collect::<Vec<_>>());
+        }
+        out.push(row);
     }
     json!({"coverage":coverage,"dropped":dropped})
 }
@@ -666,7 +685,7 @@ mod tests {
         summarize(
             [&missing, &hidden, &w].into_iter(),
             500,
-            Period::Live(0),
+            Period::Live(0, live::ACTIVITY_MS),
             &mut out,
         );
         assert_eq!(out[0]["ssid"], "");
@@ -674,14 +693,19 @@ mod tests {
         // A recently evicted hidden window might still overlap this report.
         w.at = 400;
         let cfg = toml::from_str("channels=[6]\nbroadcast_names=true").unwrap();
-        for period in [Period::Live(2), Period::History(2, &cfg)] {
+        for period in [Period::Live(2, live::ACTIVITY_MS), Period::History(2, &cfg)] {
             out.clear();
             summarize([&w].into_iter(), 900, period, &mut out);
             assert!(out[0]["ssid"].is_null());
             assert_eq!(out[0]["count"], 3);
         }
         out.clear();
-        summarize([&w].into_iter(), 900, Period::Live(1), &mut out);
+        summarize(
+            [&w].into_iter(),
+            900,
+            Period::Live(1, live::ACTIVITY_MS),
+            &mut out,
+        );
         assert_eq!(out[0]["ssid"], "Test");
         // A 24-hour Devices request can wait for cleanup before reading Wi-Fi.
         // A hidden window at 100 could have overlapped the remaining name.
@@ -778,7 +802,7 @@ mod tests {
         let summary = summarize(
             [&w, &b, &quiet].into_iter(),
             2200,
-            Period::Live(0),
+            Period::Live(0, live::ACTIVITY_MS),
             &mut out,
         );
         assert_eq!(out.len(), 2);
@@ -790,7 +814,33 @@ mod tests {
         assert_eq!(summary["dropped"], 6);
 
         out.clear();
-        let summary = summarize([&w].into_iter(), 301_299, Period::Live(0), &mut out);
+        summarize(
+            [&w].into_iter(),
+            300_999,
+            Period::Live(0, live::SENDER_MS),
+            &mut out,
+        );
+        assert_eq!(out[1]["count"], 7);
+        assert_eq!(out[1]["history"], json!([[299, 7]]));
+        assert_eq!(out[1]["ms"], 400);
+        // The dwell straddles the cutoff. Its last frame is still in view.
+        out.clear();
+        summarize(
+            [&w].into_iter(),
+            301_299,
+            Period::Live(0, live::SENDER_MS),
+            &mut out,
+        );
+        assert_eq!(out[1]["count"], 7);
+        assert_eq!(out[1]["history"], json!([[299, 7]]));
+        assert_eq!(out[1]["ms"], 100);
+        out.clear();
+        let summary = summarize(
+            [&w].into_iter(),
+            301_299,
+            Period::Live(0, live::ACTIVITY_MS),
+            &mut out,
+        );
         assert_eq!(out.len(), 2);
         assert_eq!(summary, json!({"coverage":{}, "dropped":0}));
         for row in &out {
@@ -801,8 +851,31 @@ mod tests {
             assert_eq!(row["history"], json!([]));
         }
         out.clear();
-        summarize([&w].into_iter(), 301_300, Period::Live(0), &mut out);
+        summarize(
+            [&w].into_iter(),
+            301_300,
+            Period::Live(0, live::ACTIVITY_MS),
+            &mut out,
+        );
         assert!(out.is_empty());
+        summarize(
+            [&w].into_iter(),
+            301_300,
+            Period::Live(0, live::SENDER_MS),
+            &mut out,
+        );
+        assert!(out.is_empty());
+        b.at = 301_000;
+        summarize(
+            [&w, &b].into_iter(),
+            301_300,
+            Period::Live(0, live::SENDER_MS),
+            &mut out,
+        );
+        assert_eq!(out[1]["prior"], json!([[300, 7]]));
+        assert_eq!(out[1]["count"], 7);
+        assert_eq!(out[1]["channel"], 6);
+        out.clear();
         let cfg = toml::from_str("channels=[1]").unwrap();
         summarize(
             [&w].into_iter(),
@@ -818,7 +891,12 @@ mod tests {
         b.rows[0].data = 1;
         for (now, channel, count) in [(3000, 1, 8), (61_500, 6, 1), (63_000, 1, 0)] {
             out.clear();
-            summarize([&w, &b].into_iter(), now, Period::Live(0), &mut out);
+            summarize(
+                [&w, &b].into_iter(),
+                now,
+                Period::Live(0, live::ACTIVITY_MS),
+                &mut out,
+            );
             assert_eq!(out[1]["last"], 2300);
             assert_eq!(out[1]["channel"], channel);
             assert_eq!(out[1]["count"], count);

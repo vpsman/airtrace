@@ -4,9 +4,12 @@ use super::*;
 use axum::response::sse::{Event, Sse};
 use std::collections::{BTreeMap, VecDeque};
 
-// Keep identities across listening cycles without extending the activity graph.
+// Monitor uses the full retention window. Topology and earlier clients use one minute.
 pub const SENDER_MS: u64 = 300_000;
 pub const ACTIVITY_MS: u64 = 60_000;
+// One extra minute seeds the left edge of Monitor's trailing-minute line.
+// These samples cannot bring back a sender or contribute to its count.
+pub const TRACE_MS: u64 = SENDER_MS + ACTIVITY_MS;
 const MESH_MS: u64 = 86_400_000;
 
 // Keep one timestamp per short address and per attempted hop, independently
@@ -168,6 +171,7 @@ struct Recent {
     mhz: u16,
     meta: Option<String>,
     history: BTreeMap<u64, u32>,
+    prior: BTreeMap<u64, u32>,
     peers: BTreeMap<u16, u64>,
 }
 struct Seen {
@@ -195,43 +199,58 @@ impl Live {
     }
 
     pub fn audio_interval(&mut self, interval: &audio::Interval) {
-        // At one sample every two seconds this covers the sender window.
-        if self.audio.len() >= 160 {
+        // At one sample every two seconds this covers the trace and its lead-in.
+        if self.audio.len() >= 180 {
             self.audio.pop_front();
         }
         self.audio.push_back(*interval);
     }
 
-    fn audio_report(&self, t: u64) -> Value {
+    fn audio_report(&self, t: u64, activity_ms: u64) -> Value {
         let mut ms = 0;
         let mut tx = 0;
         let mut ack = 0;
         let mut latest = None;
         let mut last_ack = None;
         let mut history = Vec::new();
+        let mut prior = Vec::new();
         // Same whole-interval rule as the Devices report. Plot each delta
         // at its actual completion time, without inventing packet times.
         for w in &self.audio {
-            if w.at > t || t - w.at >= SENDER_MS {
+            if w.at > t {
+                continue;
+            }
+            if t - w.at >= SENDER_MS {
+                if activity_ms == SENDER_MS && t - w.at < TRACE_MS {
+                    prior.push([(t - w.at) / 1000, w.tx, w.ack]);
+                }
                 continue;
             }
             latest = Some(w.at);
             if w.ack > 0 {
                 last_ack = Some(w.at);
             }
-            if w.at.saturating_sub(w.ms) < t.saturating_sub(ACTIVITY_MS) {
-                continue;
+            let complete = w.at.saturating_sub(w.ms) >= t.saturating_sub(activity_ms);
+            if complete {
+                ms += w.ms;
+                tx += w.tx;
+                ack += w.ack;
             }
-            ms += w.ms;
-            tx += w.tx;
-            ack += w.ack;
-            history.push([(t - w.at) / 1000, w.tx, w.ack]);
+            // Monitor keeps the completion dot until it moves into prior,
+            // even when the interval has just left the whole-interval total.
+            if complete || activity_ms == SENDER_MS {
+                history.push([(t - w.at) / 1000, w.tx, w.ack]);
+            }
         }
         let Some(at) = latest else {
             return Value::Null;
         };
-        json!({"at":at,"last_ack":last_ack,"ms":ms,"tx":tx,"ack":ack,
-            "fresh": t-at < 10_000,"history":history})
+        let mut report = json!({"at":at,"last_ack":last_ack,"ms":ms,"tx":tx,"ack":ack,
+            "fresh": t-at < 10_000,"history":history});
+        if !prior.is_empty() {
+            report["prior"] = json!(prior);
+        }
+        report
     }
 
     pub fn seen(&mut self, at: u64, mhz: u16, id: &str, meta: Option<String>, peer: Option<u16>) {
@@ -247,11 +266,11 @@ impl Live {
             peer,
         });
     }
-    fn senders(&self, t: u64, topology: bool) -> Vec<Value> {
+    fn senders(&self, t: u64, topology: bool, activity_ms: u64) -> Vec<Value> {
         let mut senders = BTreeMap::<(u16, &str), Recent>::new();
         for h in &self.heard {
             let age = t.saturating_sub(h.at);
-            if age >= SENDER_MS {
+            if age >= TRACE_MS || (age >= SENDER_MS && activity_ms != SENDER_MS) {
                 continue;
             }
             let channel = if h.id.contains(':') {
@@ -260,7 +279,11 @@ impl Live {
                 11 + (h.mhz - 2405) / 5
             };
             let v = senders.entry((channel, &h.id)).or_default();
-            if age < ACTIVITY_MS {
+            if age >= SENDER_MS {
+                *v.prior.entry(age / 1000).or_default() += 1;
+                continue;
+            }
+            if age < activity_ms {
                 v.count += 1;
                 *v.history.entry(age / 1000).or_default() += 1;
             }
@@ -274,6 +297,8 @@ impl Live {
             }
             talkers::merge(&mut v.meta, h.meta.as_deref(), channel == 0);
         }
+        // Remove prior-only addresses before resolving any peer links.
+        senders.retain(|_, v| v.mhz != 0);
         if topology {
             self.mesh.include(t, &mut senders);
         }
@@ -286,6 +311,9 @@ impl Live {
                     "id":id, "channel":channel, "count":v.count, "last":v.last,
                     "mhz":v.mhz, "meta":v.meta, "history":v.history.iter().collect::<Vec<_>>()
                 });
+                if !v.prior.is_empty() {
+                    row["prior"] = json!(v.prior.iter().collect::<Vec<_>>());
+                }
                 if let Some(address) = id.strip_prefix(decode::bluetooth::CLASSIC_PREFIX) {
                     row["id"] = json!(address);
                     row["band"] = json!("classic");
@@ -317,6 +345,7 @@ impl Live {
 #[derive(Deserialize)]
 pub struct LiveQuery {
     interval_ms: Option<u64>,
+    activity_s: Option<u64>,
     #[serde(default)]
     topology: bool,
 }
@@ -330,6 +359,11 @@ pub async fn stream(
     ));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let topology = query.topology;
+    let activity_ms = if !topology && query.activity_s == Some(SENDER_MS / 1000) {
+        SENDER_MS
+    } else {
+        ACTIVITY_MS
+    };
     Sse::new(futures_util::stream::unfold(
         (a, timer),
         move |(a, mut timer)| async move {
@@ -345,16 +379,16 @@ pub async fn stream(
             let (mut senders, windows, cutoff, audio) = {
                 let live = a.live.lock().unwrap();
                 (
-                    live.senders(t, topology),
+                    live.senders(t, topology, activity_ms),
                     live.wifi.clone(),
                     live.wifi_cutoff,
-                    live.audio_report(t),
+                    live.audio_report(t, activity_ms),
                 )
             };
             let wifi = wifi::summarize(
                 windows.iter().map(Arc::as_ref),
                 t,
-                wifi::Period::Live(cutoff),
+                wifi::Period::Live(cutoff, activity_ms),
                 &mut senders,
             );
             let cfg = a.cfg.talkers.as_ref();
@@ -397,23 +431,33 @@ mod tests {
                 ack,
             });
         }
-        let both = live.audio_report(100_000);
+        let both = live.audio_report(100_000, ACTIVITY_MS);
         assert_eq!(both["tx"], 20);
         assert_eq!(both["last_ack"], 42000);
         assert_eq!(both["history"], json!([[58, 10, 7], [56, 10, 0]]));
         assert_eq!(both["fresh"], false);
-        let loss = live.audio_report(100_001);
+        let loss = live.audio_report(100_001, ACTIVITY_MS);
         assert_eq!(loss["tx"], 10);
+        let monitor = live.audio_report(100_001, SENDER_MS);
+        assert_eq!(monitor["tx"], 20);
+        assert_eq!(monitor["ms"], 4000);
+        let boundary = live.audio_report(340_001, SENDER_MS);
+        assert_eq!(boundary["tx"], 20);
+        assert_eq!(boundary["history"][0], json!([298, 10, 7]));
+        assert_eq!(loss["history"], json!([[56, 10, 0]]));
+        let tail = live.audio_report(343_000, SENDER_MS);
+        assert_eq!(tail["tx"], 10);
+        assert_eq!(tail["prior"], json!([[301, 10, 7]]));
         assert_eq!(loss["ack"], 0);
         assert_eq!(loss["last_ack"], 42000);
-        assert_eq!(live.audio_report(102_001)["fresh"], true);
-        let quiet = live.audio_report(160_001);
+        assert_eq!(live.audio_report(102_001, ACTIVITY_MS)["fresh"], true);
+        let quiet = live.audio_report(160_001, ACTIVITY_MS);
         assert_eq!(quiet["at"], 102000);
         assert_eq!(quiet["ms"], 0);
         assert_eq!(quiet["tx"], 0);
         assert_eq!(quiet["ack"], 0);
         assert_eq!(quiet["history"], json!([]));
-        assert!(live.audio_report(402_000).is_null());
+        assert!(live.audio_report(402_000, ACTIVITY_MS).is_null());
     }
 
     #[test]
@@ -427,10 +471,10 @@ mod tests {
                 ack: u64::from(at == 2000),
             });
         }
-        let report = live.audio_report(301_999);
+        let report = live.audio_report(301_999, ACTIVITY_MS);
         assert_eq!(report["ack"], 0);
         assert_eq!(report["last_ack"], 2000);
-        assert!(live.audio_report(302_000)["last_ack"].is_null());
+        assert!(live.audio_report(302_000, ACTIVITY_MS)["last_ack"].is_null());
     }
 
     #[test]
@@ -463,8 +507,8 @@ mod tests {
         let mut restored = Live::default();
         let t = MESH_MS - 100;
         restored.restore_mesh(&db, &[25], t).unwrap();
-        assert!(restored.senders(t, false).is_empty());
-        let rows = restored.senders(t, true);
+        assert!(restored.senders(t, false, ACTIVITY_MS).is_empty());
+        let rows = restored.senders(t, true, ACTIVITY_MS);
         assert_eq!(rows.len(), 3);
         assert!(rows
             .iter()
@@ -474,8 +518,10 @@ mod tests {
         assert_eq!(rows[1]["id"], "1234/0000");
         assert!(rows[1].get("peers").is_none());
         // The hop expires before either endpoint. Only coordinators remain.
-        assert_eq!(restored.senders(MESH_MS + 1800, true).len(), 2);
-        assert!(restored.senders(MESH_MS + 2400, true).is_empty());
+        assert_eq!(restored.senders(MESH_MS + 1800, true, ACTIVITY_MS).len(), 2);
+        assert!(restored
+            .senders(MESH_MS + 2400, true, ACTIVITY_MS)
+            .is_empty());
     }
 
     #[test]
@@ -487,17 +533,17 @@ mod tests {
         live.seen(1200, 2475, "2222/0000", None, None);
         live.seen(1300, 2475, "FFFF/0000", None, None);
         let t = SENDER_MS + 1500;
-        assert_eq!(live.senders(t, true).len(), 2);
+        assert_eq!(live.senders(t, true, ACTIVITY_MS).len(), 2);
         live.seen(t, 2475, "1234/0000", None, None);
-        let rows = live.senders(t, true);
+        let rows = live.senders(t, true, ACTIVITY_MS);
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[0]["count"], 1);
         assert_eq!(rows[3]["peers"], json!([["0000", 1000]]));
         assert_eq!(rows[3]["count"], 0);
-        assert_eq!(live.senders(t, false).len(), 1);
+        assert_eq!(live.senders(t, false, ACTIVITY_MS).len(), 1);
         live.seen(t + 1, 2475, "1234/0001", None, Some(0));
         assert_eq!(
-            live.senders(t + 2, true)[0]["peers"],
+            live.senders(t + 2, true, ACTIVITY_MS)[0]["peers"],
             json!([["0000", t + 1]])
         );
     }
@@ -511,19 +557,21 @@ mod tests {
         live.seen(305, 2430, "1234/0002", None, None);
         live.seen(310, 2425, "2222/0003", None, None);
         live.seen(320, 2425, "1234/0001", None, None);
-        assert!(live.senders(320, false)[0].get("peers").is_none());
+        assert!(live.senders(320, false, ACTIVITY_MS)[0]
+            .get("peers")
+            .is_none());
         live.seen(350, 2425, "1234/0002", None, None);
         live.seen(360, 2425, "1234/0003", None, None);
         live.seen(400, 2425, "1234/0001", None, None);
         assert_eq!(
-            live.senders(400, false)[0]["peers"],
+            live.senders(400, false, ACTIVITY_MS)[0]["peers"],
             json!([["0002", 200], ["0003", 300]])
         );
         assert_eq!(
-            live.senders(SENDER_MS + 200, false)[0]["peers"],
+            live.senders(SENDER_MS + 200, false, ACTIVITY_MS)[0]["peers"],
             json!([["0003", 300]])
         );
-        assert!(live.senders(SENDER_MS + 300, false)[0]
+        assert!(live.senders(SENDER_MS + 300, false, ACTIVITY_MS)[0]
             .get("peers")
             .is_none());
     }
@@ -532,7 +580,7 @@ mod tests {
         let mut live = Live::default();
         live.seen(1000, 2425, "1234/0001", None, None);
         live.seen(1000, 2402, "02:00:00:00:00:01", Some("Desk".into()), None);
-        let quiet = live.senders(61_000, false);
+        let quiet = live.senders(61_000, false, ACTIVITY_MS);
         assert_eq!(quiet.len(), 2);
         for row in quiet {
             assert_eq!(row["last"], 1000);
@@ -540,11 +588,19 @@ mod tests {
             assert_eq!(row["history"], json!([]));
         }
         live.seen(299_000, 2426, "02:00:00:00:00:01", None, None);
-        assert_eq!(live.senders(300_999, false).len(), 2);
-        let rows = live.senders(301_000, false);
+        let monitor = live.senders(300_999, false, SENDER_MS);
+        assert_eq!(monitor.len(), 2);
+        assert_eq!(monitor[0]["history"], json!([[1, 1], [299, 1]]));
+        assert_eq!(monitor[0]["count"], 2);
+        assert_eq!(monitor[1]["count"], 1);
+        let rows = live.senders(301_000, false, SENDER_MS);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["mhz"], 2426);
         assert_eq!(rows[0]["history"], json!([[2, 1]]));
+        assert_eq!(rows[0]["prior"], json!([[300, 1]]));
+        assert!(live.senders(361_000, false, SENDER_MS)[0]
+            .get("prior")
+            .is_none());
         assert_eq!(rows[0]["count"], 1);
     }
 
@@ -557,7 +613,7 @@ mod tests {
         for i in 2..=102 {
             live.seen(100 + i, 2425, &format!("1234/{i:04X}"), None, None);
         }
-        let rows = live.senders(60_000, false);
+        let rows = live.senders(60_000, false, ACTIVITY_MS);
         assert_eq!(rows.len(), 102);
         let busy = rows.iter().find(|r| r["id"] == "1234/0001").unwrap();
         assert_eq!(busy["count"], 12);

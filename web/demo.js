@@ -76,13 +76,13 @@ function createDemo() {
     { activity: 4, id: "02:00:00:00:00:07", wifi: "client", channel: 1, mhz: 2412 },
     { activity: 3, id: "DE:00:00:00:00:05", frameUs: 366, band: "classic", channel: 0, mhz: 2419 },
   ];
-  // Seed each second independently so activity bars scroll with the clock.
-  function traffic(now, minutes = 1) {
+  // Seed each second independently so activity traces scroll with the clock.
+  function traffic(now, minutes = 1, historyMinutes = 1) {
     const second = Math.floor(now / 1000);
     // Each station repeats a different pattern over 97 seconds. Count full
     // repeats in one pass, including for the 24-hour rankings.
     const senders = stations.map(({ activity, frameUs, ...station }, i) => {
-      const history = [];
+      const history = [], prior = [];
       let count = 0,
         windows = 0,
         last;
@@ -90,7 +90,11 @@ function createDemo() {
         const v = ((second - age) * (17 + i) + i * 31) % 97;
         if (v >= activity) continue;
         const frames = 1 + (v % (station.wifi ? 13 : 7));
-        if (age < 60) history.push([age, frames]);
+        for (let sec = age; sec < historyMinutes * 60; sec += 97) history.push([sec, frames]);
+        if (historyMinutes === 5) {
+          const sec = age + Math.ceil((300 - age) / 97) * 97;
+          if (sec < 360) prior.push([sec, frames]);
+        }
         last ??= (second - age) * 1000;
         const repeats = Math.ceil((minutes * 60 - age) / 97);
         count += frames * repeats;
@@ -102,7 +106,7 @@ function createDemo() {
         ...(["A132/8273", "A132/313C", "A132/12AB"].includes(station.id)
           ? { peers: [[station.id === "A132/12AB" ? "8273" : "0000", last]] }
           : {}),
-        history,
+        history, prior,
         last,
         count,
         windows,
@@ -113,15 +117,17 @@ function createDemo() {
       };
     });
     const at = Math.floor(now / 2000) * 2000;
-    const history = Array.from({ length: 30 }, (_, i) => {
+    const interval = i => {
       const n = at / 2000 - i;
       return [i * 2 + Math.floor((now - at) / 1000), 730 + [0, 2, 8][n % 3], 590 + (n % 15) * 2];
-    });
-    const total = (k) => history.reduce((sum, h) => sum + h[k], 0) * minutes;
+    };
+    const history = Array.from({ length: 30 * historyMinutes }, (_, i) => interval(i));
+    const total = (k) => history.reduce((sum, h) => sum + h[k], 0) * (minutes / historyMinutes);
     const audio = {
       at,
       last_ack: at,
       history,
+      prior: historyMinutes === 5 ? Array.from({ length: 30 }, (_, i) => interval(i + 150)) : [],
       fresh: true,
       ms: 60000 * minutes,
       tx: total(1),
@@ -210,13 +216,13 @@ function createDemo() {
       };
     });
   }
-  function snapshot() {
+  function snapshot(minutes) {
     const now = Date.now(),
       state = radios(now);
     return {
       now,
       radios: state,
-      ...traffic(now),
+      ...traffic(now, minutes, minutes),
       bins: state.map((r, i) => frame(r.start + scan).rows[i].bins.slice(0, r.progress)),
     };
   }
@@ -366,8 +372,8 @@ function createDemo() {
         throw Error("Unknown simulated data source");
     }
   }
-  function stream(interval, receive) {
-    const update = () => receive(snapshot());
+  function stream(interval, receive, minutes = 1) {
+    const update = () => receive(snapshot(minutes));
     const timer = setInterval(update, interval);
     const first = setTimeout(update, 0);
     return {
