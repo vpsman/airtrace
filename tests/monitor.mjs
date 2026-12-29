@@ -44,6 +44,13 @@ test("Quick sweep finishes across the spectrum while the receiver listens", asyn
     };
   });
   const edges = () => p.evaluate(() => liveTrace().rows.map((r) => r?.edge ?? 0));
+  // Opening on an idle receiver shows the completed sweep without replay.
+  await p.evaluate(() => sweep(1670, 720, 0));
+  assert.deepEqual(await edges(), [1670, 720]);
+  assert.equal(await p.evaluate(() => liveTrace().rows[0].scanning), false);
+
+  // Reconnect while the next sweep is active, starting with its first batch.
+  await p.evaluate(() => stream.onerror());
   let previous = 0;
   for (const n of [114, 300, 480, 660, 840, 1020, 1200, 1380]) {
     await p.evaluate((n) => sweep(n, 720), n);
