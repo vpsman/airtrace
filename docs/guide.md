@@ -74,7 +74,7 @@ One scheduled 2480 MHz visit with Zigbee 26 enabled checks for 802.15.4, Classic
 
 With full-band pairing, receivers start at different points in the schedule and prefer a pending visit that avoids a peer's current tuning. When both are listening to pairs, two receivers can cover four distinct frequencies simultaneously across the two locations. Each still covers all 79 centres independently. A spare lane on a Classic-only extra visit samples a neighbour 8 MHz away again. LE-capable single visits keep their full sample rate.
 
-**Upgrading to 0.27.0.** Reload all dashboard tabs before saving a Classic label. Older dashboards cannot read profiles with these labels. Export a backup before upgrading. To roll back, remove Classic labels in the new dashboard or restore the earlier backup, then remove `phase_batch`, `phase_pairs` and `bluetooth_windows` from the configuration before starting the older collector. During rollback, 0.26.0 can show recent `classic:` entries as BLE senders on shared frequencies until those listening windows leave the selected period.
+**Upgrading to 0.27.0.** Reload all dashboard tabs before saving a Classic label. Older dashboards cannot read profiles with these labels. Export a backup before upgrading. To roll back, remove Classic labels in the new dashboard or restore the earlier backup, then remove `phase_batch`, `phase_pairs` and `bluetooth_windows` from the configuration before starting the older collector. After rollback, 0.26.0 can show recent `classic:` entries as BLE senders until those listening windows leave the selected period. This affects frequencies in the older channel plan, or any frequency when `survey_receivers` is enabled.
 
 **Passive Classic discovery**
 

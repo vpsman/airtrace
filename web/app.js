@@ -1157,6 +1157,7 @@ async function tick() {
     }
     if (!paused || first) render();
     else if (page === "devices") refreshDevices();
+    else if (page === "channels" && !$("bluetoothHint").hidden) refreshBluetooth();
     else if (page === "airtime") airtime.refresh();
     if (
       page === "events" &&

@@ -692,6 +692,23 @@ test("Bluetooth Classic and LE distinguish access codes, frames and channel ener
   assert.match(await p.innerText("#bluetoothHint"), /requests/);
 });
 
+test("Bluetooth counts refresh while spectrum playback stays paused", async (t) => {
+  const p = await pausedDemo(t);
+  await p.click("[data-page=channels]");
+  await p.selectOption("#protocol", "Bluetooth Classic");
+  await p.waitForSelector(".btSample");
+  const recorded = await p.evaluate(() => {
+    const read = simulation.read;
+    simulation.read = (path, options) =>
+      path === "talkers" ? { bluetooth: {} } : read(path, options);
+    nextBluetooth = 0;
+    return cur().t;
+  });
+  await p.waitForSelector('#bluetoothHint:has-text("No Bluetooth samples")');
+  assert.equal(await p.evaluate(() => paused && cur().t), recorded);
+  assert.equal(await p.locator(".btSample").first().innerText(), "Unsampled");
+});
+
 test("One listener displays both simultaneous Bluetooth frequencies", async (t) => {
   const p = await newPage(t);
   await p.addInitScript(() => {
