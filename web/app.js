@@ -2551,40 +2551,45 @@ function rankLive(senders, audio) {
 }
 // Seed the trailing minute with older samples, then drop them before
 // plotting the five minutes of capture dots. The server supplies the total.
-function senderTrace({ history, prior = [], audio }) {
+function senderTrace({ history = [], prior = [], audio }, seconds = 300) {
   // A partial clock second at the left edge can contain both in-window
   // captures and older seed data. Only the former should produce a dot.
-  const counts = Array(301).fill(0);
+  const counts = Array(seconds + 1).fill(0);
   for (const [age, n] of history) counts[age] += n;
-  const samples = counts.concat(Array(60).fill(0));
-  for (const [age, n] of prior) samples[age] += n;
-  const rolling = Array(301);
-  let total = 0;
-  for (let age = samples.length - 1; age >= 0; age--) {
-    total += samples[age] - (samples[age + 60] || 0);
-    if (age <= 300) rolling[age] = total;
+  // Earlier collectors only provide elapsed whole seconds. Draw those
+  // snapshots as per-second counts without inventing a rolling history.
+  const rolling = seconds === 300 ? Array(seconds + 1) : null;
+  if (rolling) {
+    const samples = counts.concat(Array(60).fill(0));
+    for (const [age, n] of prior) samples[age] += n;
+    let total = 0;
+    for (let age = samples.length - 1; age >= 0; age--) {
+      total += samples[age] - (samples[age + 60] || 0);
+      if (age <= seconds) rolling[age] = total;
+    }
   }
+  const series = rolling ?? counts;
   // Compress flat runs, keeping the neighbours that bound each curve.
   const scale = audio ? 12000 : 35;
   const points = [], dots = [];
-  for (let age = 300; age >= 0; age--) {
+  for (let age = seconds; age >= 0; age--) {
     if (counts[age]) dots.push([age, counts[age] === 1 ? 1.5 : counts[age] < 6 ? 2 : 2.5]);
-    const n = rolling[age];
-    if (n === rolling[age - 1] && n === rolling[age + 1] &&
-        n === rolling[age - 2] && n === rolling[age + 2]) continue;
+    const n = series[age];
+    if (n === series[age - 1] && n === series[age + 1] &&
+        n === series[age - 2] && n === series[age + 2]) continue;
     points.push([age, 20 - 18 * Math.sqrt(n / (n + scale))]);
   }
-  return { counts, rolling, points, dots };
+  return { seconds, counts, rolling, points, dots };
 }
 let senderClock, senderFrame, senderElapsed = 0;
 function syncSenderClock(next) {
   // Only deliveries set the target. A cadence change can repaint old data.
   const at = document.timeline.currentTime;
-  const stamp = next.monotonic_ms ?? next.now;
+  const stamp = next.monotonic_ms;
+  if (stamp == null) return;
   const offset = stamp - at;
-  if (!progress || senderClock.start === at || next.monotonic_ms < progress.monotonic_ms ||
-      (next.monotonic_ms == null && next.now < progress.now)) {
-    // Reconnect, server restart or an older server's wall-clock step.
+  if (progress?.monotonic_ms == null || senderClock.start === at || stamp < progress.monotonic_ms) {
+    // Reconnect, server restart or a switch from a legacy snapshot.
     senderClock = { start: at, at, offset };
   }
   senderClock.target = offset;
@@ -2604,7 +2609,7 @@ function senderScroll(now) {
 }
 function senderPlot(button, now, viewport) {
   const canvas = button.trace;
-  const { points, dots } = button.traceData;
+  const { seconds, points, dots } = button.traceData;
   const box = canvas.getBoundingClientRect();
   if (!box.width || (viewport && (box.bottom < viewport.top || box.top > viewport.bottom))) return;
   const dpr = Math.max(2, devicePixelRatio);
@@ -2617,7 +2622,7 @@ function senderPlot(button, now, viewport) {
   g.setTransform(canvas.width / w, 0, 0, canvas.height / 34, 0, 0);
   g.clearRect(0, 0, w, 34);
   const elapsed = senderElapsed;
-  const x = age => w - 3 - Math.max(0, age + elapsed) * (w - 6) / 300;
+  const x = age => w - 3 - Math.max(0, age + elapsed) * (w - 6) / seconds;
   // Ease just the drawing tip. Historical samples stay fixed to their time.
   const target = points.at(-1)[1];
   const tip = now === null || button.drawnAt == null ? target
@@ -2634,7 +2639,7 @@ function senderPlot(button, now, viewport) {
   g.strokeStyle = tone;
   g.lineWidth = 1.5;
   g.beginPath();
-  let px = x(300), py = points[0][1];
+  let px = x(seconds), py = points[0][1];
   g.moveTo(0, py);
   for (const [age, height] of points) {
     const nx = x(age), ny = age ? height : tip;
@@ -2667,7 +2672,7 @@ function drawSenderPlots() {
   cancelAnimationFrame(senderFrame);
   const rows = $("liveRows");
   if (!progress || page !== "monitor" || document.hidden || !rows.firstElementChild?.trace) return;
-  const moving = !paused && motionOK.matches;
+  const moving = !paused && motionOK.matches && progress.monotonic_ms != null;
   const now = moving ? document.timeline.currentTime : null;
   let viewport;
   if (moving) {
@@ -2691,15 +2696,15 @@ $("liveRows").addEventListener("pointerleave", () => {
 });
 function senderReading(slot) {
   const button = slot.closest(".heard");
-  const { counts, rolling } = button.traceData;
+  const { seconds, counts, rolling } = button.traceData;
   // Read the fixed time axis, allowing for the 3px plot margins.
   const box = slot.getBoundingClientRect();
-  const position = Math.min(300, Math.max(0, 300 * (box.right - 3 - senderPointerX) / (box.width - 6)));
+  const position = Math.min(rolling ? seconds : seconds - 1, Math.max(0, seconds * (box.right - 3 - senderPointerX) / (box.width - 6)));
   const age = Math.round(position);
   // The trace can move several seconds between snapshots. Keep a
   // stationary pointer over the bucket that's actually passing under it.
   const sample = position === 0 ? 0 : position - senderElapsed;
-  const bucket = Math.max(0, Math.min(300, Math.round(sample)));
+  const bucket = Math.max(0, Math.min(seconds, Math.round(sample)));
   clearTimeout(senderReadingTimer);
   if (button.drawnAt != null && bucket > 0) {
     senderReadingTimer = setTimeout(() => {
@@ -2708,12 +2713,22 @@ function senderReading(slot) {
   }
   const unit = button.dataset.audio === "tx" ? "packets" : button.dataset.audio ? "ACKs" : "frames";
   const when = bucket === 0 ? "Latest reading" : `${age} s ago`;
-  slot.title = `${when} · ${counts[bucket]} ${unit} captured · ${rolling[bucket]} in the trailing 60 s`;
+  slot.title = `${when} · ${counts[bucket]} ${unit} captured` +
+    (rolling ? ` · ${rolling[bucket]} in the trailing 60 s` : "");
 }
 function paintSenders(d) {
   drawLiveClassic(d.now);
+  const legacy = d.monotonic_ms == null;
+  const windowSeconds = legacy ? 60 : 300;
+  const span = $("liveSpan");
+  const heading = legacy ? "Last 60 s" : "Last 5 min";
+  if (span.textContent !== heading) {
+    span.textContent = heading;
+    span.title = legacy ? "Captures per second" : "Rolling 60-second count above capture dots";
+  }
   const list = rankLive(d.senders, d.audio),
     rows = $("liveRows");
+  rows.classList.toggle("legacy", legacy);
   const total = list.reduce((sum, r) => sum + (r.audio ? 0 : r.count), 0);
   const max = list.reduce((n, r) => Math.max(n, r.count), 1);
   const totals = [];
@@ -2727,7 +2742,7 @@ function paintSenders(d) {
     );
   $("liveTotal").textContent =
     `${list.length} sender${list.length === 1 ? "" : "s"} in 5 min` +
-    (totals.length ? " · " + totals.join(" · ") + " in 300 s" : "");
+    (totals.length ? " · " + totals.join(" · ") + ` in ${windowSeconds} s` : "");
   const visible = pageOfSenders(list);
   if (!list.length) {
     rows.innerHTML =
@@ -2774,7 +2789,7 @@ function paintSenders(d) {
 
     button.setAttribute(
       "aria-label",
-      `${r.title}, ${senderStatus(r)}, ${r.group},${!streamer && r.wifi === "ap" ? " " + clientCount(r.clients) + "," : ""} ${r.count} ${unit} in 300 seconds, last heard ${time}`,
+      `${r.title}, ${senderStatus(r)}, ${r.group},${!streamer && r.wifi === "ap" ? " " + clientCount(r.clients) + "," : ""} ${r.count} ${unit} in ${windowSeconds} seconds, last heard ${time}`,
     );
     const title =
       streamer && !r.audio
@@ -2845,7 +2860,7 @@ function paintSenders(d) {
       button.countMarkup = count;
     }
     button.lastElementChild.textContent = time;
-    button.traceData = senderTrace(r);
+    button.traceData = senderTrace(r, windowSeconds);
     if (rows.children[i] !== button)
       rows.insertBefore(button, rows.children[i] || null);
   });

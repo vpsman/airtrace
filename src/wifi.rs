@@ -555,6 +555,9 @@ pub fn summarize<'a>(
         }
         for r in w.report_rows(selected) {
             let last = w.at + r.offset as u64;
+            if live && last > t {
+                continue;
+            }
             let age = t.saturating_sub(last);
             if live && age >= live::SENDER_MS {
                 if monitor && age < live::TRACE_MS {
@@ -832,6 +835,27 @@ mod tests {
         assert_eq!(out[1]["ms"], 1200);
         assert_eq!(out[1]["history"], json!([[0, 14]]));
         assert_eq!(summary["dropped"], 6);
+
+        // Even across a wall-clock correction, a frame cannot appear
+        // before its capture time on the live timeline.
+        out.clear();
+        for steady in [1299, 1300] {
+            summarize(
+                [&w].into_iter(),
+                live::Clock {
+                    wall: 51_300,
+                    steady,
+                },
+                Period::Live(0, live::SENDER_MS),
+                &mut out,
+            );
+            if steady == 1299 {
+                assert!(out.is_empty());
+            } else {
+                assert_eq!(out[1]["history"], json!([[0, 7]]));
+                assert_eq!(out[1]["last"], 51_300);
+            }
+        }
 
         out.clear();
         summarize(

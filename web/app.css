@@ -1587,6 +1587,9 @@ body:has(#monitor.senderFocus:not([hidden])) :is(#range, #wifiWidth) {
     repeating-linear-gradient(to left, transparent 0 calc(20% - 1px), #283340 0 20%) 3px 3px / calc(100% - 6px) 18px no-repeat,
     linear-gradient(#2b3646, #2b3646) 0 29px / 100% 1px no-repeat;
 }
+#liveRows.legacy .senderTrace {
+  background: linear-gradient(#2b3646, #2b3646) 0 29px / 100% 1px no-repeat;
+}
 .senderTrace canvas {
   height: 34px;
   pointer-events: none;

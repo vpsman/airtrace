@@ -20,11 +20,27 @@ pub struct Clock {
     pub steady: u64,
 }
 
+// Linux's Instant stops during suspend. Boot time includes sleep, so old
+// captures cannot return as fresh frames when a collector wakes up.
+#[cfg(target_os = "linux")]
+fn ticks_ms() -> u64 {
+    use rustix::time::{clock_gettime, ClockId};
+    let t = clock_gettime(ClockId::Boottime);
+    t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
+}
+
+#[cfg(not(target_os = "linux"))]
+fn ticks_ms() -> u64 {
+    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    START.elapsed().as_millis() as u64
+}
+
 impl Clock {
     pub fn read() -> Self {
-        static ORIGIN: std::sync::LazyLock<(Instant, u64)> =
-            std::sync::LazyLock::new(|| (Instant::now(), now()));
-        let steady = ORIGIN.1 + ORIGIN.0.elapsed().as_millis() as u64;
+        static ORIGIN: std::sync::LazyLock<(u64, u64)> =
+            std::sync::LazyLock::new(|| (ticks_ms(), now()));
+        let (start, epoch) = *ORIGIN;
+        let steady = epoch + (ticks_ms() - start);
         Self {
             wall: now(),
             steady,
@@ -336,7 +352,9 @@ impl Live {
         let t = clock.steady;
         let mut senders = BTreeMap::<(u16, &str), Recent>::new();
         for h in &self.heard {
-            let age = t.saturating_sub(h.at);
+            let Some(age) = t.checked_sub(h.at) else {
+                continue;
+            };
             if age >= TRACE_MS || (age >= SENDER_MS && activity_ms != SENDER_MS) {
                 continue;
             }
@@ -437,7 +455,6 @@ pub async fn stream(
         (a, timer),
         move |(a, mut timer)| async move {
             timer.tick().await;
-            let clock = Clock::read();
             let mut bins = Vec::new();
             let mut radios = Vec::new();
             for (i, r) in a.radios.iter().enumerate() {
@@ -445,9 +462,11 @@ pub async fn stream(
                 bins.push(r.bins.clone());
                 radios.push(r.status(&a, i));
             }
-            let (mut senders, windows, cutoff, audio) = {
+            let (clock, mut senders, windows, cutoff, audio) = {
                 let live = a.live.lock().unwrap();
+                let clock = Clock::read();
                 (
+                    clock,
                     live.senders(clock, topology, activity_ms),
                     live.wifi.clone(),
                     live.wifi_cutoff,
@@ -648,6 +667,15 @@ mod tests {
             .is_none());
     }
     #[test]
+    fn monitor_only_includes_captures_as_of_the_snapshot() {
+        let mut live = Live::default();
+        live.seen(11_000, 2402, "02:00:00:00:00:01", None, None);
+        assert!(live.senders(10_999, false, SENDER_MS).is_empty());
+        let rows = live.senders(11_000, false, SENDER_MS);
+        assert_eq!(rows[0]["history"], json!([[0, 1]]));
+    }
+
+    #[test]
     fn retained_captures_age_on_the_same_clock_across_wall_time_steps() {
         let mut live = Live::default();
         let start = Clock::from(100_750);
@@ -669,6 +697,12 @@ mod tests {
             assert_eq!(report["last_ack"], row["last"]);
             assert_eq!(clock.steady_at(wall - 100), steady - 100);
         }
+        let resumed = Clock {
+            wall: 3_780_000,
+            steady: 3_741_000,
+        };
+        assert!(live.senders(resumed, false, SENDER_MS).is_empty());
+        assert!(live.audio_report(resumed, SENDER_MS).is_null());
     }
 
     #[test]

@@ -480,7 +480,7 @@ test("Live senders combines five minutes of captures with a rolling minute and r
       }
       const radios = [{ receiver: "Receiver A", enabled: true, connected: true, start }];
       stream.onmessage({ data: JSON.stringify({
-        now: start + ms, monotonic_ms: stamp, radios, bins: [[]], senders: [sender],
+        now: start + ms, monotonic_ms: stamp ?? undefined, radios, bins: [[]], senders: [sender],
       }) });
     };
     sample(-2000, 9);
@@ -606,11 +606,20 @@ test("Live senders combines five minutes of captures with a rolling minute and r
         if (senderElapsed <= 0) return false;
       }
       stream.onerror();
-      for (const ms of [10000, 30000, 10000]) {
-        time += 20;
-        sample(ms, 9, 0, 1, null);
-        if (Math.abs(senderElapsed) > 0.01) return false;
+      // An older server returns elapsed whole seconds and only one minute.
+      // Its snapshots cannot support clock-second interpolation.
+      for (const ms of [10750, 11000, 11250]) {
+        time += 250;
+        sample(ms, 9, 0, Math.floor((ms - 5250) / 1000), null);
+        const row = document.querySelector("#liveRows .heard");
+        if (senderElapsed !== 0 || row.drawnAt != null || row.traceData.rolling ||
+            row.traceData.dots[0][0] !== (ms === 11250 ? 6 : 5) ||
+            !row.getAttribute("aria-label").includes("9 frames in 60 seconds") ||
+            !$("liveTotal").textContent.includes("9 frames in 60 s") ||
+            !$("liveSpan").textContent.includes("60 s")) return false;
       }
+      sample(12000, 9, 0, 7);
+      if (!$("liveSpan").textContent.includes("5 min") || $("liveRows").firstElementChild.drawnAt == null) return false;
     } finally {
       delete timeline.currentTime;
     }
@@ -738,6 +747,7 @@ test("Monitor sizing, paging, focus, responsive layout, saved settings and playb
           this.onmessage({
             data: JSON.stringify({
               now,
+              monotonic_ms: now,
               bins,
               radios,
               senders: senders.slice(0, n),

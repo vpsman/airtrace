@@ -77,7 +77,7 @@ function createDemo() {
     { activity: 3, id: "DE:00:00:00:00:05", frameUs: 366, band: "classic", channel: 0, mhz: 2419 },
   ];
   // Seed each second independently so activity traces scroll with the clock.
-  function traffic(now, minutes = 1, historyMinutes = 1) {
+  function traffic(now, minutes = 1, historyMinutes = 1, wallOffset = 0) {
     const second = Math.floor(now / 1000);
     // Each station repeats a different pattern over 97 seconds. Count full
     // repeats in one pass, including for the 24-hour rankings.
@@ -95,7 +95,7 @@ function createDemo() {
           const sec = age + Math.ceil((300 - age) / 97) * 97;
           if (sec < 360) prior.push([sec, frames]);
         }
-        last ??= (second - age) * 1000;
+        last ??= (second - age) * 1000 + wallOffset;
         const repeats = Math.ceil((minutes * 60 - age) / 97);
         count += frames * repeats;
         windows += repeats;
@@ -126,8 +126,8 @@ function createDemo() {
     const complete = historyMinutes === 5 && at < now ? history.slice(0, -1) : history;
     const total = (k) => complete.reduce((sum, h) => sum + h[k], 0) * (minutes / historyMinutes);
     const audio = {
-      at,
-      last_ack: at,
+      at: at + wallOffset,
+      last_ack: at + wallOffset,
       history,
       prior: historyMinutes === 5 ? Array.from({ length: 30 }, (_, i) => interval(i + 150)) : [],
       fresh: true,
@@ -219,13 +219,14 @@ function createDemo() {
     });
   }
   function snapshot(minutes) {
-    const now = Math.floor(performance.timeOrigin + performance.now()),
+    const now = Date.now(),
+      steady = Math.floor(performance.timeOrigin + performance.now()),
       state = radios(now);
     return {
       now,
-      monotonic_ms: now,
+      monotonic_ms: steady,
       radios: state,
-      ...traffic(now, minutes, minutes),
+      ...traffic(steady, minutes, minutes, now - steady),
       bins: state.map((r, i) => frame(r.start + scan).rows[i].bins.slice(0, r.progress)),
     };
   }
