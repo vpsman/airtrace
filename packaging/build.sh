@@ -25,9 +25,9 @@ mkdir -p "$out" "$tmp/$name"
 # browser profiles, diagnostic exports, Cargo credentials or build outputs.
 files=(Cargo.lock Cargo.toml .cargo/config.toml .gitignore README.md LICENSE
        docs/guide.md airtrace.example.toml src/{activity,airtime,audio,decode,inventory,live,main,mqtt,radio,store,talkers,wideband,wifi}.rs
-       src/decode/bluetooth.rs src/decode/bluetooth/{fhs,paired}.rs src/talkers/phase.rs src/wifi/roaming.rs
+       src/decode/{bluetooth,packed}.rs src/decode/bluetooth/{fhs,paired}.rs src/talkers/phase.rs src/wifi/roaming.rs
        web/app.css web/app.js web/airtime.js web/demo.js web/index.html web/profile.js web/topology.js
-       tests/{airtime,associations,audio,demo,monitor,profile,topology,unifi,wifi-links}.mjs tests/integration.py
+       tests/{airtime,associations,audio,demo,monitor,profile,topology,unifi,wifi-links}.mjs tests/{integration,scan_cpu}.py
        packaging/{airtrace.conf,airtrace.service,build.sh,demo.py,postinst,postrm,prerm}
        firmware/{.gitignore,README.md,LICENSE-Apache-2.0,CMakeLists.txt}
        firmware/main/{CMakeLists.txt,Kconfig.projbuild,sdkconfig.rename}

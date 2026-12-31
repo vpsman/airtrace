@@ -9,15 +9,32 @@ pub struct Hit {
 }
 type Address = (String, Option<String>, Option<u16>);
 pub mod bluetooth;
+mod packed;
+use packed::Filter;
 #[cfg(test)]
 fn scan(mhz: u16, data: &[u8]) -> Vec<Hit> {
     batch(mhz, data, 0, true, false, &mut bluetooth::Survey::default())
 }
 
 fn unpack(data: &[u8]) -> Vec<u8> {
-    data.iter()
-        .flat_map(|b| (0..8).rev().map(move |i| (b >> i) & 1))
-        .collect()
+    const TABLE: [[u8; 8]; 256] = {
+        let mut a = [[0; 8]; 256];
+        let mut i = 0;
+        while i < 256 {
+            let mut j = 0;
+            while j < 8 {
+                a[i][j] = ((i >> (7 - j)) & 1) as u8;
+                j += 1;
+            }
+            i += 1;
+        }
+        a
+    };
+    let mut out = Vec::with_capacity(data.len() * 8);
+    for &x in data {
+        out.extend_from_slice(&TABLE[x as usize]);
+    }
+    out
 }
 fn crc16(data: &[u8]) -> u16 {
     let mut reg = 0u16;
@@ -138,33 +155,38 @@ fn frame(bits: &[u8], start: usize, inv: u32) -> Option<(Address, u64)> {
     }
     None
 }
-fn zigbee(bits: &[u8], out: &mut Vec<Hit>) {
-    let mut w = [0u32; 2];
-    let mut ignore = 0;
-    for (i, &b) in bits.iter().enumerate() {
-        let v = (w[i % 2] << 1) | b as u32;
-        w[i % 2] = v;
-        if i < 254 || i < ignore {
-            continue;
-        }
-        let d = dist(v, 10);
-        if (6..=25).contains(&d) {
-            continue;
-        }
-        let inv = if d > 15 { u32::MAX } else { 0 };
-        if dist(symbol(bits, i - 126).unwrap() ^ inv, 7) > 6
-            || dist(symbol(bits, i - 190).unwrap() ^ inv, 0) > 7
-            || dist(symbol(bits, i - 254).unwrap() ^ inv, 0) > 7
-        {
-            continue;
-        }
-        if let Some((address, us)) = frame(bits, i + 2, inv) {
-            out.push(Hit {
-                offset: i,
-                address,
-                us,
-            });
-            ignore = i + 128
+
+fn zigbee<'a>(bits: impl Fn() -> &'a [u8], len: usize, words: &[u64], out: &mut Vec<Hit>) {
+    let mut ignore = 254;
+    for (j, mask) in packed::masks(words, len, Filter::Zigbee)
+        .into_iter()
+        .enumerate()
+    {
+        for i in packed::indices(mask, j * 64, len) {
+            if i < ignore {
+                continue;
+            }
+            let chip = |back: usize| packed::fast_word(words, i - 64 * back).reverse_bits();
+            let v = chip(0);
+            let d = dist(v, 10);
+            if (6..=25).contains(&d) {
+                continue;
+            }
+            let inv = if d > 15 { u32::MAX } else { 0 };
+            if dist(chip(1) ^ inv, 7) > 6
+                || dist(chip(2) ^ inv, 0) > 7
+                || dist(chip(3) ^ inv, 0) > 7
+            {
+                continue;
+            }
+            if let Some((address, us)) = frame(bits(), i + 2, inv) {
+                out.push(Hit {
+                    offset: i,
+                    address,
+                    us,
+                });
+                ignore = i + 128
+            }
         }
     }
 }
@@ -259,14 +281,17 @@ pub fn batch(
         data.len().saturating_sub(GUARD)
     };
     let base = lo.saturating_sub(64);
-    let bits = unpack(&data[base..]);
+    let expanded = std::cell::OnceCell::new();
+    let bits = || expanded.get_or_init(|| unpack(&data[base..])).as_slice();
+    let words = packed::words(&data[base..hi]);
     let mut out = Vec::new();
     if !bluetooth_only && (2405..=2480).contains(&mhz) && mhz.is_multiple_of(5) {
-        zigbee(&bits, &mut out);
+        zigbee(bits, (hi - base) * 8, &words, &mut out);
     }
-    bluetooth::scan(
+    bluetooth::packed_scan(
+        &words,
         mhz,
-        &bits,
+        bits,
         (lo - base) * 8..(hi - base) * 8,
         survey,
         &mut out,
