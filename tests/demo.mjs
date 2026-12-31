@@ -90,6 +90,14 @@ try {
     for (const group of ["ble", "classic", "wifi", "audio", "zigbee", "thread", "matterThread", "matterWifi", "matched", "wifiLinked"]) {
       await p.selectOption("#liveGroup", group);
       assert(await p.isVisible("#liveRows .heard"), group);
+      if (group === "matterThread" || group === "matterWifi") {
+        const status = group === "matterThread" ? "other" : "unlinked";
+        const toggle = p.locator(`#liveStatus [data-status="${status}"]`);
+        await toggle.click();
+        assert.match(await p.innerText("#liveRows"), /No senders match this status/);
+        await toggle.click();
+        assert(await p.isVisible("#liveRows .heard"));
+      }
     }
     const frozen = await p.innerText("#liveRows");
     await p.click("#prev");

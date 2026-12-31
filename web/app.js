@@ -2583,7 +2583,7 @@ function rankLive(senders, audio) {
       });
     }
   }
-  return filterStatus("liveStatus", rows).sort((a, b) => {
+  const list = filterStatus("liveStatus", rows).sort((a, b) => {
     const diff =
       sort === "recent"
         ? b.last - a.last
@@ -2601,6 +2601,12 @@ function rankLive(senders, audio) {
       senderKey(a).localeCompare(senderKey(b))
     );
   });
+  let notice = "";
+  if (!list.length && (filter === "thread" || matterLabels[filter]))
+    notice = rows.length
+      ? "No senders match this status. Select the status again to clear it."
+      : subsetNotice(filter, pans);
+  return { list, notice };
 }
 // Seed the trailing minute with older samples, then drop them before
 // plotting the five minutes of capture dots. The server supplies the total.
@@ -2787,7 +2793,7 @@ function paintSenders(d) {
     span.textContent = heading;
     span.title = legacy ? "Captures per second" : "Rolling 60-second count above capture dots";
   }
-  const list = rankLive(d.senders, d.audio),
+  const { list, notice } = rankLive(d.senders, d.audio),
     rows = $("liveRows");
   rows.classList.toggle("legacy", legacy);
   const total = list.reduce((sum, r) => sum + (r.audio ? 0 : r.count), 0);
@@ -2806,8 +2812,6 @@ function paintSenders(d) {
     (totals.length ? " · " + totals.join(" · ") + ` in ${windowSeconds} s` : "");
   const visible = pageOfSenders(list);
   if (!list.length) {
-    const filter = $("liveGroup").value;
-    const notice = (filter === "thread" || matterLabels[filter]) && subsetNotice(filter, observedPans());
     rows.innerHTML = notice
       ? `<div class="hint">${notice}</div>`
       : $("liveGroup").value === "audio" && !d.audio
