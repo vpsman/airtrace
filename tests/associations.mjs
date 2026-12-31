@@ -215,13 +215,27 @@ try {
     row.meta = "0011223344556603";
     labels[key] = "Porch";
     drawTalkers();
-    const linked = lookup(row)?.device?.name === "Hall" &&
-      !lookup({ ...row, meta: null })?.device &&
-      $("inventory").textContent.includes("Porch") && !$("inventory").textContent.includes("Hall");
+    const single = () => $("inventory").textContent.includes("Porch") &&
+      !$("inventory").textContent.includes("Hall");
+    const linked = lookup(row)?.device?.name === "Hall" && single() &&
+      !lookup({ ...row, meta: null })?.device;
+    const original = { counts, identities };
+    identities = new Map(identities);
+    remember([row]);
+    counts = { ...counts, senders: [] };
+    showInventory();
+    const quiet = single();
+    counts = null;
+    showInventory();
+    const loading = single();
+    identities.set(key, "");
+    showInventory();
+    const conflicting = !single();
+    ({ counts, identities } = original);
     delete labels[key];
     delete row.meta;
     drawTalkers();
-    return linked;
+    return linked && quiet && loading && conflicting;
   }), "Renaming a direct IEEE match keeps one inventory entry on a shared PAN");
   await p.fill("#panThread", "0xbbbb");
   await p.click("#panForm button");
@@ -256,7 +270,41 @@ try {
   // Reclassify the same frozen readings when returning to Monitor.
   await p.evaluate(() => freeze());
   const stamp = await p.evaluate(() => progress.now);
+  const checkRefresh = async () => {
+    assert(await p.evaluate(async () => {
+      const original = { api, identities, nextIdentityRefresh };
+      const net = saved.Zigbee2MQTT, pan = net.pan;
+      const row = (page === "monitor" ? progress : counts).senders.find((r) => r.id === "BBBB/F002");
+      let requests = 0;
+      try {
+        delete net.pan;
+        for (const failed of [true, false]) {
+          api = async () => {
+            requests++;
+            if (failed) throw Error("History unavailable");
+            return { senders: [] };
+          };
+          for (const meta of ["0011223344556603", ""]) {
+            row.meta = meta;
+            identities = new Map();
+            remember([row]);
+            nextIdentityRefresh = 0;
+            await refreshIdentities();
+            const sender = describeSender(row, observedPans());
+            if (sender.thread || sender.matter || identities.get(senderKey(row)) !== meta) return false;
+          }
+        }
+        return requests === 4;
+      } finally {
+        delete row.meta;
+        net.pan = pan;
+        ({ api, identities, nextIdentityRefresh } = original);
+      }
+    }), "Cached and failed day reports must retain the visible sender's IEEE evidence");
+  };
+  await checkRefresh();
   await p.click("[data-page=devices]");
+  await checkRefresh();
   await p.fill("#panThread", "");
   await p.selectOption("#channelThread", "");
   await p.click("#panForm button");
@@ -360,14 +408,20 @@ try {
   }), "Ambiguous Zigbee PANs and grouped rows must preserve positive evidence");
   assert(await p.evaluate(() => {
     const row = { channel: 25, id: "ABCD/0001" };
-    profile.matter = { [senderKey(row)]: true };
-    for (const history of [undefined, { identities: new Map() }]) {
-      const index = history?.identities ?? identities;
-      for (const meta of ["0011223344556677", "0011223344556688", "0011223344556677"]) {
-        remember([{ ...row, meta }], index);
-        const sender = describeSender(row, observedPans(history), history);
-        if (sender.thread || sender.matter) return false;
+    const original = { profile, identities };
+    try {
+      profile = { ...profile, matter: { [senderKey(row)]: true } };
+      identities = new Map();
+      for (const history of [undefined, { identities: new Map() }]) {
+        const index = history?.identities ?? identities;
+        for (const meta of ["0011223344556677", "0011223344556688", "0011223344556677"]) {
+          remember([{ ...row, meta }], index);
+          const sender = describeSender(row, observedPans(history), history);
+          if (sender.thread || sender.matter) return false;
+        }
       }
+    } finally {
+      ({ profile, identities } = original);
     }
     const merged = { identities: new Map([[senderKey(row), ""]]) };
     const unrelated = { identities: new Map([["25-DEAD/0001", ""]]) };

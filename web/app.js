@@ -3902,18 +3902,24 @@ async function refreshIdentities() {
   )
     return;
   nextIdentityRefresh = Date.now() + 300000;
+  const index = new Map();
   try {
     const history = await api("talkers", { minutes: 1440 });
-    const index = new Map();
     remember(history.senders, index);
-    remember(progress?.senders || [], index);
-    identities = index;
   } catch {
     // Do not keep old address assignments indefinitely during an outage.
-    identities.clear();
+    index.clear();
     nextIdentityRefresh = Date.now() + 30000;
   }
-  if (page === "devices" && counts) drawTalkers();
+  // Even a successful day report can predate the visible observations.
+  // Retain their evidence on failure too, including a paused Monitor.
+  remember(progress?.senders || [], index);
+  if (page === "devices") remember(counts?.senders || [], index);
+  identities = index;
+  if (page === "devices") {
+    if (counts) drawTalkers();
+    else showInventory();
+  }
   if (page === "monitor" && progress) paintNow();
 }
 // A bridge/devices export has short addresses but usually no PAN. Use a
@@ -5217,16 +5223,17 @@ function showInventory() {
     );
   const names = new Map(),
     pans = observedPans();
-  // A saved label key has no IEEE field. Use the current sender's direct
-  // evidence when linking the override to an imported device on a shared PAN.
+  // Active senders require a direct match. For a quiet inventory entry
+  // only, a unique recent IEEE can keep a manual rename on its device.
   const shared = new Map();
   for (const row of counts?.senders || [])
-    if (row.meta && onThreadPan(row)) shared.set(senderKey(row), row);
+    if (onThreadPan(row)) shared.set(senderKey(row), row);
   for (const [key, name] of Object.entries(labels)) {
     const [channel, id] = key.split("-");
     const r = ["ap", "client"].includes(channel)
       ? { wifi: channel, id, channel: 0 }
       : channel === "classic" ? { band: "classic", channel: 0, id } : { channel: Number(channel), id };
+    if (!shared.has(key) && onThreadPan(r)) r.meta = identities.get(key);
     const device = lookup(shared.get(key) || r, pans)?.device;
     if (device) names.set(device, name);
     else
