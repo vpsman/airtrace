@@ -66,6 +66,7 @@ try {
       }),
     );
   });
+  let conflictingHistory = false;
   await p.route("**/api/talkers?*", (r) => {
     const history =
       new URL(r.request().url()).searchParams.get("minutes") === "1440";
@@ -82,7 +83,7 @@ try {
       },
       { channel: 15, id: "1234/0002" },
       { channel: 25, id: "4321/F002" },
-      { channel: 25, id: "BBBB/F002" },
+      { channel: 25, id: "BBBB/F002", meta: history && conflictingHistory ? "0011223344556603" : null },
       { channel: 0, id: "11:22:33:44:55:66" },
       { channel: 0, id: "11:22:33:44:55:99", meta: "Fitness watch" },
     ].map((x) => ({ ...x, ms: 3000, count: 3, windows: 1, last: Date.now() }));
@@ -316,6 +317,50 @@ try {
     }), "Switching pages during cached or failed day reports must preserve each view's evidence");
   };
   await checkRefresh();
+  // A paused map keeps its radio samples, but a late identity report or
+  // an edit in another tab can change which labels those samples support.
+  await p.click("[data-page=topology]");
+  const mesh = p.locator('#topGraph .topVertex[aria-label="BBBB/F002"]');
+  await mesh.waitFor();
+  await p.click("#topPause");
+  const mapStamp = await p.innerText("#topStatus");
+  await p.click("#topFilters [data-filter=matterThread]");
+  await mesh.click();
+  const refreshMap = () => p.evaluate(async () => {
+    delete saved.Zigbee2MQTT.pan;
+    nextIdentityRefresh = 0;
+    await refreshIdentities();
+  });
+  conflictingHistory = true;
+  await refreshMap();
+  assert.equal(await mesh.count(), 0);
+  assert(await p.isVisible("#topEmpty"));
+  assert(await p.isHidden("#topClose"));
+  conflictingHistory = false;
+  await refreshMap();
+  assert.equal(await mesh.count(), 1);
+  const editor = await context.newPage();
+  await editor.goto(url);
+  const originalProfile = await editor.evaluate(() => Profiles.load());
+  await editor.evaluate(() => {
+    const next = Profiles.load();
+    delete next.matter;
+    Profiles.save(next);
+  });
+  await mesh.waitFor({ state: "detached" });
+  await p.click("#topFilters [data-filter=thread]");
+  assert.equal(await mesh.count(), 1);
+  await editor.evaluate(() => {
+    const next = Profiles.load();
+    delete next.networks.Thread;
+    Profiles.save(next);
+  });
+  await mesh.waitFor({ state: "detached" });
+  await editor.evaluate((original) => Profiles.save(original), originalProfile);
+  await mesh.waitFor();
+  await editor.close();
+  assert.equal(await p.innerText("#topStatus"), mapStamp);
+  assert.equal(await p.evaluate(() => stream), null);
   await p.click("[data-page=devices]");
   await checkRefresh();
   await p.fill("#panThread", "");

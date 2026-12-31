@@ -463,6 +463,7 @@ window.addEventListener("storage", (e) => {
   )
     senderPage = 0;
   for (const k in profile.preferences) $(k).value = profile.preferences[k];
+  if (page === "topology") topology.reclassify();
   if (changed) {
     stream?.close();
     stream = null;
@@ -3918,6 +3919,7 @@ async function refreshIdentities() {
   }
   if (!paused && progress) remember(progress.senders, index);
   identities = index;
+  if (page === "topology") topology.reclassify();
   if (page === "devices") {
     if (counts) drawTalkers();
     else showInventory();
@@ -3929,6 +3931,7 @@ async function refreshIdentities() {
 // their lifetime in the shared index each time history is refreshed.
 function panIdentities() {
   const rows = page === "devices" ? counts?.senders
+    : page === "topology" ? topology.senders
     : page === "monitor" && paused ? progress?.senders : null;
   if (!rows?.length) return identities;
   const index = new Map(identities);

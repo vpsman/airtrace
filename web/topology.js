@@ -70,7 +70,8 @@ function createTopology() {
     focused = false,
     offset = 0,
     portrait = false;
-  let observed = new Map(),
+  let readings = null,
+    observed = new Map(),
     view = "hybrid";
   const networkAliases = new Map();
   function networkTitle(r) {
@@ -80,15 +81,17 @@ function createTopology() {
       networkAliases.set(r.ssid, "Network " + (networkAliases.size + 1));
     return networkAliases.get(r.ssid);
   }
-  function snapshot(data) {
-    const wifi = resolvedWifiLinks();
-    now = data.now;
+  // Reapply identity evidence and profile edits without advancing paused
+  // readings or pulling newer Wi-Fi associations into the snapshot.
+  function reclassify() {
+    if (!readings) return;
+    const { wifi, audio } = readings;
     const pans = observedPans(),
       next = new Map();
     // A verified local PAN anchors its coordinator even if it has not
     // transmitted recently. A channel assignment alone proves no ownership.
     const owners = new Map();
-    const senders = new Map(data.senders.map((r) => [senderKey(r), r]));
+    const senders = new Map(readings.senders.map((r) => [senderKey(r), r]));
     for (const [source, pan] of pans) {
       if (source === "Thread") continue;
       const channel = networkChannel(source);
@@ -144,11 +147,11 @@ function createTopology() {
         icon: coordinator ? "antenna" : deviceIcon(r, name, kind),
       });
     }
-    for (const r of audioRows(data.audio)) {
+    for (const r of audioRows(audio)) {
       if (!r.last || now - r.last >= 300000) continue;
       const tx = r.audio === "tx",
         name = tx ? "Transmitter" : "Receiver";
-      r.history = data.audio.history?.map((h) => [h[0], h[tx ? 1 : 2]]);
+      r.history = audio.history?.map((h) => [h[0], h[tx ? 1 : 2]]);
       next.set(r.audio, {
         r,
         kind: "audio",
@@ -159,6 +162,7 @@ function createTopology() {
     }
     observed = next;
     project();
+    render();
   }
 
   // Build all views from the same frozen radio observations. Resolve each
@@ -1529,12 +1533,17 @@ function createTopology() {
     render();
   }).observe(graph);
   return {
+    reclassify,
+    get senders() {
+      return readings?.senders;
+    },
     get frozen() {
       return frozen;
     },
     leave() {
       frozen = connected = false;
       now = 0;
+      readings = null;
       observed.clear();
       networkAliases.clear();
       nodes.clear();
@@ -1546,8 +1555,9 @@ function createTopology() {
       if (frozen) return;
       if (connected && Math.floor(now / 1000) === Math.floor(data.now / 1000)) return;
       connected = true;
-      snapshot(data);
-      render();
+      now = data.now;
+      readings = { senders: data.senders, audio: data.audio, wifi: resolvedWifiLinks() };
+      reclassify();
     },
     offline() {
       connected = false;
