@@ -70,12 +70,13 @@ function updateProfile(patch) {
       "Existing settings could not be loaded. Restore a valid configuration first.",
     );
   const next = { ...profile, ...patch };
-  const clientsChanged = next.networks.UniFi?.devices !== saved.UniFi?.devices;
+  const tagSourcesChanged = next.networks.Thread !== saved.Thread ||
+    next.networks.UniFi?.devices !== saved.UniFi?.devices;
   if (!demo) Profiles.save(next);
   profile = next;
   saved = profile.networks;
   labels = profile.overrides;
-  if ("matter" in patch || patch.overrides || clientsChanged) drawMatterTags();
+  if ("matter" in patch || patch.overrides || tagSourcesChanged) drawMatterTags();
   if (patch.networks) refreshOpenAp();
 }
 function reloadClean() {
@@ -1140,18 +1141,13 @@ $("legend").onclick = (e) => {
   render();
 };
 async function tick() {
-  // A stalled or failed status request must not keep old identities alive.
-  if (identityReport && Date.now() >= identityReport.expires) {
-    identityReport = null;
-    applyIdentityReport();
-  }
+  refreshIdentities();
   if (busy) return;
   busy = true;
   try {
     const first = !info;
     const previous = info?.receivers;
     info = await api("status");
-    refreshIdentities();
     if (first || JSON.stringify(previous) !== JSON.stringify(info.receivers)) {
       const layer = $("layer");
       const selected = previous?.[layer.value]?.name;
@@ -1427,6 +1423,7 @@ motionOK.addEventListener("change", () => {
 });
 function syncStream() {
   scheduleStatus();
+  refreshIdentities();
   const live = page === "monitor" && !paused;
   $("cadence").hidden = $("tuneNow").hidden = !live;
   if (page !== "monitor") focusSenders(false);
@@ -2508,13 +2505,22 @@ function matterFilter(r, thread) {
   if (!profile.matter?.[senderKey(r)]) return "";
   return thread ? "matterThread" : r.wifi === "client" ? "matterWifi" : "";
 }
+function tagOnSavedThread(key) {
+  const net = saved.Thread;
+  return !!net && key.startsWith(net.channel + "-" + net.pan + "/");
+}
 function subsetNotice(filter, pans) {
   if (filter === "thread" || filter === "matterThread") {
     const notice = threadNotice(pans);
     if (notice) return notice;
   }
   if (!matterLabels[filter]) return "";
-  if (Object.keys(profile.matter || {}).some((key) => key.startsWith("client-") === (filter === "matterWifi")))
+  const tags = Object.keys(profile.matter || {}).filter(
+    (key) => key.startsWith("client-") === (filter === "matterWifi"),
+  );
+  if (filter === "matterThread" && tags.length && !tags.some(tagOnSavedThread))
+    return "Your Thread tags belong to a different network. No devices are tagged on the saved network.";
+  if (tags.length)
     return "No matching activity from tagged devices in this period.";
   return "No matching tagged devices." + (streamer ? "" :
     " Select a " + (filter === "matterWifi" ? "Wi-Fi client" : "Thread sender") +
@@ -3891,6 +3897,7 @@ const groupTitle = (ch) =>
 const identityInterval = 5 * 60 * 1000;
 let identities = new Map(),
   identityReport,
+  identityPending = false,
   nextIdentityRefresh = 0;
 function remember(rows, index = identities) {
   for (const r of rows) {
@@ -3907,6 +3914,11 @@ function remember(rows, index = identities) {
   }
 }
 async function refreshIdentities() {
+  // Expire on page entry and on the timer, even if status is stalled.
+  if (identityReport && Date.now() >= identityReport.expires) {
+    identityReport = null;
+    applyIdentityReport();
+  }
   if (
     demo ||
     document.hidden ||
@@ -3915,6 +3927,8 @@ async function refreshIdentities() {
   )
     return;
   nextIdentityRefresh = Date.now() + identityInterval;
+  identityPending = true;
+  if (info && !identityReport && saved.Thread) redrawIdentities();
   try {
     const history = await api("talkers", { minutes: 1440 });
     const index = new Map();
@@ -3924,12 +3938,16 @@ async function refreshIdentities() {
     // Allow one missed refresh without losing a known PAN conflict.
     nextIdentityRefresh = Date.now() + 30000;
   }
+  identityPending = false;
   applyIdentityReport();
 }
 function applyIdentityReport() {
   // Live observations must never mutate the last complete report.
   identities = new Map(identityReport?.index);
   if (!paused && progress) remember(progress.senders);
+  redrawIdentities();
+}
+function redrawIdentities() {
   if (page === "topology") topology.reclassify();
   if (page === "devices") {
     if (counts) drawTalkers();
@@ -3988,8 +4006,11 @@ function observedPans(history) {
     }
     // A reused short address collapses to "" even in server summaries.
     // It can hide a known IEEE, so don't let it re-enable a Thread tag.
+    // Don't briefly classify a sender as Thread while a fresh report may
+    // still identify it as a member of a Zigbee import on this channel.
+    const checking = !history && identityPending && !identityReport;
     if ([...pans].some(overlaps) ||
-        (known.size && thread?.channel === channel && conflicts.has(thread.pan))) {
+        (known.size && thread?.channel === channel && (checking || conflicts.has(thread.pan)))) {
       result.set("Thread", null);
       result.set(src, null);
     } else if (omitted || (history && [...conflicts].some((pan) => !pans.has(pan)))) result.set(src, null);
@@ -4008,6 +4029,8 @@ function threadNotice(pans) {
   if (!saved.Thread) return streamer
     ? "No Thread network saved."
     : "Set the Thread channel and PAN ID in Devices → Known devices → Zigbee and Thread network IDs.";
+  if (!pans.get("Thread") && identityPending && !identityReport && page !== "airtime")
+    return "Checking recent Zigbee observations for a network ID conflict…";
   if (!pans.get("Thread")) return "Thread and Zigbee may share a network ID on this channel. Check your network settings.";
   if (!info?.zigbee_channels?.includes(saved.Thread.channel))
     return "Thread channel " + saved.Thread.channel + " is outside the current packet scan.";
@@ -5118,7 +5141,8 @@ function drawMatterTags() {
     const wifi = prefix === "client";
     const name = labels[key] || (wifi && UniFi.find(saved.UniFi?.devices, key)?.name);
     const transport = wifi ? "Wi-Fi" : "Thread · Ch " + esc(prefix);
-    return `<div>${name ? `<b>${esc(name)}</b> · ` : ""}${transport} · ${esc(address)}
+    const inactive = !wifi && !tagOnSavedThread(key) ? " · Inactive" : "";
+    return `<div>${name ? `<b>${esc(name)}</b> · ` : ""}${transport} · ${esc(address)}${inactive}
       <button type="button" data-untag="${esc(key)}">Remove tag</button></div>`;
   }).join("");
 }

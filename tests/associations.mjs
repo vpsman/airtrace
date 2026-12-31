@@ -318,6 +318,32 @@ try {
     }), "Switching pages during cached or failed day reports must preserve each view's evidence");
   };
   await checkRefresh();
+  // Coming back after history expired must not flash an ambiguous sender
+  // as Thread while the new day report is still loading.
+  assert(await p.evaluate(async () => {
+    const original = { api, identities, identityReport, nextIdentityRefresh };
+    const net = saved.Zigbee2MQTT, pan = net.pan;
+    try {
+      changePage("channels");
+      delete net.pan;
+      // Return before the next status tick has purged the stale report.
+      identityReport = { index: new Map(), expires: Date.now() - 1 };
+      nextIdentityRefresh = 0;
+      let finish;
+      api = (path, opts) => path === "talkers" && opts.minutes === 1440
+        ? new Promise((resolve) => { finish = resolve; }) : original.api(path, opts);
+      changePage("monitor");
+      const hidden = () => !document.querySelector("#liveRows .heard");
+      const pending = hidden();
+      finish({ senders: [{ channel: 25, id: "BBBB/F002", meta: "0011223344556603" }] });
+      await Promise.resolve();
+      return pending && hidden();
+    } finally {
+      net.pan = pan;
+      ({ api, identities, identityReport, nextIdentityRefresh } = original);
+      changePage("monitor");
+    }
+  }));
   // A paused map keeps its radio samples, but a late identity report or
   // an edit in another tab can change which labels those samples support.
   await p.click("[data-page=topology]");
@@ -390,6 +416,21 @@ try {
   assert.equal(await p.evaluate(() => stream), null);
   await p.click("[data-page=devices]");
   await checkRefresh();
+  await p.fill("#panThread", "CCCC");
+  await p.click("#panForm button");
+  assert.match(await p.textContent("#matterList"), /BBBB\/F002 · Inactive/);
+  assert.match(await p.evaluate(() => {
+    const channels = info.zigbee_channels;
+    try {
+      info.zigbee_channels = [25];
+      return subsetNotice("matterThread", observedPans());
+    } finally {
+      info.zigbee_channels = channels;
+    }
+  }), /different network/);
+  await p.fill("#panThread", "BBBB");
+  await p.click("#panForm button");
+  assert.doesNotMatch(await p.textContent("#matterList"), /Inactive/);
   await p.fill("#panThread", "");
   await p.selectOption("#channelThread", "");
   await p.click("#panForm button");
