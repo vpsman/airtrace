@@ -222,12 +222,21 @@ try {
   await p.waitForSelector("#liveRows .heard");
   assert.equal(await p.locator(".heard").count(), 1);
   assert.match(await p.innerText("#liveRows"), /Thread · Ch 25/);
-  await p.selectOption("#liveGroup", "all");
+  // Reclassify the same frozen readings when returning to Monitor.
+  await p.evaluate(() => freeze());
+  const stamp = await p.evaluate(() => progress.now);
   await p.click("[data-page=devices]");
   await p.fill("#panThread", "");
   await p.selectOption("#channelThread", "");
   await p.click("#panForm button");
   assert.equal(await p.evaluate(() => Profiles.load().networks.Thread), undefined);
+  await p.click("[data-page=monitor]");
+  assert.equal(await p.evaluate(() => progress.now), stamp);
+  assert.equal(await p.locator(".heard").count(), 0);
+  assert.match(await p.innerText("#liveTotal"), /^0 senders/);
+  await p.evaluate(() => resume());
+  await p.selectOption("#liveGroup", "all");
+  await p.click("[data-page=devices]");
   await p.fill("#panZigbee2MQTT", "");
   await p.click("#panForm button");
   assert.match(await p.innerText("#matchStats"), /Inferred PAN 4321/);
@@ -301,6 +310,17 @@ try {
       "unverified",
     ],
   );
+  assert(await p.evaluate(() => {
+    saved.Thread = { channel: 25, pan: "ABCD" };
+    saved.ZHA = { channel: 25, devices: [{ name: "Lamp", ieee: "0011223344556677" }] };
+    const sender = { channel: 25, id: "ABCD/0001" };
+    const identities = new Map([["25-ABCD/0001", "0011223344556677"]]);
+    const grouped = observedPans({ identities, others: [{ band: "zigbee", channel: 25 }] });
+    identities.set("25-DEAD/0002", "0011223344556677");
+    const multiple = observedPans({ identities });
+    return [grouped, multiple].every((pans) =>
+      !threadSender(sender, pans) && pans.get("ZHA") === null && pans.get("Thread") === null);
+  }), "Ambiguous Zigbee PANs and grouped rows must preserve positive evidence");
   assert.deepEqual(errors, []);
   console.log(
     "PASS: registry merge, recent IEEE, network isolation, BLE identity, conflict handling, Monitor and Devices",

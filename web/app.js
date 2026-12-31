@@ -800,6 +800,7 @@ function changePage(p) {
   $("title").textContent = titles[p];
   document.title = "Airtrace · " + titles[p];
   if (info) {
+    if (p === "monitor" && paused && progress) paintSenders(progress);
     if (p === "airtime") airtime.draw();
     render();
     if (p === "events") loadEvents(0);
@@ -3858,20 +3859,24 @@ const zigbeeSources = ["ZHA", "Zigbee2MQTT"];
 const panSources = [...zigbeeSources, "Thread"];
 function observedPans(history) {
   const result = new Map();
+  const thread = saved.Thread;
+  if (thread) result.set("Thread", thread.pan);
   for (const src of zigbeeSources) {
     const net = saved[src],
       channel = networkChannel(src, history);
     if (!channel || !net) continue;
+    // Any positive Zigbee evidence on the saved pair rules out an
+    // unambiguous Thread match, even when Zigbee has several candidate PANs.
+    const overlaps = (pan) => thread?.channel === channel && thread.pan === pan;
     if (net.pan) {
-      if (net.pan !== "FFFF") result.set(src, net.pan);
+      if (overlaps(net.pan)) {
+        result.set("Thread", null);
+        result.set(src, null);
+      } else if (net.pan !== "FFFF") result.set(src, net.pan);
       continue;
     }
-    // Omitted or conflicting IEEE observations can hide a second PAN.
-    // Direct IEEE matches and explicitly saved PANs remain usable.
-    if (history?.others?.some((r) => r.band === "zigbee" && r.channel === channel)) {
-      result.set(src, null);
-      continue;
-    }
+    const omitted = history?.others?.some((r) => r.band === "zigbee" && r.channel === channel);
+    if (omitted) result.set(src, null);
     if (!net.devices) continue;
     const known = new Set(net.devices.map((d) => d.ieee).filter(Boolean));
     if (!known.size && !history) continue;
@@ -3883,16 +3888,11 @@ function observedPans(history) {
       if (known.has(ieee)) pans.add(pan);
       if (history && ieee === "") conflicts.add(pan);
     }
-    if ([...conflicts].some((pan) => !pans.has(pan))) result.set(src, null);
+    if ([...pans].some(overlaps)) {
+      result.set("Thread", null);
+      result.set(src, null);
+    } else if (omitted || [...conflicts].some((pan) => !pans.has(pan))) result.set(src, null);
     else if (pans.size) result.set(src, pans.size === 1 ? [...pans][0] : null);
-  }
-  // A saved Thread network is a display hint for existing 802.15.4
-  // observations. Conflicting assignments cannot identify either network.
-  const thread = saved.Thread;
-  if (thread) {
-    const conflicts = networksFor(thread.channel, history).filter((src) => result.get(src) === thread.pan);
-    for (const src of conflicts) result.set(src, null);
-    result.set("Thread", conflicts.length ? null : thread.pan);
   }
   return result;
 }
