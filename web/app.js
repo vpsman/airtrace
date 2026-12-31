@@ -3897,7 +3897,6 @@ const groupTitle = (ch) =>
 const identityInterval = 5 * 60 * 1000;
 let identities = new Map(),
   identityReport,
-  identityPending = false,
   nextIdentityRefresh = 0;
 function remember(rows, index = identities) {
   for (const r of rows) {
@@ -3927,8 +3926,6 @@ async function refreshIdentities() {
   )
     return;
   nextIdentityRefresh = Date.now() + identityInterval;
-  identityPending = true;
-  if (info && !identityReport && saved.Thread) redrawIdentities();
   try {
     const history = await api("talkers", { minutes: 1440 });
     const index = new Map();
@@ -3938,16 +3935,12 @@ async function refreshIdentities() {
     // Allow one missed refresh without losing a known PAN conflict.
     nextIdentityRefresh = Date.now() + 30000;
   }
-  identityPending = false;
   applyIdentityReport();
 }
 function applyIdentityReport() {
   // Live observations must never mutate the last complete report.
   identities = new Map(identityReport?.index);
   if (!paused && progress) remember(progress.senders);
-  redrawIdentities();
-}
-function redrawIdentities() {
   if (page === "topology") topology.reclassify();
   if (page === "devices") {
     if (counts) drawTalkers();
@@ -4006,15 +3999,16 @@ function observedPans(history) {
     }
     // A reused short address collapses to "" even in server summaries.
     // It can hide a known IEEE, so don't let it re-enable a Thread tag.
-    // Don't briefly classify a sender as Thread while a fresh report may
-    // still identify it as a member of a Zigbee import on this channel.
-    const checking = !history && identityPending && !identityReport;
     if ([...pans].some(overlaps) ||
-        (known.size && thread?.channel === channel && (checking || conflicts.has(thread.pan)))) {
+        (known.size && thread?.channel === channel && conflicts.has(thread.pan))) {
       result.set("Thread", null);
       result.set(src, null);
     } else if (omitted || (history && [...conflicts].some((pan) => !pans.has(pan)))) result.set(src, null);
     else if (pans.size) result.set(src, pans.size === 1 ? [...pans][0] : null);
+    // An import on this channel needs history to rule out a collision.
+    // Keep an explicit conflict (null) distinct from unavailable evidence.
+    if (!demo && !history && !identityReport && thread?.channel === channel && result.get("Thread"))
+      result.delete("Thread");
   }
   return result;
 }
@@ -4029,8 +4023,8 @@ function threadNotice(pans) {
   if (!saved.Thread) return streamer
     ? "No Thread network saved."
     : "Set the Thread channel and PAN ID in Devices → Known devices → Zigbee and Thread network IDs.";
-  if (!pans.get("Thread") && identityPending && !identityReport && page !== "airtime")
-    return "Checking recent Zigbee observations for a network ID conflict…";
+  if (!pans.has("Thread"))
+    return "Thread matching paused. Wait for recent identity history or save the Zigbee PAN ID for this channel.";
   if (!pans.get("Thread")) return "Thread and Zigbee may share a network ID on this channel. Check your network settings.";
   if (!info?.zigbee_channels?.includes(saved.Thread.channel))
     return "Thread channel " + saved.Thread.channel + " is outside the current packet scan.";

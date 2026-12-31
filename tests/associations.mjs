@@ -321,7 +321,7 @@ try {
   // Coming back after history expired must not flash an ambiguous sender
   // as Thread while the new day report is still loading.
   assert(await p.evaluate(async () => {
-    const original = { api, identities, identityReport, nextIdentityRefresh };
+    const original = { api, refreshIdentities, identities, identityReport, nextIdentityRefresh };
     const net = saved.Zigbee2MQTT, pan = net.pan;
     try {
       changePage("channels");
@@ -329,18 +329,19 @@ try {
       // Return before the next status tick has purged the stale report.
       identityReport = { index: new Map(), expires: Date.now() - 1 };
       nextIdentityRefresh = 0;
-      let finish;
+      let finish, refresh;
+      refreshIdentities = () => (refresh = original.refreshIdentities());
       api = (path, opts) => path === "talkers" && opts.minutes === 1440
         ? new Promise((resolve) => { finish = resolve; }) : original.api(path, opts);
       changePage("monitor");
       const hidden = () => !document.querySelector("#liveRows .heard");
       const pending = hidden();
       finish({ senders: [{ channel: 25, id: "BBBB/F002", meta: "0011223344556603" }] });
-      await Promise.resolve();
-      return pending && hidden();
+      await refresh;
+      return pending && identityReport?.index.has("25-BBBB/F002") && hidden();
     } finally {
       net.pan = pan;
-      ({ api, identities, identityReport, nextIdentityRefresh } = original);
+      ({ api, refreshIdentities, identities, identityReport, nextIdentityRefresh } = original);
       changePage("monitor");
     }
   }));
@@ -389,9 +390,25 @@ try {
     }
   });
   assert.match(await p.innerText("#notice"), /Collector offline/);
+  assert(await p.evaluate(() => !identityReport && !identities.has("25-BBBB/F002")));
+  assert.equal(await mesh.count(), 0);
+  assert.match(await p.innerText("#topEmpty"), /Thread matching paused/);
+  for (let i = 0; i < 2; i++) {
+    await refreshMap();
+    assert.equal(await mesh.count(), 0, "Retries must not restore unchecked Thread tags");
+  }
+  // An explicit, distinct Zigbee PAN resolves the question even offline.
+  await p.evaluate(() => {
+    saved.Zigbee2MQTT.pan = "4321";
+    topology.reclassify();
+  });
   assert.equal(await mesh.count(), 1);
-  failHistory = conflictingHistory = false;
+  failHistory = false;
   await refreshMap();
+  assert.equal(await mesh.count(), 0, "Fresh conflict evidence still suppresses tags");
+  conflictingHistory = false;
+  await refreshMap();
+  assert.equal(await mesh.count(), 1);
   const editor = await context.newPage();
   await editor.goto(url);
   const originalProfile = await editor.evaluate(() => Profiles.load());
