@@ -558,7 +558,49 @@ try {
   await p.click("#topNext");
   assert.equal(await node("Office").count(), 1);
   assert.equal(await links.count(), 5);
+  // A live rename can remove a selected AP from the search on page two.
+  const rooms = (renamed) => p.evaluate((renamed) => {
+    const now = (window.lastTick += 3000);
+    const senders = Array.from({ length: 102 }, (_, i) => ({
+      id: "02:BB:CC:DD:EE:" + i.toString(16).padStart(2, "0").toUpperCase(),
+      wifi: "ap",
+      ssid: renamed && i === 96 ? "Library" : "Room " + i,
+      channel: 6, mhz: 2437, last: now, count: 1,
+    }));
+    window.events.onmessage({ data: JSON.stringify({ now, senders }) });
+  }, renamed);
+  await rooms(false);
+  await p.fill("#topQuery", "Room");
+  await p.click("#topNext");
+  await node("Room 96").press("Enter");
+  await rooms(true);
+  assert.equal(await p.innerText("#topPage"), "2 / 2");
+  assert.equal(await p.inputValue("#topQuery"), "Room");
+  assert.equal(await panel.locator("#topClose").count(), 0);
+
+  // Follow a Thread link across the Networks overview's 96-sender limit.
   await filter("").click();
+  await p.evaluate(() => {
+    const now = (window.lastTick += 3000);
+    saved.Thread = { channel: 25, pan: "B420" };
+    const addr = (i) => (0x3000 + i).toString(16).toUpperCase();
+    const senders = Array.from({ length: 100 }, (_, i) => ({
+      id: "B420/" + addr(i), channel: 25, mhz: 2475, last: now, count: 1,
+      peers: i < 99 ? [[addr(i + 1), now]] : [],
+    }));
+    window.events.onmessage({ data: JSON.stringify({ now, senders }) });
+  });
+  await p.fill("#topQuery", "B420");
+  assert.equal(await node("B420/3060").count(), 0);
+  await node("B420/305F").press("Enter");
+  await p.click("#topFocus");
+  await node("B420/3060").press("Enter");
+  await p.click("#topFocus");
+  assert.equal(await graph.locator(".chosen").getAttribute("aria-label"), "B420/3060");
+  assert.equal(await graph.locator(".topVertex").count(), 96);
+  assert.equal(await filter("").getAttribute("aria-pressed"), "true");
+  await p.evaluate(() => { delete saved.Thread; });
+  await p.fill("#topQuery", "");
   assert.match(await p.evaluate(() => window.events.url), /topology=true/);
   // A configured coordinator stays visible without a recent transmission.
   // The second PAN on the same channel must not inherit its network label.

@@ -237,10 +237,6 @@ function createTopology() {
       const neighbour = ({ a, b }) => (n === a ? b : a);
       n.peers.sort((a, b) => neighbour(a).index - neighbour(b).index);
     }
-    if (!nodes.has(selected) || (subsets[filter] && !subsets[filter].matches(nodes.get(selected)))) {
-      selected = null;
-      focused = false;
-    }
   }
 
   // Follow actual neighbours from APs and coordinator addresses first.
@@ -953,6 +949,9 @@ function createTopology() {
               ? [...group].sort((a, b) => Number(b.root) - Number(a.root))
               : group
             ).slice(0, limit);
+      // Networks has no pages. Reserve a slot for a neighbour followed in Focus.
+      if (!filter && !focused && current?.kind === k && !visible.includes(current))
+        visible[visible.length - 1] = current;
       const w = dual ? (x ? width - x : split) : width;
       const h = portrait
         ? Math.min(
@@ -1230,6 +1229,11 @@ function createTopology() {
     if (subsets[filter]) groups[filter] = cluster(groups[filter]);
     const main = networks.flatMap((k) => groups[k]);
     const items = filter ? groups[filter] : main;
+    // A live update can remove a sender or change its name or tags.
+    if ((selected != null || focused) && !items.includes(nodes.get(selected))) {
+      selected = null;
+      focused = false;
+    }
     const current = nodes.get(selected);
     $("wifiView").hidden = (filter && filter !== "wifi") || (focused && current.kind !== "wifi");
     $("topology").classList.toggle("wide", wide && !current);
