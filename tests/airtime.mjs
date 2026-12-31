@@ -647,6 +647,13 @@ try {
   await p.evaluate(() => commitNetworks({ ...saved, Thread: { channel: 15, pan: "ABCD" } }));
   await p.click("[data-page=airtime]");
   await p.selectOption("#airBand", "thread");
+  assert(await p.isHidden("#airReport"));
+  assert.match(await p.innerText("#airMessage"), /Thread matching paused.*[Gg]rouped/);
+  await p.selectOption("#airBand", "matterThread");
+  assert.match(await p.innerText("#airMessage"), /Thread matching paused/);
+  // A distinct saved Zigbee PAN permits individual matches even with grouped rows.
+  await p.evaluate(() => commitNetworks({ ...saved, ZHA: { ...saved.ZHA, pan: "1234" } }));
+  await p.selectOption("#airBand", "thread");
   assert.equal(await rows.count(), 1);
   assert.equal(await p.innerText("#airTrendTitle"), "Captured airtime · 300 ms");
   assert.match(await p.innerText("#airSubset"), /Partial totals/);
@@ -658,9 +665,10 @@ try {
   assert(await p.isHidden("#airSubset"));
   // No inventory channel or TOML network label. Use the MQTT bridge channel.
   // A conflicting identity on a second PAN must block short-address inference.
-  await p.addInitScript(() => {
+  await p.evaluate(() => {
     localStorage.removeItem("airtrace.networks.v1");
     const profile = JSON.parse(localStorage.getItem("airtrace.profile.v1"));
+    delete profile.networks.ZHA.pan;
     profile.networks = { Zigbee2MQTT: profile.networks.ZHA };
     profile.overrides = {};
     localStorage.setItem("airtrace.profile.v1", JSON.stringify(profile));

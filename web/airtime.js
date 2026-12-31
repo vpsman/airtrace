@@ -296,7 +296,7 @@ function createAirtime() {
     message.hidden = !!ranked.length;
     if (!ranked.length) {
       if (thread || (matter && !frames)) {
-        message.textContent = subsetNotice(filter, pans) || "No individual senders matched the saved Thread channel and PAN ID in this period.";
+        message.textContent = subsetNotice(filter, pans, data) || "No individual senders matched the saved Thread channel and PAN ID in this period.";
       } else if (metric === "us" && frames && !timed && !note.hidden) {
         const subject = role ? "frames from " + wifiLabel : "Wi-Fi frames";
         message.textContent = "Choose Frames for Wi-Fi counts. No " + subject + " have timing data in this period.";

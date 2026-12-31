@@ -10,9 +10,12 @@ on:
       - firmware/tests/**
       - web/**
       - tests/airtime.mjs
+      - tests/associations.mjs
+      - tests/audio.mjs
       - tests/demo.mjs
       - tests/monitor.mjs
       - tests/profile.mjs
+      - tests/topology.mjs
       - tests/unifi.mjs
       - tests/wifi-links.mjs
       - tests/integration.py
@@ -44,7 +47,7 @@ jobs:
           path: airtrace-0.25.0
           sparse-checkout: web
           persist-credentials: false
-      - name: Test Airtime, Wi-Fi analysis and dashboard profiles in Chromium
+      - name: Test the dashboard in Chromium
         shell: bash
         run: |
           npm install --no-save --package-lock=false playwright@1.66.1
@@ -64,6 +67,9 @@ jobs:
             echo "::endgroup::"
           }
           run_suite airtime
+          run_suite associations
+          run_suite audio
+          run_suite topology
           run_suite unifi
           run_suite wifi-links
           run_suite monitor

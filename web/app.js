@@ -2509,9 +2509,9 @@ function tagOnSavedThread(key) {
   const net = saved.Thread;
   return !!net && key.startsWith(net.channel + "-" + net.pan + "/");
 }
-function subsetNotice(filter, pans) {
+function subsetNotice(filter, pans, history) {
   if (filter === "thread" || filter === "matterThread") {
-    const notice = threadNotice(pans);
+    const notice = threadNotice(pans, history);
     if (notice) return notice;
   }
   if (!matterLabels[filter]) return "";
@@ -4007,7 +4007,8 @@ function observedPans(history) {
     else if (pans.size) result.set(src, pans.size === 1 ? [...pans][0] : null);
     // An import on this channel needs history to rule out a collision.
     // Keep an explicit conflict (null) distinct from unavailable evidence.
-    if (!demo && !history && !identityReport && thread?.channel === channel && result.get("Thread"))
+    const incomplete = history ? omitted : !demo && !identityReport;
+    if (incomplete && known.size && thread?.channel === channel && result.get("Thread"))
       result.delete("Thread");
   }
   return result;
@@ -4019,12 +4020,14 @@ function onThreadPan(r) {
 function threadSender(r, pans) {
   return !!pans.get("Thread") && onThreadPan(r);
 }
-function threadNotice(pans) {
+function threadNotice(pans, history) {
   if (!saved.Thread) return streamer
     ? "No Thread network saved."
     : "Set the Thread channel and PAN ID in Devices → Known devices → Zigbee and Thread network IDs.";
   if (!pans.has("Thread"))
-    return "Thread matching paused. Wait for recent identity history or save the Zigbee PAN ID for this channel.";
+    return history
+      ? "Thread matching paused. Grouped senders could hide a Zigbee conflict. Try a shorter period or save the Zigbee PAN ID for this channel."
+      : "Thread matching paused. Wait for recent identity history or save the Zigbee PAN ID for this channel.";
   if (!pans.get("Thread")) return "Thread and Zigbee may share a network ID on this channel. Check your network settings.";
   if (!info?.zigbee_channels?.includes(saved.Thread.channel))
     return "Thread channel " + saved.Thread.channel + " is outside the current packet scan.";
@@ -4618,7 +4621,9 @@ function openSender(r, history) {
   $("senderHeading").textContent =
     r.wifi === "ap" ? "Wi-Fi access point" : "Name this sender";
   showApClients(r.wifi === "ap" ? r.id : null);
-  const sender = describeSender(r, observedPans(history), history);
+  const pans = observedPans(history);
+  const sender = describeSender(r, pans, history);
+  const threadPaused = onThreadPan(r) && !pans.has("Thread");
   $("senderId").textContent =
     (r.wifi === "ap" && sender.label?.name ? sender.label.name + " · " : "") +
     sender.group +
@@ -4637,7 +4642,8 @@ function openSender(r, history) {
   }
   const { label, status, inferred } = sender;
   const reason =
-    status === "other" && !r.wifi
+    threadPaused ? threadNotice(pans, history)
+    : status === "other" && !r.wifi
       ? "This network ID differs from your saved or inferred networks on this channel."
       : !r.wifi && r.channel && status === "unverified"
         ? "Network unverified. Check Zigbee and Thread network IDs under Known devices."
@@ -4652,14 +4658,15 @@ function openSender(r, history) {
         ? "No AP link recorded. Waiting for a discovery receiver to hear a client uplink."
         : "No AP link recorded."
       : "",
-    status === "other" && !label ? "" : associationReason(sender, label, history),
+    (threadPaused || status === "other") && !label ? "" : associationReason(sender, label, history),
   ]
     .filter(Boolean)
     .join(" ");
   const tagged = !!profile.matter?.[key];
   $("matterField").hidden = !tagged && !sender.thread && r.wifi !== "client";
   $("matterLabel").textContent = r.wifi === "client" ? matterLabels.matterWifi
-    : sender.thread ? matterLabels.matterThread : "Matter over Thread (inactive network match)";
+    : sender.thread ? matterLabels.matterThread
+    : threadPaused ? "Matter over Thread (matching paused)" : "Matter over Thread (inactive network match)";
   $("matterTag").checked = $("matterTag").defaultChecked = tagged;
   $("matterShort").hidden = !sender.thread || !/\/[0-9A-F]{4}$/.test(r.id);
   $("newName").value = $("newName").defaultValue = label?.name || "";

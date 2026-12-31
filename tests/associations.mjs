@@ -393,6 +393,10 @@ try {
   assert(await p.evaluate(() => !identityReport && !identities.has("25-BBBB/F002")));
   assert.equal(await mesh.count(), 0);
   assert.match(await p.innerText("#topEmpty"), /Thread matching paused/);
+  await p.evaluate(() => openSender({ channel: 25, id: "BBBB/F002" }));
+  assert.match(await p.innerText("#associationReason"), /Thread matching paused.*history/);
+  assert.match(await p.innerText("#matterLabel"), /matching paused/);
+  await p.click("#cancelLabel");
   for (let i = 0; i < 2; i++) {
     await refreshMap();
     assert.equal(await mesh.count(), 0, "Retries must not restore unchecked Thread tags");
