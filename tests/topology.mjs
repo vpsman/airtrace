@@ -601,6 +601,17 @@ try {
   assert.equal(await graph.locator(".topEdge.direct").count(), 1);
   assert.equal(await graph.locator(".topVertex").count(), 96);
   assert.equal(await filter("").getAttribute("aria-pressed"), "true");
+  // 3004 has recorded neighbours, but neither is tagged for this view.
+  await p.evaluate(() => {
+    profile.matter = { "25-B420/3000": true, "25-B420/3001": true, "25-B420/3004": true };
+    topology.reclassify();
+  });
+  await filter("matterThread").click();
+  assert.match(await graph.locator(".otherRadios").textContent(), /No visible links · 1/);
+  await node("B420/3004").press("Enter");
+  assert.equal(await panel.locator(".topLink").count(), 2);
+  await filter("").click();
+  await p.evaluate(() => { delete profile.matter; });
   await p.evaluate(() => { delete saved.Thread; });
   await p.fill("#topQuery", "");
   assert.match(await p.evaluate(() => window.events.url), /topology=true/);

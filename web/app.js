@@ -1140,6 +1140,11 @@ $("legend").onclick = (e) => {
   render();
 };
 async function tick() {
+  // A stalled or failed status request must not keep old identities alive.
+  if (identityReport && Date.now() >= identityReport.expires) {
+    identityReport = null;
+    applyIdentityReport();
+  }
   if (busy) return;
   busy = true;
   try {
@@ -3883,7 +3888,9 @@ const groupTitle = (ch) =>
   ch ? [channelNames.zigbee, ...networksFor(ch), "Ch " + ch].join(" · ") : "Bluetooth LE";
 // A live minute may contain only short addresses. Keep a separate, bounded
 // index of identity observations, never add its counts to the selected period.
+const identityInterval = 5 * 60 * 1000;
 let identities = new Map(),
+  identityReport,
   nextIdentityRefresh = 0;
 function remember(rows, index = identities) {
   for (const r of rows) {
@@ -3907,18 +3914,22 @@ async function refreshIdentities() {
     !["monitor", "devices", "topology"].includes(page)
   )
     return;
-  nextIdentityRefresh = Date.now() + 300000;
-  const index = new Map();
+  nextIdentityRefresh = Date.now() + identityInterval;
   try {
     const history = await api("talkers", { minutes: 1440 });
+    const index = new Map();
     remember(history.senders, index);
+    identityReport = { index, expires: Date.now() + 2 * identityInterval };
   } catch {
-    // Discard any partially read report and retry sooner.
-    index.clear();
+    // Allow one missed refresh without losing a known PAN conflict.
     nextIdentityRefresh = Date.now() + 30000;
   }
-  if (!paused && progress) remember(progress.senders, index);
-  identities = index;
+  applyIdentityReport();
+}
+function applyIdentityReport() {
+  // Live observations must never mutate the last complete report.
+  identities = new Map(identityReport?.index);
+  if (!paused && progress) remember(progress.senders);
   if (page === "topology") topology.reclassify();
   if (page === "devices") {
     if (counts) drawTalkers();

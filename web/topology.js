@@ -611,7 +611,7 @@ function createTopology() {
       guides = `<g class="otherRadios" role="button" tabindex="0" data-fold="${kind}" aria-expanded="${!collapsed}" transform="translate(12 ${line})">
       <rect width="${box.w}" height="27" rx="5"/>
       <path d="${collapsed ? "M12 9l5 5-5 5" : "M10 12l5 5 5-5"}"/>
-      <text x="30" y="18">Unlinked · ${other.length}</text></g>`;
+      <text x="30" y="18">No visible links · ${other.length}</text></g>`;
       if (!collapsed) unlinked(other, { ...box, y: line + 30, h: strip }, cells);
     }
     // An isolated coordinator stays above the fold even with no current hop.

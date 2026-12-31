@@ -66,10 +66,11 @@ try {
       }),
     );
   });
-  let conflictingHistory = false;
+  let conflictingHistory = false, failHistory = false;
   await p.route("**/api/talkers?*", (r) => {
     const history =
       new URL(r.request().url()).searchParams.get("minutes") === "1440";
+    if (history && failHistory) return r.fulfill({ status: 503, body: "History offline" });
     const senders = [
       {
         channel: 15,
@@ -273,7 +274,7 @@ try {
   const stamp = await p.evaluate(() => progress.now);
   const checkRefresh = async () => {
     assert(await p.evaluate(async () => {
-      const original = { api, identities, nextIdentityRefresh, nextReport };
+      const original = { api, identities, identityReport, nextIdentityRefresh, nextReport };
       const net = saved.Zigbee2MQTT, pan = net.pan;
       const view = page;
       const row = (view === "monitor" ? progress : counts).senders.find((r) => r.id === "BBBB/F002");
@@ -311,7 +312,7 @@ try {
       } finally {
         delete row.meta;
         net.pan = pan;
-        ({ api, identities, nextIdentityRefresh, nextReport } = original);
+        ({ api, identities, identityReport, nextIdentityRefresh, nextReport } = original);
         changePage(view);
       }
     }), "Switching pages during cached or failed day reports must preserve each view's evidence");
@@ -336,9 +337,35 @@ try {
   assert.equal(await mesh.count(), 0);
   assert(await p.isVisible("#topEmpty"));
   assert(await p.isHidden("#topClose"));
+  failHistory = true;
+  await refreshMap();
+  assert.equal(await mesh.count(), 0, "An outage must not clear a recent PAN conflict");
+  failHistory = false;
   conflictingHistory = false;
   await refreshMap();
   assert.equal(await mesh.count(), 1);
+  // Retries must not keep extending a stale day report.
+  conflictingHistory = true;
+  await refreshMap();
+  failHistory = true;
+  await refreshMap();
+  assert.equal(await mesh.count(), 0);
+  // Expiry must also run when status fails before the next history request.
+  await p.waitForFunction(() => !busy);
+  await p.evaluate(async () => {
+    const original = api;
+    try {
+      api = async () => { throw Error("Collector offline"); };
+      identityReport.expires = Date.now() - 1;
+      await tick();
+    } finally {
+      api = original;
+    }
+  });
+  assert.match(await p.innerText("#notice"), /Collector offline/);
+  assert.equal(await mesh.count(), 1);
+  failHistory = conflictingHistory = false;
+  await refreshMap();
   const editor = await context.newPage();
   await editor.goto(url);
   const originalProfile = await editor.evaluate(() => Profiles.load());
