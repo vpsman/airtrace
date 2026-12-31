@@ -103,6 +103,9 @@ try {
       await p.selectOption("#senderGroup", filter);
       assert.equal(await p.locator("#ranking .sender").count(), 1);
       assert.match(await p.innerText("#ranking"), /Matter/);
+      assert(await p.isHidden("#wifiNetworks"));
+      assert.equal(await p.locator('#rankStatus [data-status="ap"]').count(), 0);
+      assert.match(await p.evaluate((value) => subsetNotice(value, observedPans()), filter), /No matching activity/);
     }
     await p.selectOption("#senderGroup", "all");
     await p.click("#wifiNetworks > summary");
@@ -215,6 +218,13 @@ try {
     await p.waitForSelector("#eventList .event");
     assert.match(await p.innerText("#eventList"), /In Zigbee \/ Thread channel 25/);
     assert.match(await p.innerText("#eventList"), /Wi-Fi Ch /);
+    assert(await p.evaluate(() => {
+      const list = $("eventList"), original = list.innerText, interval = latestEvents;
+      refreshWifiWidth(5);
+      const changed = list.innerText !== original && latestEvents === interval;
+      refreshWifiWidth(20);
+      return changed && list.innerText === original;
+    }), "Width changes must relabel the same events");
     const event = p.locator("#eventList .event").nth(2);
     const when = await event.getAttribute("data-time");
     await p.click(`#eventList [data-time="${when}"]`);
@@ -223,10 +233,16 @@ try {
     assert.match(await p.innerText("#area"), /dB above floor/);
     await p.selectOption("#mapChannel", "2437");
     assert.equal(await p.inputValue("#freq"), "2437");
+    assert.match(await p.innerText("#area"), /Peak across 20 MHz/);
+    await p.evaluate(() => refreshWifiWidth(5));
+    assert.match(await p.innerText("#area"), /Peak across 5 MHz/);
+    await p.evaluate(() => refreshWifiWidth(20));
     await p.selectOption("#mapChannel", "2475");
     assert.equal(await p.inputValue("#freq"), "2475");
+    assert.match(await p.innerText("#area"), /Peak across 2 MHz/);
     await p.fill("#freq", "2474.5");
     assert.equal(await p.inputValue("#mapChannel"), "");
+    assert.match(await p.innerText("#area"), /Peak within ±125 kHz/);
     await p.click("[data-page=channels]");
     await p.selectOption("#protocol", "Thread");
     const windows = await p.innerText("#channelsList");

@@ -205,6 +205,10 @@ try {
   await p.click("#panForm button");
   assert.match(await p.innerText("#panMessage"), /share a network ID/);
   assert.equal(await p.locator(".sender").count(), 0);
+  assert(await p.evaluate(() => {
+    const row = { channel: 25, id: "4321/F002" };
+    return !lookup(row) && lookup({ ...row, meta: "0011223344556603" })?.name === "Hall";
+  }), "Only a direct IEEE match can identify a device on a conflicting PAN");
   await p.fill("#panThread", "0xbbbb");
   await p.click("#panForm button");
   assert.deepEqual(await p.evaluate(() => Profiles.load().networks.Thread), { channel: 25, pan: "BBBB" });
@@ -335,6 +339,16 @@ try {
     return [grouped, multiple].every((pans) =>
       !threadSender(sender, pans) && pans.get("ZHA") === null && pans.get("Thread") === null);
   }), "Ambiguous Zigbee PANs and grouped rows must preserve positive evidence");
+  const offline = await browser.newPage();
+  await offline.route("**/api/**", (route) => route.abort());
+  await offline.goto(url + "#devices");
+  assert.match(await offline.evaluate(() => {
+    $("channelThread").value = "25";
+    $("panThread").value = "1234";
+    $("panForm").requestSubmit();
+    return $("panMessage").textContent;
+  }), /^Network IDs saved in this browser\.$/);
+  await offline.close();
   assert.deepEqual(errors, []);
   console.log(
     "PASS: registry merge, recent IEEE, network isolation, BLE identity, conflict handling, Monitor and Devices",
