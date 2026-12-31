@@ -1135,10 +1135,12 @@ function createTopology() {
       </div>
       ${broadcasts(n)}
       <h3>Recorded links · ${peers.length}</h3>
-      ${peers.map((edge) => linkRow(edge, n)).join("") || `<p>${messages[kind]}</p>`}`;
+      ${peers.map((edge) => linkRow(edge, { from: n })).join("") || `<p>${messages[kind]}</p>`}`;
   }
-  function linkRow({ a, b, source, at }, from) {
-    const peer = from === a ? b : a;
+  function linkRow({ a, b, source, at }, { from, visible }) {
+    // Details lead to the neighbour. Overview links open the visible end
+    // even when the untagged neighbour reported the latest hop.
+    const peer = from ? (from === a ? b : a) : visible.has(a) ? a : b;
     const label = from
       ? esc(fullName(peer))
       : esc(a.name) + " " + svg("arrow") + " " + esc(fullName(b));
@@ -1185,7 +1187,7 @@ function createTopology() {
         relevant
           .sort((a, b) => b.at - a.at)
           .slice(0, 8)
-          .map((edge) => linkRow(edge))
+          .map((edge) => linkRow(edge, { visible }))
           .join("") ||
         `<p>${filter === "ble" ? "Observed Bluetooth addresses do not reveal pairings." : "No links recorded between recent senders."}</p>`
       }
@@ -1408,8 +1410,8 @@ function createTopology() {
     }
     // A tagged device can have an untagged neighbour, such as its AP.
     // Following that link leaves the subset so the selection stays visible.
-    if (selected && focused && subsets[filter] && !subsets[filter].matches(n)) filter = n.kind;
-    if (selected && panel.contains(b) && !focused) {
+    const leavingSubset = selected && focused && subsets[filter] && !subsets[filter].matches(n);
+    if (leavingSubset || (selected && panel.contains(b) && !focused)) {
       folded.delete(n.kind);
       $("topQuery").value = "";
       if (!subsets[filter]?.matches(n)) filter = n.kind;

@@ -57,6 +57,32 @@ try {
     await graph.locator(".topVertex").click();
     assert.match(await panel.innerText(), kind === "matterThread" ? /Matter over Thread/ : /Matter over Wi-Fi/);
   }
+  // A focused neighbour can fall outside both the search and the Matter filter.
+  await p.fill("#topQuery", "Matter");
+  await node("Tablet").click();
+  await p.click("#topFocus");
+  await node("Loft AP").click();
+  await p.click("#topFocus");
+  assert.equal(await p.inputValue("#topQuery"), "");
+  assert.equal(await filter("wifi").getAttribute("aria-pressed"), "true");
+  assert.equal(await graph.locator(".chosen").getAttribute("aria-label"), "Loft AP");
+
+  // The demo hop goes from 1401 to 1400. Tag only its destination.
+  await p.evaluate(() => {
+    delete profile.matter["25-B420/1401"];
+    profile.matter["25-B420/1400"] = true;
+  });
+  await filter("matterThread").click();
+  await node("B420/1400").waitFor();
+  await panel.locator(".topLink").click();
+  assert.equal(await filter("matterThread").getAttribute("aria-pressed"), "true");
+  assert.equal(await graph.locator(".chosen").getAttribute("aria-label"), "B420/1400");
+  await panel.locator(".topLink").click();
+  assert.equal(await graph.locator(".chosen").getAttribute("aria-label"), "B420/1401");
+  await p.evaluate(() => {
+    delete profile.matter["25-B420/1400"];
+    profile.matter["25-B420/1401"] = true;
+  });
   await filter("wifi").click();
   assert.equal(await links.count(), 4);
   assert.equal(await view("hybrid").getAttribute("aria-pressed"), "true");
