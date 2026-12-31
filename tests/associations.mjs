@@ -222,6 +222,13 @@ try {
   await p.waitForSelector("#liveRows .heard");
   assert.equal(await p.locator(".heard").count(), 1);
   assert.match(await p.innerText("#liveRows"), /Thread · Ch 25/);
+  await p.click("#liveRows .heard");
+  await p.check("#matterTag");
+  await p.click("#labelForm .primary");
+  assert.deepEqual(await p.evaluate(() => Profiles.load().matter), { "25-BBBB/F002": true });
+  await p.selectOption("#liveGroup", "matterThread");
+  assert.equal(await p.locator(".heard").count(), 1);
+  await p.selectOption("#liveGroup", "thread");
   // Reclassify the same frozen readings when returning to Monitor.
   await p.evaluate(() => freeze());
   const stamp = await p.evaluate(() => progress.now);
@@ -234,6 +241,8 @@ try {
   assert.equal(await p.evaluate(() => progress.now), stamp);
   assert.equal(await p.locator(".heard").count(), 0);
   assert.match(await p.innerText("#liveTotal"), /^0 senders/);
+  await p.selectOption("#liveGroup", "matterThread");
+  assert.equal(await p.locator(".heard").count(), 0);
   await p.evaluate(() => resume());
   await p.selectOption("#liveGroup", "all");
   await p.click("[data-page=devices]");

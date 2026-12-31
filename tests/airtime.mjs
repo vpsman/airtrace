@@ -132,7 +132,7 @@ try {
   assert.equal(await p.locator(".airBars button").count(), 24);
   const radioOptions = [
     "All radios", "Wi-Fi", "Wi-Fi APs", "Wi-Fi clients", "Zigbee / Thread", "Thread · saved PAN",
-    "Zigbee / Thread · Ch 15", "Zigbee / Thread · Ch 25", "Bluetooth LE", "Bluetooth Classic",
+    "Zigbee / Thread · Ch 15", "Zigbee / Thread · Ch 25", "Matter over Thread", "Matter over Wi-Fi", "Bluetooth LE", "Bluetooth Classic",
   ];
   assert.deepEqual(await p.locator("#airBand option").allTextContents(), radioOptions);
   await p.selectOption("#airBand", "classic");
@@ -153,6 +153,17 @@ try {
   assert(await p.isHidden("#airWifi"));
   await p.selectOption("#airBand", "zigbee");
   assert.equal(await rows.count(), 6);
+  for (const filter of ["matterThread", "matterWifi"]) {
+    await p.selectOption("#airBand", filter);
+    assert.equal(await rows.count(), 1);
+    assert.match(await rows.first().innerText(), / · Matter/);
+    assert.match(await p.innerText("#airSubset"), /All sampled traffic/);
+    assert.equal(await p.innerText(".airRing strong"), "100%");
+    await p.click('[data-metric="count"]');
+    assert.equal(await rows.count(), 1);
+    assert.equal(await p.inputValue("#airBand"), filter);
+    await p.click('[data-metric="us"]');
+  }
   await p.selectOption("#airBand", "wifi");
   // The current hour may have no samples yet. Both roles share Wi-Fi coverage.
   const gapBuckets = () => p.locator(".airBars .gap").evaluateAll(items => items.map(b => b.dataset.bucket));
@@ -638,13 +649,13 @@ try {
   await p.selectOption("#airBand", "thread");
   assert.equal(await rows.count(), 1);
   assert.equal(await p.innerText("#airTrendTitle"), "Captured airtime · 300 ms");
-  assert.match(await p.innerText("#airThread"), /Partial totals/);
+  assert.match(await p.innerText("#airSubset"), /Partial totals/);
   assert.equal(await p.locator(".airBars .gap").count(), 0);
   await p.click('[data-metric="count"]');
   assert.equal(await p.inputValue("#airBand"), "thread");
   assert.match(await p.innerText("#airTrendTitle"), /100$/);
   await p.selectOption("#airBand", "zigbee");
-  assert(await p.isHidden("#airThread"));
+  assert(await p.isHidden("#airSubset"));
   // No inventory channel or TOML network label. Use the MQTT bridge channel.
   // A conflicting identity on a second PAN must block short-address inference.
   await p.addInitScript(() => {

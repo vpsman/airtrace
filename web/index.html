@@ -148,7 +148,7 @@
               <span id="airScope"></span>
               <span id="airDates"></span>
               <span id="airWifi" hidden></span>
-              <span id="airThread" hidden></span>
+              <span id="airSubset" hidden></span>
             </div>
             <p id="airMessage" role="status">Loading sender history…</p>
             <div id="airReport" hidden>
@@ -449,7 +449,9 @@
                 <p>
                   Select a count to narrow the list. Select it again to clear.
                   Known senders include all Wi-Fi APs, matched devices and manually labelled senders.
-                  Zigbee / Thread includes all decoded 802.15.4 senders. Thread · saved PAN selects those matching your saved channel and network ID. Unknown here means the network ID matches a local network,
+                  Zigbee / Thread includes all decoded 802.15.4 senders. Thread · saved PAN selects those matching your saved channel and network ID.
+                  To tag a Matter device, select a Wi-Fi client or a sender on your saved Thread network.
+                  Matter filters show all activity from tagged senders. Unknown here means the network ID matches a local network,
                   Other PAN means it differs, and PAN unclear means the evidence is incomplete.
                 </p>
                 <p>
@@ -792,8 +794,8 @@
               <div id="pins"></div>
             </div>
             <div class="cap">
-              <select id="mapChannel" aria-label="Inspect a Zigbee or Thread channel centre">
-                <option value="" disabled>Zigbee / Thread channel</option>
+              <select id="mapChannel" aria-label="Inspect a Wi-Fi, Zigbee or Thread channel centre">
+                <option value="" disabled>Choose channel centre</option>
               </select>
               <label for="freq">Inspect MHz</label
               ><input
@@ -807,7 +809,7 @@
             </div>
             <div class="inner" id="area"></div>
             <p class="hint">
-              Shading highlights receivers with more energy above their own
+              For a Matter device, select its Wi-Fi or Thread channel. Shading highlights receivers with more energy above their own
               floor. Automatic gain, reflections and different sampling times
               limit this estimate. It cannot resolve a transmitter position.
             </p>
@@ -890,6 +892,10 @@
               placeholder="Choose an import or type a label"
           /></label>
           <datalist id="deviceOptions"></datalist>
+          <div id="matterField" hidden>
+            <label><input id="matterTag" type="checkbox"/> <strong id="matterLabel"></strong></label>
+            <small>Tag a known Matter device. Counts include all traffic from this sender. Airtrace cannot identify individual Matter messages.</small>
+          </div>
         </div>
         <div class="hint">
           Check the radio address first. This association is saved in this
@@ -897,7 +903,7 @@
         </div>
         <div class="cap">
           <button id="forgetLabel" type="button">Remove label</button
-          ><button class="primary">Save label</button>
+          ><button class="primary">Save</button>
         </div>
       </form>
     </dialog>

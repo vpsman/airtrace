@@ -370,12 +370,13 @@ function listenerName(receiver) {
   return i < 0 ? receiver : receiverName(i);
 }
 function profileSummary(p) {
+  const tags = Object.keys(p.matter || {}).length;
   const n = Object.values(p.networks).reduce(
     (total, net) => total + (net?.devices?.length || 0),
     0,
   );
   const overrides = Object.keys(p.overrides).length;
-  return `${n} device${n === 1 ? "" : "s"} · ${overrides} manual label${overrides === 1 ? "" : "s"} · ${p.apGroups?.length || 0} AP groups · ${p.map.image ? "includes floor plan" : "no floor plan"}`;
+  return `${n} device${n === 1 ? "" : "s"} · ${overrides} manual label${overrides === 1 ? "" : "s"}${tags ? " · " + tags + (tags === 1 ? " Matter tag" : " Matter tags") : ""} · ${p.apGroups?.length || 0} AP groups · ${p.map.image ? "includes floor plan" : "no floor plan"}`;
 }
 let pendingBackup = null;
 function cancelRestore() {
@@ -2476,7 +2477,29 @@ $("linkClear").onclick = async () => {
   }
 };
 
+// Matter is a device tag, never an additional radio observation.
+const matterLabels = { matterThread: "Matter over Thread", matterWifi: "Matter over Wi-Fi" };
+function addMatterFilters(menu) {
+  for (const [value, label] of Object.entries(matterLabels)) menu.add(new Option(label, value));
+}
+addMatterFilters($("liveGroup"));
+addMatterFilters($("senderGroup"));
+function matterFilter(r, thread) {
+  if (!profile.matter?.[senderKey(r)]) return "";
+  return thread ? "matterThread" : r.wifi === "client" ? "matterWifi" : "";
+}
+function subsetNotice(filter, pans) {
+  if (filter === "thread" || filter === "matterThread") {
+    const notice = threadNotice(pans);
+    if (notice) return notice;
+  }
+  if (!matterLabels[filter]) return "";
+  return "No matching tagged devices." + (streamer ? "" :
+    " Select a " + (filter === "matterWifi" ? "Wi-Fi client" : "Thread sender") +
+    " in Monitor or Devices to tag it.");
+}
 function inGroup(r, filter) {
+  if (matterLabels[filter]) return r.matter === filter;
   if (isApFilter(filter)) return inApGroup(r.linkedAp, filter);
   switch (filter) {
     case "all":
@@ -2767,7 +2790,8 @@ function paintSenders(d) {
     (totals.length ? " · " + totals.join(" · ") + ` in ${windowSeconds} s` : "");
   const visible = pageOfSenders(list);
   if (!list.length) {
-    const notice = $("liveGroup").value === "thread" && threadNotice(observedPans());
+    const filter = $("liveGroup").value;
+    const notice = (filter === "thread" || matterLabels[filter]) && subsetNotice(filter, observedPans());
     rows.innerHTML = notice
       ? `<div class="hint">${notice}</div>`
       : $("liveGroup").value === "audio" && !d.audio
@@ -2843,6 +2867,7 @@ function paintSenders(d) {
           .join(" · ")
       : wifiCaption(r);
     const subtitle = [
+      lastAP && r.matter && "Matter",
       lastAP || protocol,
       !streamer && r.wifi === "ap" ? clientCount(r.clients) : "",
       connection,
@@ -3464,7 +3489,7 @@ function channels() {
   const width = wifi ? wifiWidth : classic ? 1 : 2;
   const band = wifi ? "wifi" : ble ? "ble" : classic ? "classic" : "zigbee";
   $("channelHint").textContent =
-    `Within each ${width} MHz ${band === "zigbee" ? "802.15.4" : protocol} window, occupancy is the share of sampled 50 kHz bins at least ${info.busy} dB above the receiver’s floor over up to 20 sweeps. Signals from any source count. Select Inspect to view the spectrum.`;
+    `Within each ${width} MHz ${band === "zigbee" ? "802.15.4" : protocol} window, occupancy is the share of sampled 50 kHz bins at least ${info.busy} dB above the receiver’s floor over up to 20 sweeps. Signals from any source count.${wifi || band === "zigbee" ? " Matter devices share these channels." : ""} Select Inspect to view the spectrum.`;
   $("bluetoothHint").hidden = !(classic || ble);
   if (classic || ble) {
     refreshBluetooth();
@@ -3526,7 +3551,7 @@ async function loadEvents(t) {
     latestEvents = before;
     evt = list;
     $("eventHint").textContent =
-      `New peaks at least ${info.threshold} dB above the sweep median. Select an event to replay it. Width is estimated from neighbouring active bins. Channel labels show where the peak falls. Any signal can cause a peak. New sweeps are timestamped on completion.`;
+      `New peaks at least ${info.threshold} dB above the sweep median. Select an event to replay it. Width is estimated from neighbouring active bins. Channel labels show where a peak falls. Energy alone cannot identify Matter traffic or a sender. New sweeps are timestamped on completion.`;
     const html =
       evt.map(eventHTML).join("") ||
       '<p class="hint">No events in this interval.</p>';
@@ -3686,9 +3711,16 @@ $("resetMap").onclick = () => {
   initMap();
   mapData();
 };
-for (const [ch, fc] of channelPlans.zigbee) {
-  $("mapChannel").add(new Option(`Zigbee / Thread ${ch} · ${fc} MHz`, fc));
-  $("channelThread").add(new Option("Ch " + ch, ch));
+const mapCentres = new Set();
+for (const band of ["wifi", "zigbee"]) {
+  const group = document.createElement("optgroup");
+  group.label = channelNames[band];
+  for (const [ch, fc] of channelPlans[band]) {
+    mapCentres.add(fc);
+    group.append(new Option(`${group.label} ${ch} · ${fc} MHz`, fc));
+    if (band === "zigbee") $("channelThread").add(new Option("Ch " + ch, ch));
+  }
+  $("mapChannel").append(group);
 }
 $("mapChannel").onchange = () => {
   if ($("mapChannel").value) $("freq").value = $("mapChannel").value;
@@ -3698,7 +3730,7 @@ function mapData() {
   const f = cur(),
     v = +$("freq").value,
     k = num(v);
-  $("mapChannel").value = channelPlans.zigbee.some(([, fc]) => fc === v) ? v : "";
+  $("mapChannel").value = mapCentres.has(v) ? v : "";
   $("heat").style.background = "none";
   if (!f || !Number.isFinite(v) || v < 2400 || v >= 2483.5) {
     $("area").textContent = f
@@ -3918,6 +3950,7 @@ function describeSender(r, pans, history) {
   const label = lookup(r, pans, history);
   const known = isMatched(label) || label?.tag === "Label";
   if (r.wifi) {
+    const matter = matterFilter(r, false);
     const role = r.wifi === "ap" ? "Wi-Fi AP" : "Wi-Fi client";
     const link = r.wifi === "client" && wifiLinks()?.[r.id];
     const linkedAp = r.wifi === "ap" ? r.id : !link?.disconnected && link?.bssid;
@@ -3929,12 +3962,14 @@ function describeSender(r, pans, history) {
       clients,
       linkedAp,
       status: r.wifi === "ap" || known ? "known" : "unverified",
-      group: role + " · Ch " + r.channel,
+      matter,
+      group: role + " · Ch " + r.channel + (matter ? " · Matter" : ""),
     };
   }
   const pan = r.id.split("/")[0];
   const sources = r.channel ? networksFor(r.channel, history) : [];
   const thread = threadSender(r, pans);
+  const matter = matterFilter(r, thread);
   if (saved.Thread && r.channel === saved.Thread.channel) sources.push("Thread");
   const owners = sources.filter((src) => pans.get(src) === pan);
   const other =
@@ -3952,14 +3987,14 @@ function describeSender(r, pans, history) {
         : "unverified";
   const network = owners.length === 1 ? owners[0] : null;
   const group = r.channel
-    ? (network || channelNames.zigbee) + " · Ch " + r.channel
+    ? (network || channelNames.zigbee) + " · Ch " + r.channel + (matter ? " · Matter" : "")
     : r.band === "classic"
       ? "Bluetooth Classic" + (r.mhz ? " · Ch " + (r.mhz - 2402) : "")
       : bleAt.has(r.mhz)
         ? "Bluetooth LE · Ch " + bleAt.get(r.mhz)
         : "Bluetooth LE";
   const inferred = network && !saved[network]?.pan;
-  return { ...r, label, status, group, inferred, thread };
+  return { ...r, label, status, group, inferred, thread, matter };
 }
 
 const identityLabels = { known: "Known", unverified: "Unknown" };
@@ -3989,7 +4024,7 @@ function filterStatus(id, rows) {
   const bar = $(id);
   const choice = $(id === "liveStatus" ? "liveGroup" : "senderGroup").value;
   const wifi = !streamer && isWifiFilter(choice);
-  const mesh = choice === "zigbee" || choice === "thread" || /^\d+$/.test(choice);
+  const mesh = choice === "zigbee" || choice === "thread" || choice === "matterThread" || /^\d+$/.test(choice);
   const labels = mesh ? zigbeeLabels : wifi ? wifiLabels : identityLabels;
   // Never let a hidden subfilter keep suppressing rows in another view.
   if (bar.dataset.view !== choice) {
@@ -4383,6 +4418,10 @@ function drawTalkers() {
         : "");
   if (chosen === "thread")
     $("senderInfo").textContent = threadNotice(pans) || "Senders matching the saved Thread channel and PAN ID.";
+  if (matterLabels[chosen])
+    $("senderInfo").textContent = filtered.length
+      ? "All sampled traffic from tagged devices, including non-Matter traffic."
+      : subsetNotice(chosen, pans);
   if (d.wifi && isWifiFilter(chosen)) {
     const coverage = Object.entries(d.wifi.coverage)
       .map(([ch, ms]) => "Ch " + ch + " · " + seconds(ms))
@@ -4525,7 +4564,12 @@ function openSender(r, history) {
   ]
     .filter(Boolean)
     .join(" ");
-  $("newName").value = label?.name || "";
+  const tagged = !!profile.matter?.[key];
+  $("matterField").hidden = !tagged && !sender.thread && r.wifi !== "client";
+  $("matterLabel").textContent = r.wifi === "client" ? matterLabels.matterWifi
+    : sender.thread ? matterLabels.matterThread : "Matter over Thread (inactive network match)";
+  $("matterTag").checked = $("matterTag").defaultChecked = tagged;
+  $("newName").value = $("newName").defaultValue = label?.name || "";
   $("forgetLabel").disabled = !labels[key];
   $("labelSender").showModal();
   if (r.wifi === "ap") {
@@ -4533,12 +4577,23 @@ function openSender(r, history) {
     $("labelSender").scrollTop = 0;
   } else $("newName").select();
 }
-function storeLabel(name) {
-  const next = { ...labels };
-  if (name) next[selectedSender] = name;
-  else delete next[selectedSender];
+function storeLabel(name, saveTag = false) {
+  const patch = {};
+  const tag = $("matterTag");
+  if (saveTag && !$("matterField").hidden && tag.checked !== tag.defaultChecked) {
+    const matter = { ...profile.matter };
+    if (tag.checked) matter[selectedSender] = true;
+    else delete matter[selectedSender];
+    patch.matter = Object.keys(matter).length ? matter : undefined;
+  }
+  // A tag-only edit must not pin an imported name as a manual override.
+  if (!("matter" in patch) || name !== $("newName").defaultValue) {
+    patch.overrides = { ...labels };
+    if (name) patch.overrides[selectedSender] = name;
+    else delete patch.overrides[selectedSender];
+  }
   try {
-    updateProfile({ overrides: next });
+    updateProfile(patch);
   } catch {
     $("senderId").textContent =
       "Could not save this label. Check browser storage.";
@@ -4554,7 +4609,7 @@ function storeLabel(name) {
 }
 $("labelForm").onsubmit = (e) => {
   e.preventDefault();
-  storeLabel($("newName").value.trim());
+  storeLabel($("newName").value.trim(), true);
 };
 $("cancelLabel").onclick = () => $("labelSender").close();
 $("forgetLabel").onclick = () => storeLabel("");

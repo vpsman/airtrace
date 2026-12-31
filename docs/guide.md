@@ -150,7 +150,7 @@ To set a default for all browsers, add `description = "Living room"` to the corr
 
 Open **Devices → Known devices → Zigbee and Thread network IDs**. Enter the channel (11–26) and four-digit hexadecimal PAN ID shown by your Thread border router. Select **Save network IDs**. The browser saves one Thread network in your profile and includes it in backups. Clear both fields and save to remove it.
 
-Reload other dashboard tabs before saving a Thread network. Older dashboards cannot read a profile or backup containing the Thread entry. Clear the entry before downgrading.
+Reload other dashboard tabs before saving a Thread network or Matter tags. Older dashboards cannot read profiles or backups containing these entries. Keep a backup from before the upgrade if you plan to downgrade.
 
 - **Monitor**, **Devices**, **Airtime** and **Topology** can filter senders by this channel and PAN ID. The match applies to existing history too. **Zigbee / Thread** includes all decoded 802.15.4 senders and counts each observation once. The Thread filter shows a subset. A different network can reuse both values. If a saved or inferred Zigbee network matches both, Airtrace leaves the network ambiguous.
 - **Airtime** uses the channel’s existing listening windows for both airtime and frame rates. On busy channels the server can combine lower-ranked senders into totals without addresses. The Thread filter excludes these totals and warns when results may be incomplete.
@@ -158,6 +158,18 @@ Reload other dashboard tabs before saving a Thread network. Older dashboards can
 - **Channels** and **Monitor** share the same 2 MHz energy windows. **Events** labels peaks inside those windows. **Location** lets you select a channel centre or enter a frequency. These views show energy from any source, even on channels outside the packet scan.
 
 Saving a Thread network leaves the receiver schedule unchanged. Sender views require a phase-capable receiver already sampling that channel under [talkers](#most-active-senders). Bluetooth-only visits supply no 802.15.4 frames. The [demo](https://vpsman.github.io/airtrace/) includes two simulated Thread senders on channel 25.
+
+### Matter over Thread and Wi-Fi
+
+[Matter](https://csa-iot.org/wp-content/uploads/2024/11/24-27349-006_Matter-1.4-Core-Specification.pdf#page=58) uses IP over Thread, Wi-Fi or Ethernet. Airtrace observes 2.4 GHz radios. It cannot determine which messages carry Matter, or observe wired traffic.
+
+1. In **Monitor → Live senders** or **Devices → Most active senders**, select a known Wi-Fi client or a sender matching your [saved Thread network](#thread). Check its address against your inventory. You can also use **Name sender** in Airtime.
+2. Tick **Matter over Wi-Fi** or **Matter over Thread** and select **Save**. A name is optional. Untick the box and save to remove the tag. Removing a manual name keeps the tag.
+3. Select the corresponding filter in **Monitor**, **Devices**, **Airtime** or **Topology**. The [demo](https://vpsman.github.io/airtrace/) tags the Wi-Fi tablet and one of the Thread senders.
+
+Counts and airtime include **all sampled transmissions from tagged senders**, including other applications and relayed traffic. The filters reuse the existing listening windows. Airtime excludes anonymous aggregates and flags partial results. Use **Channels**, **Events** and **Location** to inspect energy on the underlying channel. Energy alone cannot identify a Matter device.
+
+Tags stay in this browser profile and its backups. Wi-Fi tags follow the client MAC across access points. Thread tags follow the channel, PAN and sender address and only apply while the saved network matches unambiguously. Tags also apply to past observations. Recheck them if a device changes its address or a short address is reassigned.
 
 ### Live Monitor and automatic names
 
@@ -185,7 +197,7 @@ Open [Airtime](http://127.0.0.1:8787/#airtime) from the navigation bar or the bo
 
 - Choose **Wi-Fi APs** for beacons and data frames sent by access points, **Wi-Fi clients** for data frames sent by clients, or **Wi-Fi** for both. The ranking, shares and chart reflect the selected senders in both **Airtime** and **Frames**.
 - Compare senders on the same channel. Multiple receivers can hear the same frame, and uneven listening times can favour some channels. The **ms / sampled s** column divides a sender’s transmission milliseconds by seconds listened, including quiet visits. Bluetooth LE uses the total sampled time across all visited LE channels. Sampling misses traffic between visits and packets that fail decoding.
-- Search covers the top 300 senders for the selected metric and radio filter. It preserves rank and share. The totals, chart and **Others** include all senders in the filter. The [Thread filter](#thread) requires an individual PAN match. Expand a row for the peak interval, last observation and sampled time. **Name sender** uses the same local labels as Live senders. Automatic matching uses sender identities from the selected period and configured channel mappings. If the server groups senders into **Others** on a Zigbee channel or conflicting identities could hide another PAN there, automatic matching on that channel requires an exact IEEE address or a saved PAN. Short addresses can be reassigned and BLE addresses can rotate.
+- Search covers the top 300 senders for the selected metric and radio filter. It preserves rank and share. The totals, chart and **Others** include all senders in the filter. The [Thread filter](#thread) requires an individual PAN match and [Matter filters](#matter-over-thread-and-wi-fi) require a tagged sender address. Expand a row for the peak interval, last observation and sampled time. **Name sender** uses the same local labels as Live senders. Automatic matching uses sender identities from the selected period and configured channel mappings. If the server groups senders into **Others** on a Zigbee channel or conflicting identities could hide another PAN there, automatic matching on that channel requires an exact IEEE address or a saved PAN. Short addresses can be reassigned and BLE addresses can rotate.
 - **Frames** ranks by sampled count. It includes all Wi-Fi observations, even those without timing, and wireless audio, which counts primary packets and confirmed acknowledgements separately.
 
 **Which clients are busiest?** In the browser managing [Wi-Fi tracking](#wi-fi-activity), expand a Wi-Fi AP row. If an open row moves beyond the displayed results during a refresh, the list expands to keep it open while it remains in the filtered top 300. The list ranks uploads to that AP by estimated airtime or frame count for the selected period. Percentages are shares of client transmissions to that radio. The AP’s own transmissions, including beacons and downloads, stay in the parent row. An AP can rank high from beacons alone. An empty client list means no tracked uploads were recorded for that radio and period. Clients may still be connected. The receiver does not identify the recipients of downloads. Clients without timing appear as **Untimed**. Switch to **Frames** to rank them by count.

@@ -15,6 +15,8 @@ function createDemo() {
   const ap = "02:00:00:00:00:01",
     laptop = "02:00:00:00:00:02";
   profile.apGroups = [{ id: "home", name: "Home", aps: [ap] }];
+  // A Wi-Fi controller and one of the two Thread senders are tagged.
+  profile.matter = { "client-02:00:00:00:00:04": true, "25-B420/1401": true };
   profile.networks = {
     UniFi: {
       devices: [

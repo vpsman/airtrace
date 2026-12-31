@@ -49,6 +49,12 @@ try {
   await p.fill("#topQuery", "Desk lamp");
   assert(await p.isVisible("#topEmpty"));
   await p.fill("#topQuery", "");
+  for (const kind of ["matterThread", "matterWifi"]) {
+    await filter(kind).click();
+    assert.equal(await graph.locator(".topVertex").count(), 1);
+    await graph.locator(".topVertex").click();
+    assert.match(await panel.innerText(), kind === "matterThread" ? /Matter over Thread/ : /Matter over Wi-Fi/);
+  }
   await filter("wifi").click();
   assert.equal(await links.count(), 4);
   assert.equal(await view("hybrid").getAttribute("aria-pressed"), "true");

@@ -215,6 +215,17 @@ try {
     }
   }));
   assert.deepEqual(validThread, [true, true, false, false, false, false, false, false]);
+  assert.deepEqual(await p.evaluate(() => [
+    "client-02:00:00:00:00:01", "25-ABCD/1111", "11-ABCD/0011223344556677",
+    "ap-02:00:00:00:00:01", "0-02:00:00:00:00:01", "15-FFFF/1111", "27-ABCD/1111",
+  ].map(key => {
+    try {
+      Profiles.validate({ ...Profiles.empty(), matter: { [key]: true } });
+      return true;
+    } catch {
+      return false;
+    }
+  })), [true, true, true, false, false, false, false]);
   const migrated = [{ id: "home", name: "My Wi-Fi", aps: [radio] }];
   assert.deepEqual(legacy, [migrated, migrated, [], [], { [radio]: "home" }]);
   assert.match(await p.innerText("#liveRows"), /PrivateLabel/);

@@ -87,7 +87,7 @@ try {
       });
     });
     await p.click("#pause");
-    for (const group of ["ble", "classic", "wifi", "audio", "zigbee", "thread", "matched", "wifiLinked"]) {
+    for (const group of ["ble", "classic", "wifi", "audio", "zigbee", "thread", "matterThread", "matterWifi", "matched", "wifiLinked"]) {
       await p.selectOption("#liveGroup", group);
       assert(await p.isVisible("#liveRows .heard"), group);
     }
@@ -99,6 +99,12 @@ try {
     await p.click("[data-page=devices]");
     await p.waitForSelector("#signals .signal");
     await p.waitForSelector("#ranking button[data-label]");
+    for (const filter of ["matterThread", "matterWifi"]) {
+      await p.selectOption("#senderGroup", filter);
+      assert.equal(await p.locator("#ranking .sender").count(), 1);
+      assert.match(await p.innerText("#ranking"), /Matter/);
+    }
+    await p.selectOption("#senderGroup", "all");
     await p.click("#wifiNetworks > summary");
     assert(await p.evaluate(() => {
       const lists = () => [...document.querySelectorAll("#networkRows details details > summary")]
@@ -214,6 +220,8 @@ try {
     await p.waitForFunction((t) => paused && cur().t === +t, when);
     await p.click("[data-page=map]");
     assert.match(await p.innerText("#area"), /dB above floor/);
+    await p.selectOption("#mapChannel", "2437");
+    assert.equal(await p.inputValue("#freq"), "2437");
     await p.selectOption("#mapChannel", "2475");
     assert.equal(await p.inputValue("#freq"), "2475");
     await p.fill("#freq", "2474.5");

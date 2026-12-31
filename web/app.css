@@ -1032,6 +1032,9 @@ dialog p {
 #labelSender .cap {
   justify-content: space-between;
 }
+#matterField { margin-top: 16px; }
+#matterField label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+#matterField small { display: block; margin-top: 5px; color: var(--muted); line-height: 1.45; }
 #labelSender #newName {
   display: block;
   width: 100%;

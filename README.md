@@ -38,6 +38,8 @@ If Airtrace is already running, [open its demo](http://127.0.0.1:8787/?demo) and
 
 **[Find your Thread network](docs/guide.md#thread)** by saving its channel and PAN ID under **Devices → Known devices → Zigbee and Thread network IDs**. The dashboard uses existing 802.15.4 samples, so this adds no listening time.
 
+**[Track Matter devices](docs/guide.md#matter-over-thread-and-wi-fi)** by tagging a known Thread sender or Wi-Fi client. Filter by **Matter over Thread** or **Matter over Wi-Fi** to see all activity from those devices. The radio summaries cannot identify individual Matter messages.
+
 For example, if a Zigbee sensor drops out every evening, select its channel and check the waterfall around a dropout. Compare the same frequency at a second receiver. If one area consistently shows a stronger signal, move a receiver closer and repeat the measurement with a suspected source switched off.
 
 **Measurement limits.** A sweep samples one narrow slice at a time. At the default settings, a complete sweep takes at least 15 seconds. A faster dashboard refresh shows progress within that sweep. Short bursts can be missed. Channel occupancy measures energy from any source, and the map gives a relative comparison. Neither identifies a transmitter by itself.

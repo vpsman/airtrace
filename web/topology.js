@@ -10,9 +10,15 @@ function createTopology() {
   };
   const kinds = Object.keys(protocols);
   const networks = ["wifi", "zigbee"];
-  // Thread is a filtered view of the same mesh nodes, never another
-  // family in the overview, activity charts or link counts.
-  const filters = { ...protocols, thread: { ...protocols.zigbee, name: "Thread" } };
+  // Thread and Matter filters reuse nodes and never add to overview counts.
+  const subsets = {
+    thread: { kind: "zigbee", name: "Thread", matches: (n) => n.thread },
+    matterThread: { kind: "zigbee", name: matterLabels.matterThread, matches: (n) => n.matter === "matterThread" },
+    matterWifi: { kind: "wifi", name: matterLabels.matterWifi, matches: (n) => n.matter === "matterWifi" },
+  };
+  const filters = { ...protocols };
+  for (const [key, { kind, name }] of Object.entries(subsets))
+    filters[key] = { ...protocols[kind], name };
   // Bound the SVG and its animated edges on very busy sites.
   const pageSize = 96;
   let limit = pageSize,
@@ -96,6 +102,7 @@ function createTopology() {
       const kind = r.wifi ? "wifi" : r.channel ? "zigbee" : "ble";
       const match = lookup(r, pans);
       const thread = threadSender(r, pans);
+      const matter = matterFilter(r, thread);
       const coordinator = kind === "zigbee" && !onThreadPan(r) && r.id.endsWith("/0000") && !r.id.startsWith("FFFF/");
       const label = coordinator && match?.tag === "Possible match" ? null : match;
       const network = owners.get(senderKey(r));
@@ -122,11 +129,12 @@ function createTopology() {
         r,
         kind,
         thread,
+        matter,
         name,
         apName: r.wifi === "ap" ? label?.name?.trim() : undefined,
         link: r.wifi === "client" ? wifi?.[r.id] : undefined,
         network,
-        role,
+        role: matter ? role + " · " + matterLabels[matter] : role,
         root: r.wifi === "ap" || coordinator,
         known:
           !!network ||
@@ -229,7 +237,7 @@ function createTopology() {
       const neighbour = ({ a, b }) => (n === a ? b : a);
       n.peers.sort((a, b) => neighbour(a).index - neighbour(b).index);
     }
-    if (!nodes.has(selected) || (filter === "thread" && !nodes.get(selected).thread)) {
+    if (!nodes.has(selected) || (subsets[filter] && !subsets[filter].matches(nodes.get(selected)))) {
       selected = null;
       focused = false;
     }
@@ -916,7 +924,7 @@ function createTopology() {
         ? Math.min(graph.clientWidth / width, fluid ? graph.clientHeight / 606 : Infinity)
         : 1) * zoom;
     const families = focused
-      ? [filter === "thread" ? filter : current.kind]
+      ? [current.kind]
       : (filter ? [filter] : networks).filter((k) => groups[k].length);
     const related = new Set(current?.peers.flatMap((e) => [e.a, e.b]));
     const shown = new Map();
@@ -935,7 +943,7 @@ function createTopology() {
       width * Math.max(0.38, Math.min(0.62, Math.round((20 * ratio) / (ratio + 1)) / 20)),
     );
     for (const family of families) {
-      const k = family === "thread" ? "zigbee" : family;
+      const k = subsets[family]?.kind || family;
       const group = groups[family], p = filters[family];
       const visible = focused
         ? [current, ...current.peers.map(({ a, b }) => (a === current ? b : a))].slice(0, limit)
@@ -960,7 +968,7 @@ function createTopology() {
           : group.length + " sender" + (group.length === 1 ? "" : "s");
       titles += `<g class="topSection" style="color:${p.tone}" transform="translate(${x + 26} ${y + 25})">
           ${glyph(p.icon, 18)}<text x="18" y="5">${p.name}</text>
-          <path d="M${family === "audio" || family === "zigbee" ? 135 : k === "ble" ? 102 : 83} 0 H${w - (focused ? 205 : 146)}" stroke="currentColor" opacity=".21"/>
+          <path d="M${matterLabels[family] ? 186 : family === "audio" || family === "zigbee" ? 135 : k === "ble" ? 102 : 83} 0 H${w - (focused ? 205 : 146)}" stroke="currentColor" opacity=".21"/>
           <g ${more ? `role="button" tabindex="0" data-filter="${k}" aria-label="${label}"` : ""}>
             <text class="topCount" x="${w - 50}" y="4">${label}</text>
           </g>
@@ -1210,7 +1218,11 @@ function createTopology() {
     const groups = Object.fromEntries(
       kinds.map((k) => [k, cluster(matches.filter((n) => n.kind === k))]),
     );
-    groups.thread = groups.zigbee.filter((n) => n.thread);
+    for (const [key, subset] of Object.entries(subsets))
+      groups[key] = groups[subset.kind].filter(subset.matches);
+    // Rebuild parent pointers using only tagged nodes. Pagination must not
+    // pull an untagged AP or relay into a filtered page.
+    if (matterLabels[filter]) groups[filter] = cluster(groups[filter]);
     const main = networks.flatMap((k) => groups[k]);
     const items = filter ? groups[filter] : main;
     const current = nodes.get(selected);
@@ -1225,7 +1237,7 @@ function createTopology() {
     $("topNext").disabled = offset + 1 >= pages;
     paint(
       $("topFilters"),
-      ["", "wifi", "zigbee", "thread", "ble", "audio"]
+      ["", "wifi", "zigbee", ...Object.keys(subsets), "ble", "audio"]
         .map(
           (k) =>
             `<button data-filter="${k}" aria-pressed="${k === filter}" style="--tone:${filters[k]?.tone || "#fff"}">${filters[k]?.name || "Networks"}<span>${k ? groups[k].length : main.length}</span></button>`,
@@ -1239,7 +1251,7 @@ function createTopology() {
       : !now
         ? "Waiting for the first live snapshot…"
         : filter
-          ? (filter === "thread" && threadNotice(observedPans())) || "No recent " + filters[filter].name + " senders"
+          ? subsetNotice(filter, observedPans()) || "No recent " + filters[filter].name + " senders"
           : "Listening for Wi-Fi, Zigbee and Thread senders…";
     paint(panel, current ? detail(current) : overview(items, groups));
     $("topStatus").textContent = frozen
@@ -1390,12 +1402,15 @@ function createTopology() {
       focused = false;
       fit();
     }
+    // A tagged device can have an untagged neighbour, such as its AP.
+    // Following that link leaves the subset so the selection stays visible.
+    if (selected && focused && subsets[filter] && !subsets[filter].matches(n)) filter = n.kind;
     if (selected && panel.contains(b) && !focused) {
       folded.delete(n.kind);
       $("topQuery").value = "";
-      if (filter !== "thread" || !n.thread) filter = n.kind;
+      if (!subsets[filter]?.matches(n)) filter = n.kind;
       fit();
-      const members = [...nodes.values()].filter((v) => filter === "thread" ? v.thread : v.kind === filter);
+      const members = [...nodes.values()].filter((v) => subsets[filter]?.matches(v) ?? v.kind === filter);
       offset = pagesOf(cluster(members)).findIndex((sheet) => sheet.includes(n));
     }
     panel.scrollTop = 0;
