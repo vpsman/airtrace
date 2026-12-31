@@ -471,7 +471,7 @@ footer,
 .quick {
   display: grid;
   align-items: center;
-  grid-template-columns: 72px 1fr 36px;
+  grid-template-columns: 17ch 1fr 36px;
   width: 100%;
   min-height: 25px;
   padding: 0 3px;
@@ -1032,6 +1032,9 @@ dialog p {
 #labelSender .cap {
   justify-content: space-between;
 }
+#matterField { margin-top: 16px; }
+#matterField label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+#matterField small { display: block; margin-top: 5px; color: var(--muted); line-height: 1.45; }
 #labelSender #newName {
   display: block;
   width: 100%;
@@ -2847,6 +2850,7 @@ details[open] .airChevron {transform:rotate(90deg)}
 .bandTrack.classic, .heard.classic { --tone: #67d4f7; }
 /* Keep Bluetooth inside the plot's left margin without moving the ticks. */
 .bandTrack.classic > span { font-size: 10px; }
+.bandTrack.zigbee > span { font: 600 10px/10px var(--mono); white-space: pre-line; }
 #bluetoothHint { padding-block: 0; color: var(--mint); }
 .btSample { grid-column: 1 / -1; margin-top: -6px; color: var(--muted); }
 #bluetoothStats {

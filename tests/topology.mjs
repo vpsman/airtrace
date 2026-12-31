@@ -19,29 +19,81 @@ try {
   const view = (k) => p.locator(`#wifiView [data-view="${k}"]`);
   await p.goto(url + "?demo#topology");
   await node("Desk lamp").waitFor();
-  assert.equal(await links.count(), 7);
-  assert.equal(await graph.locator("[data-node]").count(), 11);
-  assert.equal(await graph.locator(".topVertex").count(), 11);
+  assert.equal(await links.count(), 8);
+  assert.equal(await graph.locator("[data-node]").count(), 13);
+  assert.equal(await graph.locator(".topVertex").count(), 13);
   assert.equal(await graph.locator(".root").count(), 4);
   assert.equal(await graph.locator(".root[aria-label='Home hub']").count(), 1);
   assert.match(await panel.locator(".topHub").innerText(), /Zigbee2MQTT · Ch 15/);
   assert.match(await node("Home hub").locator("text").first().textContent(), /Zigbee2MQTT|Z2M/);
   assert.equal(await p.evaluate(() => window.scrollY), 0);
   assert.equal(await p.isVisible("#history"), false);
-  assert.equal(await graph.locator(".hopRing").count(), 2);
+  assert.equal(await graph.locator(".hopRing").count(), 3);
   assert.equal(await graph.locator(".laneDivider").count(), 3);
   await node("Desk lamp").press("Enter");
   assert.equal(await graph.locator(".topEdge.direct").count(), 2);
-  assert.equal(await graph.locator(".topVertex.dim").count(), 8);
+  assert.equal(await graph.locator(".topVertex.dim").count(), 10);
   await p.click("#topFocus");
   assert.equal(await graph.locator("[data-node]").count(), 3);
   assert.equal(await graph.locator(".centre.chosen").count(), 1);
   await p.keyboard.press("Escape");
-  assert.equal(await graph.locator("[data-node]").count(), 11);
+  assert.equal(await graph.locator("[data-node]").count(), 13);
   assert.match(await panel.innerText(), /Home hub/);
   assert.match(await panel.innerText(), /Kitchen sensor/);
   assert.match(await panel.innerText(), /Unicast frame/);
   await p.click("#topClose");
+  await filter("thread").click();
+  assert.equal(await graph.locator(".topVertex").count(), 2);
+  assert.equal(await links.count(), 1);
+  assert.equal(await graph.locator(".root").count(), 0);
+  await p.fill("#topQuery", "Desk lamp");
+  assert(await p.isVisible("#topEmpty"));
+  await p.fill("#topQuery", "");
+  for (const kind of ["matterThread", "matterWifi"]) {
+    await filter(kind).click();
+    assert.equal(await graph.locator(".topVertex").count(), 1);
+    assert.equal(await panel.locator(".topCounts strong").nth(1).textContent(), "1");
+    assert.match(await panel.innerText(), /untagged neighbours/);
+    await graph.locator(".topVertex").click();
+    assert.match(await panel.innerText(), kind === "matterThread" ? /Matter over Thread/ : /Matter over Wi-Fi/);
+  }
+  // A neighbour can fall outside the search, the Matter filter, or both.
+  async function follow(kind, query, from, to, expectedFilter = kind, expectedQuery = "") {
+    await filter(kind).click();
+    await p.fill("#topQuery", query);
+    await node(from).click();
+    await p.click("#topFocus");
+    await node(to).click();
+    await p.click("#topFocus");
+    assert.equal(await p.inputValue("#topQuery"), expectedQuery);
+    assert.equal(await filter(expectedFilter).getAttribute("aria-pressed"), "true");
+    assert.equal(await graph.locator(".chosen").getAttribute("aria-label"), to);
+  }
+  await follow("matterWifi", "Matter", "Tablet", "Loft AP", "wifi");
+  await follow("wifi", "Matter", "Tablet", "Loft AP");
+  await follow("", "Matter", "Tablet", "Loft AP");
+  await follow("thread", "1401", "B420/1401", "B420/1400");
+  await follow("thread", "B420", "B420/1401", "B420/1400", "thread", "B420");
+  await p.fill("#topQuery", "");
+
+  await p.evaluate(() => { profile.matter["25-B420/1400"] = true; });
+  await filter("matterThread").click();
+  await node("B420/1400").waitFor();
+  await follow("matterThread", "1401", "B420/1401", "B420/1400");
+
+  // The demo hop goes from 1401 to 1400. Tag only its destination.
+  await p.evaluate(() => { delete profile.matter["25-B420/1401"]; });
+  await filter("matterThread").click();
+  await node("B420/1401").waitFor({ state: "detached" });
+  await panel.locator(".topLink").click();
+  assert.equal(await filter("matterThread").getAttribute("aria-pressed"), "true");
+  assert.equal(await graph.locator(".chosen").getAttribute("aria-label"), "B420/1400");
+  await panel.locator(".topLink").click();
+  assert.equal(await graph.locator(".chosen").getAttribute("aria-label"), "B420/1401");
+  await p.evaluate(() => {
+    delete profile.matter["25-B420/1400"];
+    profile.matter["25-B420/1401"] = true;
+  });
   await filter("wifi").click();
   assert.equal(await links.count(), 4);
   assert.equal(await view("hybrid").getAttribute("aria-pressed"), "true");
@@ -172,7 +224,7 @@ try {
   await node("Desk lamp").click();
   assert.doesNotMatch(
     await p.innerHTML("#topology"),
-    /02:00:|DE:00:|A132|CAFE|Garden Wi-Fi|Workshop|Kitchen speaker|8273/,
+    /02:00:|DE:00:|A132|B420|CAFE|Garden Wi-Fi|Workshop|Kitchen speaker|8273/,
   );
   await filter("wifi").click();
   assert.equal(await links.count(), 4);
@@ -506,7 +558,62 @@ try {
   await p.click("#topNext");
   assert.equal(await node("Office").count(), 1);
   assert.equal(await links.count(), 5);
+  // A live rename can remove a selected AP from the search on page two.
+  const rooms = (renamed) => p.evaluate((renamed) => {
+    const now = (window.lastTick += 3000);
+    const senders = Array.from({ length: 102 }, (_, i) => ({
+      id: "02:BB:CC:DD:EE:" + i.toString(16).padStart(2, "0").toUpperCase(),
+      wifi: "ap",
+      ssid: renamed && i === 96 ? "Library" : "Room " + i,
+      channel: 6, mhz: 2437, last: now, count: 1,
+    }));
+    window.events.onmessage({ data: JSON.stringify({ now, senders }) });
+  }, renamed);
+  await rooms(false);
+  await p.fill("#topQuery", "Room");
+  await p.click("#topNext");
+  await node("Room 96").press("Enter");
+  await rooms(true);
+  assert.equal(await p.innerText("#topPage"), "2 / 2");
+  assert.equal(await p.inputValue("#topQuery"), "Room");
+  assert.equal(await panel.locator("#topClose").count(), 0);
+
+  // Follow a Thread link across the Networks overview's 96-sender limit.
   await filter("").click();
+  await p.evaluate(() => {
+    const now = (window.lastTick += 3000);
+    saved.Thread = { channel: 25, pan: "B420" };
+    const addr = (i) => (0x3000 + i).toString(16).toUpperCase();
+    const senders = Array.from({ length: 100 }, (_, i) => ({
+      id: "B420/" + addr(i), channel: 25, mhz: 2475, last: now, count: 1,
+      peers: i < 99 ? [[addr(i + 1), now]] : [],
+    }));
+    window.events.onmessage({ data: JSON.stringify({ now, senders }) });
+  });
+  await p.fill("#topQuery", "B420");
+  assert.equal(await node("B420/3060").count(), 0);
+  await node("B420/305F").press("Enter");
+  await p.click("#topFocus");
+  await node("B420/3060").press("Enter");
+  await p.click("#topFocus");
+  assert.equal(await graph.locator(".chosen").getAttribute("aria-label"), "B420/3060");
+  assert.equal(await node("B420/305F").count(), 1);
+  assert.equal(await graph.locator(".topEdge.direct").count(), 1);
+  assert.equal(await graph.locator(".topVertex").count(), 96);
+  assert.equal(await filter("").getAttribute("aria-pressed"), "true");
+  // 3004 has recorded neighbours, but neither is tagged for this view.
+  await p.evaluate(() => {
+    profile.matter = { "25-B420/3000": true, "25-B420/3001": true, "25-B420/3004": true };
+    topology.reclassify();
+  });
+  await filter("matterThread").click();
+  assert.match(await graph.locator(".otherRadios").textContent(), /No visible links · 1/);
+  await node("B420/3004").press("Enter");
+  assert.equal(await panel.locator(".topLink").count(), 2);
+  await filter("").click();
+  await p.evaluate(() => { delete profile.matter; });
+  await p.evaluate(() => { delete saved.Thread; });
+  await p.fill("#topQuery", "");
   assert.match(await p.evaluate(() => window.events.url), /topology=true/);
   // A configured coordinator stays visible without a recent transmission.
   // The second PAN on the same channel must not inherit its network label.

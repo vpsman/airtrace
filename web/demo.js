@@ -15,6 +15,8 @@ function createDemo() {
   const ap = "02:00:00:00:00:01",
     laptop = "02:00:00:00:00:02";
   profile.apGroups = [{ id: "home", name: "Home", aps: [ap] }];
+  // A Wi-Fi controller and one of the two Thread senders are tagged.
+  profile.matter = { "client-02:00:00:00:00:04": true, "25-B420/1401": true };
   profile.networks = {
     UniFi: {
       devices: [
@@ -36,6 +38,7 @@ function createDemo() {
         "02:00:00:00:00:07": connection("Loft AP", "02:00:00:00:00:05", "Guest", 35),
       },
     },
+    Thread: { channel: 25, pan: "B420" },
     Zigbee2MQTT: {
       channel: 15,
       pan: "A132",
@@ -75,6 +78,8 @@ function createDemo() {
     { activity: 14, id: "02:00:00:00:00:06", wifi: "client", channel: 6, mhz: 2437 },
     { activity: 4, id: "02:00:00:00:00:07", wifi: "client", channel: 1, mhz: 2412 },
     { activity: 3, id: "DE:00:00:00:00:05", frameUs: 366, band: "classic", channel: 0, mhz: 2419 },
+    { activity: 13, id: "B420/1400", frameUs: 2336, channel: 25, mhz: 2475 },
+    { activity: 6, id: "B420/1401", frameUs: 1600, channel: 25, mhz: 2475 },
   ];
   // Seed each second independently so activity traces scroll with the clock.
   function traffic(now, minutes = 1, historyMinutes = 1, wallOffset = 0) {
@@ -106,6 +111,7 @@ function createDemo() {
         ...(["A132/8273", "A132/313C", "A132/12AB"].includes(station.id)
           ? { peers: [[station.id === "A132/12AB" ? "8273" : "0000", last]] }
           : {}),
+        ...(station.id === "B420/1401" ? { peers: [["1400", last]] } : {}),
         history, prior,
         last,
         count,
@@ -151,12 +157,12 @@ function createDemo() {
   });
   const bursts = [
     { mhz: 2402, kind: "ble", channel: 37, why: "Short advertising burst" },
-    { mhz: 2425, kind: "zigbee", channel: 15, why: "Narrow burst on a Zigbee channel" },
+    { mhz: 2425, kind: "zigbee", channel: 15, why: "Narrow burst on a Zigbee / Thread channel" },
     { mhz: 2426, kind: "ble", channel: 38, why: "Short advertising burst" },
     { mhz: 2442, kind: "unknown", why: "Near an active wireless-audio hop" },
     { mhz: 2444.5, kind: "unknown", why: "Narrow peak between channels" },
-    { mhz: 2475, kind: "zigbee", channel: 25, why: "Narrow burst on a Zigbee channel" },
-    { mhz: 2480, kind: "unknown", why: "Shared spectrum · Zigbee 26 and BLE advertising 39" },
+    { mhz: 2475, kind: "zigbee", channel: 25, why: "Narrow burst on a Zigbee / Thread channel" },
+    { mhz: 2480, kind: "unknown", why: "Shared spectrum · Zigbee / Thread 26 and BLE advertising 39" },
   ];
   const cache = new Map();
   function frame(t) {

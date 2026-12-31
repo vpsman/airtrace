@@ -62,7 +62,7 @@ try {
   const selectedPeriod = p.locator("#airPeriod [aria-pressed=true]");
   assert.equal(await selectedPeriod.innerText(), "24h");
   await p.click('[data-days="7"]');
-  assert.equal(await rows.count(), 16);
+  assert.equal(await rows.count(), 18);
   const palette = await p.locator("#airLegend span").evaluateAll(items =>
     items.map(el => el.style.getPropertyValue("--tone")));
   assert.equal(palette.length, 9);
@@ -131,8 +131,8 @@ try {
   await p.click("[data-days='1']");
   assert.equal(await p.locator(".airBars button").count(), 24);
   const radioOptions = [
-    "All radios", "Wi-Fi", "Wi-Fi APs", "Wi-Fi clients", "Zigbee / 802.15.4",
-    "Zigbee · Ch 15", "Zigbee · Ch 25", "Bluetooth LE", "Bluetooth Classic",
+    "All radios", "Wi-Fi", "Wi-Fi APs", "Wi-Fi clients", "Zigbee / Thread", "Thread · saved PAN",
+    "Zigbee / Thread · Ch 15", "Zigbee / Thread · Ch 25", "Matter over Thread", "Matter over Wi-Fi", "Bluetooth LE", "Bluetooth Classic",
   ];
   assert.deepEqual(await p.locator("#airBand option").allTextContents(), radioOptions);
   await p.selectOption("#airBand", "classic");
@@ -144,10 +144,26 @@ try {
   await p.fill("#airSearch", await rows.nth(1).locator(".airIdentity b").textContent());
   assert.equal(await rows.count(), 1);
   assert.equal(await rows.first().innerText(), before);
-  await p.selectOption("#airBand", { label: "Zigbee · Ch 25" });
-  assert(await p.isHidden("#airReport"));
+  await p.selectOption("#airBand", { label: "Zigbee / Thread · Ch 25" });
+  assert.equal(await rows.count(), 2);
+  const channel = await rows.allInnerTexts();
+  await p.selectOption("#airBand", "thread");
+  assert.deepEqual(await rows.allInnerTexts(), channel);
+  assert.match(channel[0], /Thread · Ch 25/);
   assert(await p.isHidden("#airWifi"));
-  assert.match(await p.innerText("#airMessage"), /No senders/);
+  await p.selectOption("#airBand", "zigbee");
+  assert.equal(await rows.count(), 6);
+  for (const filter of ["matterThread", "matterWifi"]) {
+    await p.selectOption("#airBand", filter);
+    assert.equal(await rows.count(), 1);
+    assert.match(await rows.first().innerText(), / · Matter/);
+    assert.match(await p.innerText("#airSubset"), /All sampled traffic/);
+    assert.equal(await p.innerText(".airRing strong"), "100%");
+    await p.click('[data-metric="count"]');
+    assert.equal(await rows.count(), 1);
+    assert.equal(await p.inputValue("#airBand"), filter);
+    await p.click('[data-metric="us"]');
+  }
   await p.selectOption("#airBand", "wifi");
   // The current hour may have no samples yet. Both roles share Wi-Fi coverage.
   const gapBuckets = () => p.locator(".airBars .gap").evaluateAll(items => items.map(b => b.dataset.bucket));
@@ -166,7 +182,7 @@ try {
   assert.deepEqual(await p.locator("#airBand option").allTextContents(), [...radioOptions, "Wireless audio"]);
   assert.equal(await rows.count(), 4);
   await p.selectOption("#airBand", "");
-  assert.equal(await rows.count(), 18);
+  assert.equal(await rows.count(), 20);
   await p.selectOption("#airBand", "wifi");
   assert.equal(await rows.count(), 7);
   assert.equal(await p.locator("#airLegend span").count(), 7);
@@ -611,7 +627,8 @@ try {
     senders: [
       { ...light, id: "1234/1234", meta: null },
       { ...light, id: "1234/9999", meta: "0011223344556699" },
-      ...Array.from({ length: 298 }, (_, i) => ({ ...light, id: "1234/" + String(i).padStart(4, "0"), meta: null })),
+      { ...light, id: "ABCD/1234", meta: null },
+      ...Array.from({ length: 297 }, (_, i) => ({ ...light, id: "1234/" + String(i).padStart(4, "0"), meta: null })),
     ],
     others: [{ band: "zigbee", channel: 15, senders: 1, count: 1, us: 608, series: [[1, 608]], min_ms: 60000, max_ms: 60000 }],
   } }));
@@ -625,11 +642,33 @@ try {
   assert.doesNotMatch(await p.textContent("#ranking"), /Older device/);
   await p.click("[data-page=devices]");
   assert.doesNotMatch(await p.innerText("#ranking"), /Older device/);
+  // The Thread view uses the original channel coverage, but cannot
+  // attribute anonymous aggregates or other PANs to the saved network.
+  await p.evaluate(() => commitNetworks({ ...saved, Thread: { channel: 15, pan: "ABCD" } }));
+  await p.click("[data-page=airtime]");
+  await p.selectOption("#airBand", "thread");
+  assert(await p.isHidden("#airReport"));
+  assert.match(await p.innerText("#airMessage"), /Thread matching paused.*[Gg]rouped/);
+  await p.selectOption("#airBand", "matterThread");
+  assert.match(await p.innerText("#airMessage"), /Thread matching paused/);
+  // A distinct saved Zigbee PAN permits individual matches even with grouped rows.
+  await p.evaluate(() => commitNetworks({ ...saved, ZHA: { ...saved.ZHA, pan: "1234" } }));
+  await p.selectOption("#airBand", "thread");
+  assert.equal(await rows.count(), 1);
+  assert.equal(await p.innerText("#airTrendTitle"), "Captured airtime · 300 ms");
+  assert.match(await p.innerText("#airSubset"), /Partial totals/);
+  assert.equal(await p.locator(".airBars .gap").count(), 0);
+  await p.click('[data-metric="count"]');
+  assert.equal(await p.inputValue("#airBand"), "thread");
+  assert.match(await p.innerText("#airTrendTitle"), /100$/);
+  await p.selectOption("#airBand", "zigbee");
+  assert(await p.isHidden("#airSubset"));
   // No inventory channel or TOML network label. Use the MQTT bridge channel.
   // A conflicting identity on a second PAN must block short-address inference.
-  await p.addInitScript(() => {
+  await p.evaluate(() => {
     localStorage.removeItem("airtrace.networks.v1");
     const profile = JSON.parse(localStorage.getItem("airtrace.profile.v1"));
+    delete profile.networks.ZHA.pan;
     profile.networks = { Zigbee2MQTT: profile.networks.ZHA };
     profile.overrides = {};
     localStorage.setItem("airtrace.profile.v1", JSON.stringify(profile));

@@ -834,7 +834,7 @@ test("Monitor sizing, paging, focus, responsive layout, saved settings and playb
         history: [],
         last: progress.now - (i ? 65_000 : 220_000),
       }));
-      return rankLive(quiet, null).map((r) => progress.now - r.last);
+      return rankLive(quiet, null).list.map((r) => progress.now - r.last);
     }),
     [65_000, 220_000],
   );

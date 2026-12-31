@@ -41,6 +41,7 @@ const Profiles = (() => {
       "version",
       "networks",
       "overrides",
+      "matter",
       "receiverDescriptions",
       "wifiGroups",
       "myAps",
@@ -92,9 +93,15 @@ const Profiles = (() => {
       ids.add(id);
       names.add(name.toLowerCase());
     }
-    fields(p.networks, sources);
+    fields(p.networks, [...sources, "Thread"]);
     for (const [src, net] of Object.entries(p.networks)) {
       if (net === null) continue;
+      if (src === "Thread") {
+        fields(net, ["channel", "pan"]);
+        check(Number.isInteger(net.channel) && net.channel >= 11 && net.channel <= 26);
+        check(short(net.pan) && net.pan !== "FFFF");
+        continue;
+      }
       if (src === "UniFi") {
         fields(net, ["devices", "links"]);
         if (net.links !== undefined) {
@@ -174,18 +181,17 @@ const Profiles = (() => {
         check(d.nwk === undefined || (src !== "Bluetooth" && short(d.nwk)));
       }
     }
+    const meshKey = (id) => /^(?:1[1-9]|2[0-6])-[A-F0-9]{4}\/(?:[A-F0-9]{4}|[A-F0-9]{16})$/.test(id);
     check(record(p.overrides));
     for (const [id, name] of Object.entries(p.overrides)) {
-      check(
-        text(name) &&
-          name.trim() &&
-          (/^(?:1[1-9]|2[0-6])-[A-F0-9]{4}\/(?:[A-F0-9]{4}|[A-F0-9]{16})$/.test(
-            id,
-          ) ||
-            (/^(0|classic|ap|client)-/.test(id) &&
-              mac(id.split("-")[1]) &&
-              id.split("-").length === 2)),
-      );
+      check(text(name) && name.trim() && (meshKey(id) ||
+        (/^(0|classic|ap|client)-/.test(id) && mac(id.split("-")[1]) && id.split("-").length === 2)));
+    }
+    if (p.matter !== undefined) {
+      check(record(p.matter));
+      for (const [id, tagged] of Object.entries(p.matter))
+        check(tagged === true && ((id.startsWith("client-") && mac(id.slice(7))) ||
+          (meshKey(id) && !id.includes("-FFFF/"))));
     }
     const { map, preferences } = p;
     fields(map, ["positions", "image", "ratio"]);

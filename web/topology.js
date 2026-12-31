@@ -4,12 +4,21 @@
 function createTopology() {
   const protocols = {
     wifi: { name: "Wi-Fi", icon: "wifi", tone: "#53e4c3" },
-    zigbee: { name: "Zigbee", icon: "mesh", tone: "#ff6865" },
+    zigbee: { name: channelNames.zigbee, icon: "mesh", tone: "#ff6865" },
     ble: { name: "Bluetooth", icon: "bluetooth", tone: "#8abaff" },
     audio: { name: "Wireless audio", icon: "audio", tone: "#c4a5ff" },
   };
   const kinds = Object.keys(protocols);
   const networks = ["wifi", "zigbee"];
+  // Thread and Matter filters reuse nodes and never add to overview counts.
+  const subsets = {
+    thread: { kind: "zigbee", name: "Thread", matches: (n) => n.thread },
+    matterThread: { kind: "zigbee", name: matterLabels.matterThread, matches: (n) => n.matter === "matterThread" },
+    matterWifi: { kind: "wifi", name: matterLabels.matterWifi, matches: (n) => n.matter === "matterWifi" },
+  };
+  const filters = { ...protocols };
+  for (const [key, { kind, name }] of Object.entries(subsets))
+    filters[key] = { ...protocols[kind], name };
   // Bound the SVG and its animated edges on very busy sites.
   const pageSize = 96;
   let limit = pageSize,
@@ -61,7 +70,8 @@ function createTopology() {
     focused = false,
     offset = 0,
     portrait = false;
-  let observed = new Map(),
+  let readings = null,
+    observed = new Map(),
     view = "hybrid";
   const networkAliases = new Map();
   function networkTitle(r) {
@@ -71,16 +81,19 @@ function createTopology() {
       networkAliases.set(r.ssid, "Network " + (networkAliases.size + 1));
     return networkAliases.get(r.ssid);
   }
-  function snapshot(data) {
-    const wifi = resolvedWifiLinks();
-    now = data.now;
+  // Reapply identity evidence and profile edits without advancing paused
+  // readings or pulling newer Wi-Fi associations into the snapshot.
+  function reclassify() {
+    if (!readings) return;
+    const { wifi, audio } = readings;
     const pans = observedPans(),
       next = new Map();
     // A verified local PAN anchors its coordinator even if it has not
     // transmitted recently. A channel assignment alone proves no ownership.
     const owners = new Map();
-    const senders = new Map(data.senders.map((r) => [senderKey(r), r]));
+    const senders = new Map(readings.senders.map((r) => [senderKey(r), r]));
     for (const [source, pan] of pans) {
+      if (source === "Thread") continue;
       const channel = networkChannel(source);
       if (!pan || !channel) continue;
       const hub = { channel, id: pan + "/0000", mhz: center(channel), count: 0, last: null };
@@ -91,7 +104,9 @@ function createTopology() {
     for (const r of senders.values()) {
       const kind = r.wifi ? "wifi" : r.channel ? "zigbee" : "ble";
       const match = lookup(r, pans);
-      const coordinator = kind === "zigbee" && r.id.endsWith("/0000") && !r.id.startsWith("FFFF/");
+      const thread = threadSender(r, pans);
+      const matter = matterFilter(r, thread);
+      const coordinator = kind === "zigbee" && !onThreadPan(r) && r.id.endsWith("/0000") && !r.id.startsWith("FFFF/");
       const label = coordinator && match?.tag === "Possible match" ? null : match;
       const network = owners.get(senderKey(r));
       const name = streamer
@@ -111,16 +126,18 @@ function createTopology() {
             ? network + " coordinator"
             : "Likely Zigbee coordinator"
           : r.channel
-            ? "Zigbee / 802.15.4"
+            ? (thread ? "Thread · saved PAN" : "802.15.4 sender")
             : r.band === "classic" ? "Bluetooth Classic sender" : "BLE sender";
       next.set(senderKey(r), {
         r,
         kind,
+        thread,
+        matter,
         name,
         apName: r.wifi === "ap" ? label?.name?.trim() : undefined,
         link: r.wifi === "client" ? wifi?.[r.id] : undefined,
         network,
-        role,
+        role: matter ? role + " · " + matterLabels[matter] : role,
         root: r.wifi === "ap" || coordinator,
         known:
           !!network ||
@@ -130,11 +147,11 @@ function createTopology() {
         icon: coordinator ? "antenna" : deviceIcon(r, name, kind),
       });
     }
-    for (const r of audioRows(data.audio)) {
+    for (const r of audioRows(audio)) {
       if (!r.last || now - r.last >= 300000) continue;
       const tx = r.audio === "tx",
         name = tx ? "Transmitter" : "Receiver";
-      r.history = data.audio.history?.map((h) => [h[0], h[tx ? 1 : 2]]);
+      r.history = audio.history?.map((h) => [h[0], h[tx ? 1 : 2]]);
       next.set(r.audio, {
         r,
         kind: "audio",
@@ -145,6 +162,7 @@ function createTopology() {
     }
     observed = next;
     project();
+    render();
   }
 
   // Build all views from the same frozen radio observations. Resolve each
@@ -222,10 +240,6 @@ function createTopology() {
     for (const n of nodes.values()) {
       const neighbour = ({ a, b }) => (n === a ? b : a);
       n.peers.sort((a, b) => neighbour(a).index - neighbour(b).index);
-    }
-    if (!nodes.has(selected)) {
-      selected = null;
-      focused = false;
     }
   }
 
@@ -597,7 +611,7 @@ function createTopology() {
       guides = `<g class="otherRadios" role="button" tabindex="0" data-fold="${kind}" aria-expanded="${!collapsed}" transform="translate(12 ${line})">
       <rect width="${box.w}" height="27" rx="5"/>
       <path d="${collapsed ? "M12 9l5 5-5 5" : "M10 12l5 5 5-5"}"/>
-      <text x="30" y="18">Unlinked · ${other.length}</text></g>`;
+      <text x="30" y="18">No visible links · ${other.length}</text></g>`;
       if (!collapsed) unlinked(other, { ...box, y: line + 30, h: strip }, cells);
     }
     // An isolated coordinator stays above the fold even with no current hop.
@@ -928,9 +942,9 @@ function createTopology() {
     const split = Math.round(
       width * Math.max(0.38, Math.min(0.62, Math.round((20 * ratio) / (ratio + 1)) / 20)),
     );
-    for (const k of families) {
-      const group = groups[k],
-        p = protocols[k];
+    for (const family of families) {
+      const k = subsets[family]?.kind || family;
+      const group = groups[family], p = filters[family];
       const visible = focused
         ? [current, ...current.peers.map(({ a, b }) => (a === current ? b : a))].slice(0, limit)
         : filter
@@ -939,6 +953,11 @@ function createTopology() {
               ? [...group].sort((a, b) => Number(b.root) - Number(a.root))
               : group
             ).slice(0, limit);
+      // Networks has no pages. Keep the selection and its visible links when possible.
+      if (!filter && !focused && current?.kind === k && !visible.includes(current)) {
+        const slot = visible.findLastIndex((n) => !related.has(n));
+        visible[slot < 0 ? visible.length - 1 : slot] = current;
+      }
       const w = dual ? (x ? width - x : split) : width;
       const h = portrait
         ? Math.min(
@@ -954,7 +973,7 @@ function createTopology() {
           : group.length + " sender" + (group.length === 1 ? "" : "s");
       titles += `<g class="topSection" style="color:${p.tone}" transform="translate(${x + 26} ${y + 25})">
           ${glyph(p.icon, 18)}<text x="18" y="5">${p.name}</text>
-          <path d="M${k === "audio" ? 135 : k === "ble" ? 102 : 83} 0 H${w - (focused ? 205 : 146)}" stroke="currentColor" opacity=".21"/>
+          <path d="M${matterLabels[family] ? 186 : family === "audio" || family === "zigbee" ? 135 : k === "ble" ? 102 : 83} 0 H${w - (focused ? 205 : 146)}" stroke="currentColor" opacity=".21"/>
           <g ${more ? `role="button" tabindex="0" data-filter="${k}" aria-label="${label}"` : ""}>
             <text class="topCount" x="${w - 50}" y="4">${label}</text>
           </g>
@@ -1121,10 +1140,12 @@ function createTopology() {
       </div>
       ${broadcasts(n)}
       <h3>Recorded links · ${peers.length}</h3>
-      ${peers.map((edge) => linkRow(edge, n)).join("") || `<p>${messages[kind]}</p>`}`;
+      ${peers.map((edge) => linkRow(edge, { from: n })).join("") || `<p>${messages[kind]}</p>`}`;
   }
-  function linkRow({ a, b, source, at }, from) {
-    const peer = from === a ? b : a;
+  function linkRow({ a, b, source, at }, { from, visible }) {
+    // Details lead to the neighbour. Overview links open the visible end
+    // even when the untagged neighbour reported the latest hop.
+    const peer = from ? (from === a ? b : a) : visible.has(a) ? a : b;
     const label = from
       ? esc(fullName(peer))
       : esc(a.name) + " " + svg("arrow") + " " + esc(fullName(b));
@@ -1138,7 +1159,10 @@ function createTopology() {
   }
   function overview(items, groups) {
     const visible = new Set(items);
-    const relevant = links.filter(({ a, b }) => visible.has(a) && visible.has(b));
+    const tagged = !!matterLabels[filter];
+    const relevant = links.filter(({ a, b }) => tagged
+      ? visible.has(a) || visible.has(b)
+      : visible.has(a) && visible.has(b));
     const hubs = items.filter((n) => n.kind === "zigbee" && n.root);
     return `<div class="topCap"><h2>Network overview</h2>${svg("pulse")}</div>
       <div class="topCounts"><div><strong>${items.length}</strong>Senders</div><div><strong>${relevant.length}</strong>Recorded links</div></div>
@@ -1163,16 +1187,17 @@ function createTopology() {
         })
         .join("")}
       <h3>${relevant.length > 8 ? "Latest links" : "Recorded links"}</h3>
+      ${tagged ? "<p>The map shows tagged senders. Links include their untagged neighbours. Focus a sender to see them.</p>" : ""}
       ${
         relevant
           .sort((a, b) => b.at - a.at)
           .slice(0, 8)
-          .map((edge) => linkRow(edge))
+          .map((edge) => linkRow(edge, { visible }))
           .join("") ||
         `<p>${filter === "ble" ? "Observed Bluetooth addresses do not reveal pairings." : "No links recorded between recent senders."}</p>`
       }
       <p>Faster dots mean more activity from the sender they leave over the last minute. Wi-Fi beacons are excluded.</p>
-      <p>Zigbee links stay visible for 24 hours. Only hops observed in the last minute show moving dots. Other radios stay visible for five minutes.</p>`;
+      <p>Zigbee / Thread links stay visible for 24 hours. Only hops observed in the last minute show moving dots. Other radios stay visible for five minutes.</p>`;
   }
 
   // Avoid restarting live animations or replacing focused controls on each tick.
@@ -1186,31 +1211,42 @@ function createTopology() {
     markup.set(el, html);
     if (index >= 0) el.querySelectorAll("button,[tabindex]")[index]?.focus({ preventScroll: true });
   }
+  const query = () => $("topQuery").value.trim().toLowerCase();
+  function matchesQuery(n, q) {
+    return !q || [
+      n.name,
+      n.role,
+      n.network === "Zigbee2MQTT" ? "Z2M" : "",
+      streamer ? "" : n.r.id,
+      wifiCaption(n.r),
+      ...(!streamer && n.radios ? n.radios.flatMap((r) => [r.id, wifiCaption(r)]) : []),
+    ].some((v) => v?.toLowerCase().includes(q));
+  }
   function render() {
-    const q = $("topQuery").value.trim().toLowerCase();
-    const all = [...nodes.values()];
-    const matches = all.filter(
-      (n) =>
-        !q ||
-        [
-          n.name,
-          n.role,
-          n.network === "Zigbee2MQTT" ? "Z2M" : "",
-          streamer ? "" : n.r.id,
-          wifiCaption(n.r),
-          ...(!streamer && n.radios ? n.radios.flatMap((r) => [r.id, wifiCaption(r)]) : []),
-        ].some((v) => v?.toLowerCase().includes(q)),
-    );
+    const q = query();
+    const matches = [...nodes.values()].filter((n) => matchesQuery(n, q));
     const groups = Object.fromEntries(
       kinds.map((k) => [k, cluster(matches.filter((n) => n.kind === k))]),
     );
+    for (const [key, subset] of Object.entries(subsets))
+      groups[key] = groups[subset.kind].filter(subset.matches);
+    // Rebuild parent pointers using only tagged nodes. Pagination must not
+    // pull an untagged AP or relay into a filtered page.
+    if (subsets[filter]) groups[filter] = cluster(groups[filter]);
     const main = networks.flatMap((k) => groups[k]);
     const items = filter ? groups[filter] : main;
+    // A live update can remove a sender or change its name or tags.
+    if ((selected != null || focused) && !items.includes(nodes.get(selected))) {
+      selected = null;
+      focused = false;
+    }
     const current = nodes.get(selected);
     $("wifiView").hidden = (filter && filter !== "wifi") || (focused && current.kind !== "wifi");
     $("topology").classList.toggle("wide", wide && !current);
     const sheets = filter ? pagesOf(items) : [];
     const pages = sheets.length;
+    if (current && pages && !sheets[offset]?.includes(current))
+      offset = sheets.findIndex((sheet) => sheet.includes(current));
     offset = Math.max(0, Math.min(offset, pages - 1));
     $("topPages").hidden = focused || !filter || pages <= 1;
     $("topPage").textContent = offset + 1 + " / " + pages;
@@ -1218,22 +1254,22 @@ function createTopology() {
     $("topNext").disabled = offset + 1 >= pages;
     paint(
       $("topFilters"),
-      ["", ...kinds]
+      ["", "wifi", "zigbee", ...Object.keys(subsets), "ble", "audio"]
         .map(
           (k) =>
-            `<button data-filter="${k}" aria-pressed="${k === filter}" style="--tone:${protocols[k]?.tone || "#fff"}">${protocols[k]?.name || "Networks"}<span>${k ? groups[k].length : main.length}</span></button>`,
+            `<button data-filter="${k}" aria-pressed="${k === filter}" style="--tone:${filters[k]?.tone || "#fff"}">${filters[k]?.name || "Networks"}<span>${k ? groups[k].length : main.length}</span></button>`,
         )
         .join(""),
     );
     drawForest(groups, sheets, current);
     $("topEmpty").hidden = focused || !!items.length;
-    $("topEmpty").textContent = q
+    if (!$("topEmpty").hidden) $("topEmpty").textContent = q
       ? "No matching senders"
       : !now
         ? "Waiting for the first live snapshot…"
         : filter
-          ? "No recent " + protocols[filter].name + " senders"
-          : "Listening for Wi-Fi and Zigbee senders…";
+          ? subsetNotice(filter, observedPans()) || "No recent " + filters[filter].name + " senders"
+          : "Listening for Wi-Fi, Zigbee and Thread senders…";
     paint(panel, current ? detail(current) : overview(items, groups));
     $("topStatus").textContent = frozen
       ? "Paused · " + clock(now)
@@ -1383,14 +1419,13 @@ function createTopology() {
       focused = false;
       fit();
     }
-    if (selected && panel.contains(b) && !focused) {
+    // Focus shows neighbours even when the map search or subset hides them.
+    // Keep each filter that still includes the selected neighbour.
+    if (selected && (focused || panel.contains(b))) {
       folded.delete(n.kind);
-      $("topQuery").value = "";
-      filter = n.kind;
-      fit();
-      offset = pagesOf(cluster([...nodes.values()].filter((v) => v.kind === filter))).findIndex(
-        (sheet) => sheet.includes(n),
-      );
+      if (!matchesQuery(n, query())) $("topQuery").value = "";
+      if (!subsets[filter]?.matches(n) && (filter || !focused)) filter = n.kind;
+      if (!focused) fit();
     }
     panel.scrollTop = 0;
     render();
@@ -1498,12 +1533,17 @@ function createTopology() {
     render();
   }).observe(graph);
   return {
+    reclassify,
+    get senders() {
+      return readings?.senders;
+    },
     get frozen() {
       return frozen;
     },
     leave() {
       frozen = connected = false;
       now = 0;
+      readings = null;
       observed.clear();
       networkAliases.clear();
       nodes.clear();
@@ -1515,8 +1555,9 @@ function createTopology() {
       if (frozen) return;
       if (connected && Math.floor(now / 1000) === Math.floor(data.now / 1000)) return;
       connected = true;
-      snapshot(data);
-      render();
+      now = data.now;
+      readings = { senders: data.senders, audio: data.audio, wifi: resolvedWifiLinks() };
+      reclassify();
     },
     offline() {
       connected = false;

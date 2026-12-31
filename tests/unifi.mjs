@@ -53,7 +53,7 @@ try {
       json: {
         receiver: "A",
         coverage: {},
-        wifi: { coverage: { 12: 400 }, dropped: 0 },
+        wifi: { coverage: { 12: 400 }, dropped: 7 },
         senders,
       },
     }),
@@ -549,6 +549,24 @@ try {
   await p.waitForFunction(() =>
     document.querySelector("#importStatus").textContent.includes("Conflicting"),
   );
+  await p.locator("#ranking .sender").filter({ hasText: "speaker" }).click();
+  await p.check("#matterTag");
+  await p.click("#labelForm .primary");
+  await p.selectOption("#senderGroup", "matterWifi");
+  assert.match(await p.innerText("#senderInfo"), /non-Matter traffic.*Omitted frames · 7/);
+  assert.equal(await p.locator("#ranking .sender").count(), 1);
+  assert(await p.evaluate(() => {
+    const profile = Profiles.load();
+    const [key] = Object.keys(profile.matter);
+    return key.startsWith("client-") && !profile.overrides[key];
+  }), "Tagging a Wi-Fi client keeps its imported name");
+  assert.match(await p.textContent("#matterList"), /speaker · Wi-Fi · /);
+  await p.click("#ranking .sender");
+  await p.uncheck("#matterTag");
+  await p.click("#labelForm .primary");
+  assert.equal(await p.locator("#ranking .sender").count(), 0);
+  assert.equal(await p.evaluate(() => Profiles.load().matter), undefined);
+  await p.selectOption("#senderGroup", "wifi");
   await p.locator("#ranking .sender").filter({ hasText: "speaker" }).click();
   await p.fill("#newName", "My speaker");
   await p.locator("#newName").press("Enter");
