@@ -57,23 +57,34 @@ try {
     await graph.locator(".topVertex").click();
     assert.match(await panel.innerText(), kind === "matterThread" ? /Matter over Thread/ : /Matter over Wi-Fi/);
   }
-  // A focused neighbour can fall outside both the search and the Matter filter.
-  await p.fill("#topQuery", "Matter");
-  await node("Tablet").click();
-  await p.click("#topFocus");
-  await node("Loft AP").click();
-  await p.click("#topFocus");
-  assert.equal(await p.inputValue("#topQuery"), "");
-  assert.equal(await filter("wifi").getAttribute("aria-pressed"), "true");
-  assert.equal(await graph.locator(".chosen").getAttribute("aria-label"), "Loft AP");
+  // A neighbour can fall outside the search, the Matter filter, or both.
+  async function follow(kind, query, from, to, expectedFilter = kind, expectedQuery = "") {
+    await filter(kind).click();
+    await p.fill("#topQuery", query);
+    await node(from).click();
+    await p.click("#topFocus");
+    await node(to).click();
+    await p.click("#topFocus");
+    assert.equal(await p.inputValue("#topQuery"), expectedQuery);
+    assert.equal(await filter(expectedFilter).getAttribute("aria-pressed"), "true");
+    assert.equal(await graph.locator(".chosen").getAttribute("aria-label"), to);
+  }
+  await follow("matterWifi", "Matter", "Tablet", "Loft AP", "wifi");
+  await follow("wifi", "Matter", "Tablet", "Loft AP");
+  await follow("", "Matter", "Tablet", "Loft AP");
+  await follow("thread", "1401", "B420/1401", "B420/1400");
+  await follow("thread", "B420", "B420/1401", "B420/1400", "thread", "B420");
+  await p.fill("#topQuery", "");
 
-  // The demo hop goes from 1401 to 1400. Tag only its destination.
-  await p.evaluate(() => {
-    delete profile.matter["25-B420/1401"];
-    profile.matter["25-B420/1400"] = true;
-  });
+  await p.evaluate(() => { profile.matter["25-B420/1400"] = true; });
   await filter("matterThread").click();
   await node("B420/1400").waitFor();
+  await follow("matterThread", "1401", "B420/1401", "B420/1400");
+
+  // The demo hop goes from 1401 to 1400. Tag only its destination.
+  await p.evaluate(() => { delete profile.matter["25-B420/1401"]; });
+  await filter("matterThread").click();
+  await node("B420/1401").waitFor({ state: "detached" });
   await panel.locator(".topLink").click();
   assert.equal(await filter("matterThread").getAttribute("aria-pressed"), "true");
   assert.equal(await graph.locator(".chosen").getAttribute("aria-label"), "B420/1400");

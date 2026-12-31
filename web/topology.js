@@ -1206,21 +1206,20 @@ function createTopology() {
     markup.set(el, html);
     if (index >= 0) el.querySelectorAll("button,[tabindex]")[index]?.focus({ preventScroll: true });
   }
+  const query = () => $("topQuery").value.trim().toLowerCase();
+  function matchesQuery(n, q) {
+    return !q || [
+      n.name,
+      n.role,
+      n.network === "Zigbee2MQTT" ? "Z2M" : "",
+      streamer ? "" : n.r.id,
+      wifiCaption(n.r),
+      ...(!streamer && n.radios ? n.radios.flatMap((r) => [r.id, wifiCaption(r)]) : []),
+    ].some((v) => v?.toLowerCase().includes(q));
+  }
   function render() {
-    const q = $("topQuery").value.trim().toLowerCase();
-    const all = [...nodes.values()];
-    const matches = all.filter(
-      (n) =>
-        !q ||
-        [
-          n.name,
-          n.role,
-          n.network === "Zigbee2MQTT" ? "Z2M" : "",
-          streamer ? "" : n.r.id,
-          wifiCaption(n.r),
-          ...(!streamer && n.radios ? n.radios.flatMap((r) => [r.id, wifiCaption(r)]) : []),
-        ].some((v) => v?.toLowerCase().includes(q)),
-    );
+    const q = query();
+    const matches = [...nodes.values()].filter((n) => matchesQuery(n, q));
     const groups = Object.fromEntries(
       kinds.map((k) => [k, cluster(matches.filter((n) => n.kind === k))]),
     );
@@ -1236,6 +1235,8 @@ function createTopology() {
     $("topology").classList.toggle("wide", wide && !current);
     const sheets = filter ? pagesOf(items) : [];
     const pages = sheets.length;
+    if (current && pages && !sheets[offset]?.includes(current))
+      offset = sheets.findIndex((sheet) => sheet.includes(current));
     offset = Math.max(0, Math.min(offset, pages - 1));
     $("topPages").hidden = focused || !filter || pages <= 1;
     $("topPage").textContent = offset + 1 + " / " + pages;
@@ -1408,16 +1409,13 @@ function createTopology() {
       focused = false;
       fit();
     }
-    // A tagged device can have an untagged neighbour, such as its AP.
-    // Following that link leaves the subset so the selection stays visible.
-    const leavingSubset = selected && focused && subsets[filter] && !subsets[filter].matches(n);
-    if (leavingSubset || (selected && panel.contains(b) && !focused)) {
+    // Focus shows neighbours even when the map search or subset hides them.
+    // Keep each filter that still includes the selected neighbour.
+    if (selected && (focused || panel.contains(b))) {
       folded.delete(n.kind);
-      $("topQuery").value = "";
-      if (!subsets[filter]?.matches(n)) filter = n.kind;
-      fit();
-      const members = [...nodes.values()].filter((v) => subsets[filter]?.matches(v) ?? v.kind === filter);
-      offset = pagesOf(cluster(members)).findIndex((sheet) => sheet.includes(n));
+      if (!matchesQuery(n, query())) $("topQuery").value = "";
+      if (!subsets[filter]?.matches(n) && (filter || !focused)) filter = n.kind;
+      if (!focused) fit();
     }
     panel.scrollTop = 0;
     render();
