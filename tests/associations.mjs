@@ -272,14 +272,17 @@ try {
   const stamp = await p.evaluate(() => progress.now);
   const checkRefresh = async () => {
     assert(await p.evaluate(async () => {
-      const original = { api, identities, nextIdentityRefresh };
+      const original = { api, identities, nextIdentityRefresh, nextReport };
       const net = saved.Zigbee2MQTT, pan = net.pan;
-      const row = (page === "monitor" ? progress : counts).senders.find((r) => r.id === "BBBB/F002");
+      const view = page;
+      const row = (view === "monitor" ? progress : counts).senders.find((r) => r.id === "BBBB/F002");
       let requests = 0;
       try {
         delete net.pan;
+        nextReport = Infinity;
         for (const failed of [true, false]) {
-          api = async () => {
+          api = async (path, options) => {
+            if (path !== "talkers" || options?.minutes !== 1440) return original.api(path, options);
             requests++;
             if (failed) throw Error("History unavailable");
             return { senders: [] };
@@ -289,18 +292,28 @@ try {
             identities = new Map();
             remember([row]);
             nextIdentityRefresh = 0;
-            await refreshIdentities();
+            const pending = refreshIdentities();
+            changePage("channels");
+            await pending;
+            // History finished elsewhere. The retained evidence must apply
+            // only when its own view is drawn again, before the next poll.
+            changePage(view === "devices" ? "monitor" : "devices");
+            if (!threadSender(row, observedPans())) return false;
+            changePage(view);
+            if (view === "devices") $("senderGroup").dispatchEvent(new Event("change"));
             const sender = describeSender(row, observedPans());
-            if (sender.thread || sender.matter || identities.get(senderKey(row)) !== meta) return false;
+            if (sender.thread || sender.matter || panIdentities().get(senderKey(row)) !== meta) return false;
+            if (document.querySelector(view === "devices" ? "#ranking .sender" : "#liveRows .heard")) return false;
           }
         }
         return requests === 4;
       } finally {
         delete row.meta;
         net.pan = pan;
-        ({ api, identities, nextIdentityRefresh } = original);
+        ({ api, identities, nextIdentityRefresh, nextReport } = original);
+        changePage(view);
       }
-    }), "Cached and failed day reports must retain the visible sender's IEEE evidence");
+    }), "Switching pages during cached or failed day reports must preserve each view's evidence");
   };
   await checkRefresh();
   await p.click("[data-page=devices]");

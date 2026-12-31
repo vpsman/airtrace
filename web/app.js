@@ -805,6 +805,7 @@ function changePage(p) {
   document.title = "Airtrace · " + titles[p];
   if (info) {
     if (p === "monitor" && paused && progress) paintSenders(progress);
+    if (p === "devices" && counts) drawTalkers();
     if (p === "airtime") airtime.draw();
     render();
     if (p === "events") loadEvents(0);
@@ -3907,20 +3908,28 @@ async function refreshIdentities() {
     const history = await api("talkers", { minutes: 1440 });
     remember(history.senders, index);
   } catch {
-    // Do not keep old address assignments indefinitely during an outage.
+    // Discard any partially read report and retry sooner.
     index.clear();
     nextIdentityRefresh = Date.now() + 30000;
   }
-  // Even a successful day report can predate the visible observations.
-  // Retain their evidence on failure too, including a paused Monitor.
-  remember(progress?.senders || [], index);
-  if (page === "devices") remember(counts?.senders || [], index);
+  if (!paused && progress) remember(progress.senders, index);
   identities = index;
   if (page === "devices") {
     if (counts) drawTalkers();
     else showInventory();
   }
   if (page === "monitor" && progress) paintNow();
+}
+// A day report can predate the retained readings, or finish while another
+// page is open. Include those readings at display time without extending
+// their lifetime in the shared index each time history is refreshed.
+function panIdentities() {
+  const rows = page === "devices" ? counts?.senders
+    : page === "monitor" && paused ? progress?.senders : null;
+  if (!rows?.length) return identities;
+  const index = new Map(identities);
+  remember(rows, index);
+  return index;
 }
 // A bridge/devices export has short addresses but usually no PAN. Use a
 // unique network observed for its imported IEEE addresses on this channel.
@@ -3929,6 +3938,7 @@ const zigbeeSources = ["ZHA", "Zigbee2MQTT"];
 const panSources = [...zigbeeSources, "Thread"];
 function observedPans(history) {
   const result = new Map();
+  const index = history?.identities ?? panIdentities();
   const thread = saved.Thread;
   if (thread) result.set("Thread", thread.pan);
   for (const src of zigbeeSources) {
@@ -3952,7 +3962,7 @@ function observedPans(history) {
     if (!known.size && !history) continue;
     const prefix = channel + "-";
     const pans = new Set(), conflicts = new Set();
-    for (const [key, ieee] of history?.identities ?? identities) {
+    for (const [key, ieee] of index) {
       const pan = key.slice(prefix.length, prefix.length + 4);
       if (!key.startsWith(prefix) || pan === "FFFF") continue;
       if (known.has(ieee)) pans.add(pan);
