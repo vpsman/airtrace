@@ -597,6 +597,8 @@ try {
   await node("B420/3060").press("Enter");
   await p.click("#topFocus");
   assert.equal(await graph.locator(".chosen").getAttribute("aria-label"), "B420/3060");
+  assert.equal(await node("B420/305F").count(), 1);
+  assert.equal(await graph.locator(".topEdge.direct").count(), 1);
   assert.equal(await graph.locator(".topVertex").count(), 96);
   assert.equal(await filter("").getAttribute("aria-pressed"), "true");
   await p.evaluate(() => { delete saved.Thread; });

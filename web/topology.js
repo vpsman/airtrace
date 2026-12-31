@@ -949,9 +949,11 @@ function createTopology() {
               ? [...group].sort((a, b) => Number(b.root) - Number(a.root))
               : group
             ).slice(0, limit);
-      // Networks has no pages. Reserve a slot for a neighbour followed in Focus.
-      if (!filter && !focused && current?.kind === k && !visible.includes(current))
-        visible[visible.length - 1] = current;
+      // Networks has no pages. Keep the selection and its visible links when possible.
+      if (!filter && !focused && current?.kind === k && !visible.includes(current)) {
+        const slot = visible.findLastIndex((n) => !related.has(n));
+        visible[slot < 0 ? visible.length - 1 : slot] = current;
+      }
       const w = dual ? (x ? width - x : split) : width;
       const h = portrait
         ? Math.min(
