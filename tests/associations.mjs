@@ -209,6 +209,20 @@ try {
     const row = { channel: 25, id: "4321/F002" };
     return !lookup(row) && lookup({ ...row, meta: "0011223344556603" })?.name === "Hall";
   }), "Only a direct IEEE match can identify a device on a conflicting PAN");
+  assert(await p.evaluate(() => {
+    const row = counts.senders.find((r) => r.id === "4321/F002");
+    const key = senderKey(row);
+    row.meta = "0011223344556603";
+    labels[key] = "Porch";
+    drawTalkers();
+    const linked = lookup(row)?.device?.name === "Hall" &&
+      !lookup({ ...row, meta: null })?.device &&
+      $("inventory").textContent.includes("Porch") && !$("inventory").textContent.includes("Hall");
+    delete labels[key];
+    delete row.meta;
+    drawTalkers();
+    return linked;
+  }), "Renaming a direct IEEE match keeps one inventory entry on a shared PAN");
   await p.fill("#panThread", "0xbbbb");
   await p.click("#panForm button");
   assert.deepEqual(await p.evaluate(() => Profiles.load().networks.Thread), { channel: 25, pan: "BBBB" });
@@ -228,11 +242,16 @@ try {
   assert.match(await p.innerText("#liveRows"), /Thread · Ch 25/);
   await p.click("#liveRows .heard");
   assert(await p.isVisible("#matterShort"));
+  await p.fill("#newName", "Bedroom sensor");
   await p.check("#matterTag");
   await p.click("#labelForm .primary");
   assert.deepEqual(await p.evaluate(() => Profiles.load().matter), { "25-BBBB/F002": true });
   await p.selectOption("#liveGroup", "matterThread");
   assert.equal(await p.locator(".heard").count(), 1);
+  assert.match(await p.textContent("#matterList"), /Bedroom sensor · Thread · Ch 25 · BBBB\/F002/);
+  await p.click("#liveRows .heard");
+  await p.click("#forgetLabel");
+  assert.doesNotMatch(await p.textContent("#matterList"), /Bedroom sensor/);
   await p.selectOption("#liveGroup", "thread");
   // Reclassify the same frozen readings when returning to Monitor.
   await p.evaluate(() => freeze());
@@ -243,7 +262,7 @@ try {
   await p.click("#panForm button");
   assert.equal(await p.evaluate(() => Profiles.load().networks.Thread), undefined);
   await p.click("#matterSettings > summary");
-  assert.match(await p.innerText("#matterList"), /25-BBBB\/F002/);
+  assert.match(await p.innerText("#matterList"), /Thread · Ch 25 · BBBB\/F002/);
   await p.click("#matterList button");
   assert.equal(await p.evaluate(() => Profiles.load().matter), undefined);
   await p.click("[data-page=monitor]");
@@ -339,6 +358,21 @@ try {
     return [grouped, multiple].every((pans) =>
       !threadSender(sender, pans) && pans.get("ZHA") === null && pans.get("Thread") === null);
   }), "Ambiguous Zigbee PANs and grouped rows must preserve positive evidence");
+  assert(await p.evaluate(() => {
+    const row = { channel: 25, id: "ABCD/0001" };
+    profile.matter = { [senderKey(row)]: true };
+    for (const history of [undefined, { identities: new Map() }]) {
+      const index = history?.identities ?? identities;
+      for (const meta of ["0011223344556677", "0011223344556688", "0011223344556677"]) {
+        remember([{ ...row, meta }], index);
+        const sender = describeSender(row, observedPans(history), history);
+        if (sender.thread || sender.matter) return false;
+      }
+    }
+    const merged = { identities: new Map([[senderKey(row), ""]]) };
+    const unrelated = { identities: new Map([["25-DEAD/0001", ""]]) };
+    return !threadSender(row, observedPans(merged)) && threadSender(row, observedPans(unrelated));
+  }), "IEEE conflicts on the saved PAN must not reactivate Thread or Matter tags");
   const offline = await browser.newPage();
   await offline.route("**/api/**", (route) => route.abort());
   await offline.goto(url + "#devices");

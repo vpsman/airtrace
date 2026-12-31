@@ -70,11 +70,12 @@ function updateProfile(patch) {
       "Existing settings could not be loaded. Restore a valid configuration first.",
     );
   const next = { ...profile, ...patch };
+  const clientsChanged = next.networks.UniFi?.devices !== saved.UniFi?.devices;
   if (!demo) Profiles.save(next);
   profile = next;
   saved = profile.networks;
   labels = profile.overrides;
-  if ("matter" in patch) drawMatterTags();
+  if ("matter" in patch || patch.overrides || clientsChanged) drawMatterTags();
   if (patch.networks) refreshOpenAp();
 }
 function reloadClean() {
@@ -3949,12 +3950,15 @@ function observedPans(history) {
       const pan = key.slice(prefix.length, prefix.length + 4);
       if (!key.startsWith(prefix) || pan === "FFFF") continue;
       if (known.has(ieee)) pans.add(pan);
-      if (history && ieee === "") conflicts.add(pan);
+      if (ieee === "") conflicts.add(pan);
     }
-    if ([...pans].some(overlaps)) {
+    // A reused short address collapses to "" even in server summaries.
+    // It can hide a known IEEE, so don't let it re-enable a Thread tag.
+    if ([...pans].some(overlaps) ||
+        (known.size && thread?.channel === channel && conflicts.has(thread.pan))) {
       result.set("Thread", null);
       result.set(src, null);
-    } else if (omitted || [...conflicts].some((pan) => !pans.has(pan))) result.set(src, null);
+    } else if (omitted || (history && [...conflicts].some((pan) => !pans.has(pan)))) result.set(src, null);
     else if (pans.size) result.set(src, pans.size === 1 ? [...pans][0] : null);
   }
   return result;
@@ -3970,7 +3974,7 @@ function threadNotice(pans) {
   if (!saved.Thread) return streamer
     ? "No Thread network saved."
     : "Set the Thread channel and PAN ID in Devices → Known devices → Zigbee and Thread network IDs.";
-  if (!pans.get("Thread")) return "Thread and Zigbee share a network ID on this channel. Check your network settings.";
+  if (!pans.get("Thread")) return "Thread and Zigbee may share a network ID on this channel. Check your network settings.";
   if (!info?.zigbee_channels?.includes(saved.Thread.channel))
     return "Thread channel " + saved.Thread.channel + " is outside the current packet scan.";
   return "";
@@ -4114,7 +4118,7 @@ function associationReason(r, label, history) {
   if (label?.tag === "Label")
     return "Manual label. Remove it to resume automatic matching.";
   if (r.thread) return "Matches the saved Thread channel and PAN ID.";
-  if (onThreadPan(r) && !label?.device) return "Thread and Zigbee share this network ID. Short address matching paused.";
+  if (onThreadPan(r) && !label?.device) return "Thread and Zigbee may share this network ID. Short address matching paused.";
   if (label?.device)
     return (
       label.src +
@@ -4150,10 +4154,9 @@ function lookup(r, pans = observedPans(), history) {
   // Even a conflicting Thread assignment must never borrow an imported
   // Zigbee device name based on a shared short address.
   if (onThreadPan(r)) {
-    if (manual) return { name: manual, tag: "Label" };
-    if (threadSender(r, pans)) return null;
-    const match = automaticMatch(r, pans, history);
-    return match?.tag === "IEEE address" ? match : null;
+    const match = threadSender(r, pans) ? null : automaticMatch(r, pans, history);
+    const exact = match?.tag === "IEEE address" ? match : null;
+    return manual ? { name: manual, tag: "Label", device: exact?.device } : exact;
   }
   if (!manual) return automaticMatch(r, pans, history);
   // A manual name is an override on the same inventory entry. Keep its
@@ -4812,7 +4815,7 @@ function commitNetworks(next) {
     throw Error("Unable to save in this browser.");
   }
   // The profile can be saved before the collector's first status response.
-  if (!info) return;
+  if (!info) return showInventory();
   showDevices();
   drawTalkers();
   showSignals();
@@ -5076,9 +5079,14 @@ function drawMatterTags() {
   if (streamer || demo) return;
   const keys = Object.keys(profile.matter || {});
   $("matterSettings").hidden = !keys.length;
-  $("matterList").innerHTML = keys.map(key =>
-    `<div>${esc(key)} <button type="button" data-untag="${esc(key)}">Remove tag</button></div>`
-  ).join("");
+  $("matterList").innerHTML = keys.map((key) => {
+    const [prefix, address] = key.split("-");
+    const wifi = prefix === "client";
+    const name = labels[key] || (wifi && UniFi.find(saved.UniFi?.devices, key)?.name);
+    const transport = wifi ? "Wi-Fi" : "Thread · Ch " + esc(prefix);
+    return `<div>${name ? `<b>${esc(name)}</b> · ` : ""}${transport} · ${esc(address)}
+      <button type="button" data-untag="${esc(key)}">Remove tag</button></div>`;
+  }).join("");
 }
 $("matterList").onclick = (event) => {
   const key = event.target.dataset.untag;
@@ -5209,12 +5217,17 @@ function showInventory() {
     );
   const names = new Map(),
     pans = observedPans();
+  // A saved label key has no IEEE field. Use the current sender's direct
+  // evidence when linking the override to an imported device on a shared PAN.
+  const shared = new Map();
+  for (const row of counts?.senders || [])
+    if (row.meta && onThreadPan(row)) shared.set(senderKey(row), row);
   for (const [key, name] of Object.entries(labels)) {
     const [channel, id] = key.split("-");
     const r = ["ap", "client"].includes(channel)
       ? { wifi: channel, id, channel: 0 }
       : channel === "classic" ? { band: "classic", channel: 0, id } : { channel: Number(channel), id };
-    const device = lookup(r, pans)?.device;
+    const device = lookup(shared.get(key) || r, pans)?.device;
     if (device) names.set(device, name);
     else
       devices.push({

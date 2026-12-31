@@ -560,6 +560,7 @@ try {
     const [key] = Object.keys(profile.matter);
     return key.startsWith("client-") && !profile.overrides[key];
   }), "Tagging a Wi-Fi client keeps its imported name");
+  assert.match(await p.textContent("#matterList"), /speaker · Wi-Fi · /);
   await p.click("#ranking .sender");
   await p.uncheck("#matterTag");
   await p.click("#labelForm .primary");
