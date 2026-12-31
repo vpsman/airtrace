@@ -74,6 +74,7 @@ function updateProfile(patch) {
   profile = next;
   saved = profile.networks;
   labels = profile.overrides;
+  if ("matter" in patch) drawMatterTags();
   if (patch.networks) refreshOpenAp();
 }
 function reloadClean() {
@@ -448,6 +449,7 @@ window.addEventListener("storage", (e) => {
   saved = profile.networks;
   labels = profile.overrides;
   if ($("panSettings").open && !streamer) loadPanFields(true);
+  drawMatterTags();
   if (groupsChanged) {
     syncApGroups();
     drawGroupEditor();
@@ -1538,6 +1540,7 @@ const wifiFilters = [
   "wifi",
   "wifiData",
   "wifiLinked",
+  "matterWifi",
   "ap",
   "client",
 ];
@@ -3335,6 +3338,7 @@ function draw(liveOnly = false) {
         pin = pin === null ? target : null;
         draw();
       }
+      $("mapChannel").value = "";
       $("freq").value = mhz(target);
     };
   }
@@ -3528,16 +3532,21 @@ $("summary").onclick =
       const v = +target.dataset.fc;
       range.value = target.dataset.range || "0";
       pin = num(v);
+      $("mapChannel").value = "";
       $("freq").value = v;
       changePage("monitor");
       scrollTo(0, 0);
     };
 function eventHTML(e) {
-  const mesh = channelPlans.zigbee.find(([, fc]) => {
-    const [lo, hi] = windowBins(fc, 2);
+  const overlaps = (band, width) => channelPlans[band].filter(([, fc]) => {
+    const [lo, hi] = windowBins(fc, width);
     return e.peak >= lo && e.peak < hi;
-  });
-  return `<button class="event" data-time="${e.t}" data-rx="${e.rx}" data-peak="${e.peak}"><span class="stripe" style="--c:${colors[e.rx]}"></span><div><b>${mhz(e.peak)} MHz</b>${mesh ? `<small>In Zigbee / Thread channel ${mesh[0]}</small>` : ""}
+  }).map(([ch]) => ch);
+  const mesh = overlaps("zigbee", 2);
+  const wifi = overlaps("wifi", wifiWidth);
+  const channels = [mesh.length && "Zigbee / Thread channel " + mesh[0],
+    wifi.length && "Wi-Fi Ch " + wifi.join(", ")].filter(Boolean).join(" · ");
+  return `<button class="event" data-time="${e.t}" data-rx="${e.rx}" data-peak="${e.peak}"><span class="stripe" style="--c:${colors[e.rx]}"></span><div><b>${mhz(e.peak)} MHz</b>${channels ? `<small>In ${channels}</small>` : ""}
  <small>${name(e.rx)} · ${dateTime(e.t)}</small></div>${page === "events" ? `<small>${((e.hi - e.lo + 1) / 20).toFixed(2)} MHz wide</small>` : ""}<em>+${e.db} dB</em><i>${svg("arrow")}</i></button>`;
 }
 let eventSeq = 0;
@@ -3598,6 +3607,7 @@ document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-time]");
   if (!b) return;
   pin = +b.dataset.peak;
+  $("mapChannel").value = "";
   $("freq").value = mhz(pin);
   $("range").value = 0;
   changePage("monitor");
@@ -3711,13 +3721,14 @@ $("resetMap").onclick = () => {
   initMap();
   mapData();
 };
-const mapCentres = new Set();
+
 for (const band of ["wifi", "zigbee"]) {
   const group = document.createElement("optgroup");
   group.label = channelNames[band];
   for (const [ch, fc] of channelPlans[band]) {
-    mapCentres.add(fc);
-    group.append(new Option(`${group.label} ${ch} · ${fc} MHz`, fc));
+    const option = new Option(`${group.label} ${ch} · ${fc} MHz`, fc);
+    option.dataset.band = band;
+    group.append(option);
     if (band === "zigbee") $("channelThread").add(new Option("Ch " + ch, ch));
   }
   $("mapChannel").append(group);
@@ -3730,7 +3741,10 @@ function mapData() {
   const f = cur(),
     v = +$("freq").value,
     k = num(v);
-  $("mapChannel").value = mapCentres.has(v) ? v : "";
+  const band = $("mapChannel").selectedOptions[0]?.dataset.band;
+  const [lo, hi] = band
+    ? windowBins(v, band === "wifi" ? wifiWidth : 2)
+    : [Math.max(0, k - 2), k + 3];
   $("heat").style.background = "none";
   if (!f || !Number.isFinite(v) || v < 2400 || v >= 2483.5) {
     $("area").textContent = f
@@ -3742,7 +3756,7 @@ function mapData() {
     .map((p, i) => {
       const r = f.rows[i];
       if (!r) return null;
-      const db = Math.max(...r.bins.slice(Math.max(0, k - 2), k + 3)) - r.floor;
+      const db = Math.max(...r.bins.slice(lo, hi)) - r.floor;
       return { i, p, db };
     })
     .filter(Boolean)
@@ -3773,7 +3787,10 @@ function mapData() {
       )
       .join("");
 }
-$("freq").oninput = mapData;
+$("freq").oninput = () => {
+  $("mapChannel").value = "";
+  mapData();
+};
 $("strongest").onclick = () => {
   let max = -Infinity,
     k;
@@ -3786,6 +3803,7 @@ $("strongest").onclick = () => {
     }),
   );
   if (k != null) {
+    $("mapChannel").value = "";
     $("freq").value = mhz(k);
     mapData();
   }
@@ -4426,13 +4444,15 @@ function drawTalkers() {
     const coverage = Object.entries(d.wifi.coverage)
       .map(([ch, ms]) => "Ch " + ch + " · " + seconds(ms))
       .join(" / ");
-    $("senderInfo").textContent = coverage
+    const timing = coverage
       ? "Wi-Fi listening time · " +
         coverage +
         (dataOnly
           ? ". Rates and counts exclude beacons. Last seen and windows include all frames."
           : ". Rates include beacons and retries.")
       : "Waiting for Wi-Fi samples.";
+    if (chosen === "matterWifi") $("senderInfo").textContent += " " + timing;
+    else $("senderInfo").textContent = timing;
     if (d.wifi.dropped)
       $("senderInfo").textContent += " Omitted frames · " + d.wifi.dropped;
   }
@@ -4569,6 +4589,7 @@ function openSender(r, history) {
   $("matterLabel").textContent = r.wifi === "client" ? matterLabels.matterWifi
     : sender.thread ? matterLabels.matterThread : "Matter over Thread (inactive network match)";
   $("matterTag").checked = $("matterTag").defaultChecked = tagged;
+  $("matterShort").hidden = !sender.thread || !/\/[0-9A-F]{4}$/.test(r.id);
   $("newName").value = $("newName").defaultValue = label?.name || "";
   $("forgetLabel").disabled = !labels[key];
   $("labelSender").showModal();
@@ -4577,10 +4598,10 @@ function openSender(r, history) {
     $("labelSender").scrollTop = 0;
   } else $("newName").select();
 }
-function storeLabel(name, saveTag = false) {
+function storeLabel(name) {
   const patch = {};
   const tag = $("matterTag");
-  if (saveTag && !$("matterField").hidden && tag.checked !== tag.defaultChecked) {
+  if (!$("matterField").hidden && tag.checked !== tag.defaultChecked) {
     const matter = { ...profile.matter };
     if (tag.checked) matter[selectedSender] = true;
     else delete matter[selectedSender];
@@ -4609,7 +4630,7 @@ function storeLabel(name, saveTag = false) {
 }
 $("labelForm").onsubmit = (e) => {
   e.preventDefault();
-  storeLabel($("newName").value.trim(), true);
+  storeLabel($("newName").value.trim());
 };
 $("cancelLabel").onclick = () => $("labelSender").close();
 $("forgetLabel").onclick = () => storeLabel("");
@@ -5031,6 +5052,28 @@ $("wifiDownload").onclick = () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
+function drawMatterTags() {
+  if (streamer || demo) return;
+  const keys = Object.keys(profile.matter || {});
+  $("matterSettings").hidden = !keys.length;
+  $("matterList").innerHTML = keys.map(key =>
+    `<div>${esc(key)} <button type="button" data-untag="${esc(key)}">Remove tag</button></div>`
+  ).join("");
+}
+$("matterList").onclick = (event) => {
+  const key = event.target.dataset.untag;
+  if (streamer || demo || !key || !profile.matter?.[key]) return;
+  const matter = { ...profile.matter };
+  delete matter[key];
+  try {
+    updateProfile({ matter: Object.keys(matter).length ? matter : undefined });
+  } catch {
+    $("importStatus").textContent = "Could not remove tag. Check browser storage.";
+    return;
+  }
+  drawTalkers();
+};
+drawMatterTags();
 function loadPanFields(preserveEdits = false) {
   const channel = $("channelThread");
   for (const src of panSources) {

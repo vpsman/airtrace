@@ -53,7 +53,7 @@ try {
       json: {
         receiver: "A",
         coverage: {},
-        wifi: { coverage: { 12: 400 }, dropped: 0 },
+        wifi: { coverage: { 12: 400 }, dropped: 7 },
         senders,
       },
     }),
@@ -553,6 +553,7 @@ try {
   await p.check("#matterTag");
   await p.click("#labelForm .primary");
   await p.selectOption("#senderGroup", "matterWifi");
+  assert.match(await p.innerText("#senderInfo"), /non-Matter traffic.*Omitted frames · 7/);
   assert.equal(await p.locator("#ranking .sender").count(), 1);
   assert(await p.evaluate(() => {
     const profile = Profiles.load();

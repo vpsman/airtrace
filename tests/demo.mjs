@@ -214,6 +214,7 @@ try {
     await p.click("[data-page=events]");
     await p.waitForSelector("#eventList .event");
     assert.match(await p.innerText("#eventList"), /In Zigbee \/ Thread channel 25/);
+    assert.match(await p.innerText("#eventList"), /Wi-Fi Ch /);
     const event = p.locator("#eventList .event").nth(2);
     const when = await event.getAttribute("data-time");
     await p.click(`#eventList [data-time="${when}"]`);

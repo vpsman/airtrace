@@ -52,6 +52,8 @@ try {
   for (const kind of ["matterThread", "matterWifi"]) {
     await filter(kind).click();
     assert.equal(await graph.locator(".topVertex").count(), 1);
+    assert.equal(await panel.locator(".topCounts strong").nth(1).textContent(), "1");
+    assert.match(await panel.innerText(), /untagged neighbours/);
     await graph.locator(".topVertex").click();
     assert.match(await panel.innerText(), kind === "matterThread" ? /Matter over Thread/ : /Matter over Wi-Fi/);
   }

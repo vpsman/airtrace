@@ -223,6 +223,7 @@ try {
   assert.equal(await p.locator(".heard").count(), 1);
   assert.match(await p.innerText("#liveRows"), /Thread · Ch 25/);
   await p.click("#liveRows .heard");
+  assert(await p.isVisible("#matterShort"));
   await p.check("#matterTag");
   await p.click("#labelForm .primary");
   assert.deepEqual(await p.evaluate(() => Profiles.load().matter), { "25-BBBB/F002": true });
@@ -237,6 +238,10 @@ try {
   await p.selectOption("#channelThread", "");
   await p.click("#panForm button");
   assert.equal(await p.evaluate(() => Profiles.load().networks.Thread), undefined);
+  await p.click("#matterSettings > summary");
+  assert.match(await p.innerText("#matterList"), /25-BBBB\/F002/);
+  await p.click("#matterList button");
+  assert.equal(await p.evaluate(() => Profiles.load().matter), undefined);
   await p.click("[data-page=monitor]");
   assert.equal(await p.evaluate(() => progress.now), stamp);
   assert.equal(await p.locator(".heard").count(), 0);

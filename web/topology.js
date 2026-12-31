@@ -1152,7 +1152,10 @@ function createTopology() {
   }
   function overview(items, groups) {
     const visible = new Set(items);
-    const relevant = links.filter(({ a, b }) => visible.has(a) && visible.has(b));
+    const tagged = !!matterLabels[filter];
+    const relevant = links.filter(({ a, b }) => tagged
+      ? visible.has(a) || visible.has(b)
+      : visible.has(a) && visible.has(b));
     const hubs = items.filter((n) => n.kind === "zigbee" && n.root);
     return `<div class="topCap"><h2>Network overview</h2>${svg("pulse")}</div>
       <div class="topCounts"><div><strong>${items.length}</strong>Senders</div><div><strong>${relevant.length}</strong>Recorded links</div></div>
@@ -1177,6 +1180,7 @@ function createTopology() {
         })
         .join("")}
       <h3>${relevant.length > 8 ? "Latest links" : "Recorded links"}</h3>
+      ${tagged ? "<p>The map shows tagged senders. Links include their untagged neighbours. Focus a sender to see them.</p>" : ""}
       ${
         relevant
           .sort((a, b) => b.at - a.at)
@@ -1222,7 +1226,7 @@ function createTopology() {
       groups[key] = groups[subset.kind].filter(subset.matches);
     // Rebuild parent pointers using only tagged nodes. Pagination must not
     // pull an untagged AP or relay into a filtered page.
-    if (matterLabels[filter]) groups[filter] = cluster(groups[filter]);
+    if (subsets[filter]) groups[filter] = cluster(groups[filter]);
     const main = networks.flatMap((k) => groups[k]);
     const items = filter ? groups[filter] : main;
     const current = nodes.get(selected);

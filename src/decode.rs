@@ -34,25 +34,31 @@ fn mac(d: &[u8]) -> Option<Address> {
         return None;
     }
     let f = u16::from_le_bytes([d[0], d[1]]);
-    // Legacy frame versions with an explicit PAN and sender. Ignore ACKs,
-    // sequence-suppressed frames and newer PAN compression conventions.
-    if f & 0x3100 != 0 || !matches!(f & 7, 0 | 1 | 3) {
+    let version = (f >> 12) & 3;
+    if version == 3 || (version < 2 && f & 0x0300 != 0) || !matches!(f & 7, 0 | 1 | 3) {
         return None;
     }
-    let mut i = 3;
+    // 2015 can omit the sequence number. With two extended addresses it
+    // carries either just the destination PAN or no PAN. Skip both layouts
+    // rather than attributing a sender to an uncertain network.
+    let start = if f & 0x0100 == 0 { 3 } else { 2 };
     let dest = (f >> 10) & 3;
-    i += match dest {
-        0 => 0,
-        2 => 4,
-        3 => 10,
-        _ => return None,
-    };
+    if version == 2 && dest == 3 && f >> 14 == 3 {
+        return None;
+    }
+    let mut i = start
+        + match dest {
+            0 => 0,
+            2 => 4,
+            3 => 10,
+            _ => return None,
+        };
     let word = |p: usize| -> Option<u16> { Some(u16::from_le_bytes([*d.get(p)?, *d.get(p + 1)?])) };
     let pan = if f & 64 != 0 {
         if dest == 0 {
             return None;
         };
-        word(3)?
+        word(start)?
     } else {
         i += 2;
         word(i - 2)?
@@ -68,8 +74,8 @@ fn mac(d: &[u8]) -> Option<Address> {
             };
             // A unicast MAC destination is evidence of a single attempted
             // hop, not necessarily the final network-layer recipient.
-            let peer = if f & 7 == 1 && dest == 2 && pan != 0xffff && word(3)? == pan {
-                let dst = word(5)?;
+            let peer = if f & 7 == 1 && dest == 2 && pan != 0xffff && word(start)? == pan {
+                let dst = word(start + 2)?;
                 (dst < 0xfffe && dst != src).then_some(dst)
             } else {
                 None
@@ -344,6 +350,38 @@ mod tests {
             *b ^= 1
         }
         assert!(scan(2402, &bytes(&stream)).is_empty());
+    }
+    #[test]
+    fn thread_mac_headers_keep_the_sender_and_hop() {
+        let decode = |fcf: u16, fields: &[u8]| {
+            let mut frame = fcf.to_le_bytes().to_vec();
+            frame.extend(fields);
+            // Security control, counter, key index, opaque data and MIC.
+            frame.extend([0x0d, 1, 0, 0, 0, 1, 0x42, 1, 2, 3, 4]);
+            frame.extend(crc16(&frame).to_le_bytes());
+            mac(&frame)
+        };
+        let fields = [17, 0xcd, 0xab, 7, 0, 0x34, 0x12];
+        for fcf in [0x9869, 0xa869] {
+            assert_eq!(
+                decode(fcf, &fields),
+                Some(("ABCD/1234".into(), None, Some(7)))
+            );
+        }
+        assert_eq!(
+            decode(0xa969, &fields[1..]),
+            Some(("ABCD/1234".into(), None, Some(7)))
+        );
+        assert_eq!(
+            decode(0x986b, &fields),
+            Some(("ABCD/1234".into(), None, None))
+        );
+        assert_eq!(decode(0x9909, &fields), None); // no sequence suppression in 2006
+        assert_eq!(decode(0xb869, &fields), None); // reserved version
+        assert_eq!(decode(0xa049, &fields), None); // no PAN
+        for fcf in [0xec09, 0xec49] {
+            assert_eq!(decode(fcf, &[0; 20]), None); // no usable source PAN
+        }
     }
     #[test]
     fn only_same_pan_unicast_data_identifies_a_peer() {
