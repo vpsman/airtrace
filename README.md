@@ -30,11 +30,13 @@ If Airtrace is already running, [open its demo](http://127.0.0.1:8787/?demo) and
 | --- | --- |
 | Monitor | Compare receivers on the same frequency scale. A moving edge separates fresh samples from the previous sweep. |
 | [Airtime](docs/guide.md#airtime-leaders) | Find the largest share of observed airtime, compare senders over days or weeks and expand a Wi-Fi AP to rank tracked client uploads. |
-| [Topology](https://vpsman.github.io/airtrace/#topology) | Explore recent Wi-Fi client links and Zigbee radio hops, inspect Bluetooth Classic and LE senders and check the wireless audio link. |
+| [Topology](https://vpsman.github.io/airtrace/#topology) | Explore recent Wi-Fi client links and Zigbee or Thread radio hops, inspect Bluetooth Classic and LE senders and check the wireless audio link. |
 | Channels | Compare energy across Wi-Fi, Zigbee, Thread and Bluetooth channels. Check [Bluetooth Classic and LE sampling](docs/guide.md#bluetooth-classic-and-le) separately from energy. |
 | Events | Inspect new peaks in context and export the displayed events as CSV. |
 | Location | Place receivers on a floor plan and compare relative signal levels at a selected frequency. |
 | Devices | With compatible firmware, compare sampled sender counts and match addresses to local device names. |
+
+**[Find your Thread network](docs/guide.md#thread)** by saving its channel and PAN ID under **Devices → Known devices → Zigbee and Thread network IDs**. The dashboard uses existing 802.15.4 samples, so this adds no listening time.
 
 For example, if a Zigbee sensor drops out every evening, select its channel and check the waterfall around a dropout. Compare the same frequency at a second receiver. If one area consistently shows a stronger signal, move a receiver closer and repeat the measurement with a suspected source switched off.
 

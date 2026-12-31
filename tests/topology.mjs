@@ -19,29 +19,36 @@ try {
   const view = (k) => p.locator(`#wifiView [data-view="${k}"]`);
   await p.goto(url + "?demo#topology");
   await node("Desk lamp").waitFor();
-  assert.equal(await links.count(), 7);
-  assert.equal(await graph.locator("[data-node]").count(), 11);
-  assert.equal(await graph.locator(".topVertex").count(), 11);
+  assert.equal(await links.count(), 8);
+  assert.equal(await graph.locator("[data-node]").count(), 13);
+  assert.equal(await graph.locator(".topVertex").count(), 13);
   assert.equal(await graph.locator(".root").count(), 4);
   assert.equal(await graph.locator(".root[aria-label='Home hub']").count(), 1);
   assert.match(await panel.locator(".topHub").innerText(), /Zigbee2MQTT · Ch 15/);
   assert.match(await node("Home hub").locator("text").first().textContent(), /Zigbee2MQTT|Z2M/);
   assert.equal(await p.evaluate(() => window.scrollY), 0);
   assert.equal(await p.isVisible("#history"), false);
-  assert.equal(await graph.locator(".hopRing").count(), 2);
+  assert.equal(await graph.locator(".hopRing").count(), 3);
   assert.equal(await graph.locator(".laneDivider").count(), 3);
   await node("Desk lamp").press("Enter");
   assert.equal(await graph.locator(".topEdge.direct").count(), 2);
-  assert.equal(await graph.locator(".topVertex.dim").count(), 8);
+  assert.equal(await graph.locator(".topVertex.dim").count(), 10);
   await p.click("#topFocus");
   assert.equal(await graph.locator("[data-node]").count(), 3);
   assert.equal(await graph.locator(".centre.chosen").count(), 1);
   await p.keyboard.press("Escape");
-  assert.equal(await graph.locator("[data-node]").count(), 11);
+  assert.equal(await graph.locator("[data-node]").count(), 13);
   assert.match(await panel.innerText(), /Home hub/);
   assert.match(await panel.innerText(), /Kitchen sensor/);
   assert.match(await panel.innerText(), /Unicast frame/);
   await p.click("#topClose");
+  await filter("thread").click();
+  assert.equal(await graph.locator(".topVertex").count(), 2);
+  assert.equal(await links.count(), 1);
+  assert.equal(await graph.locator(".root").count(), 0);
+  await p.fill("#topQuery", "Desk lamp");
+  assert(await p.isVisible("#topEmpty"));
+  await p.fill("#topQuery", "");
   await filter("wifi").click();
   assert.equal(await links.count(), 4);
   assert.equal(await view("hybrid").getAttribute("aria-pressed"), "true");
@@ -172,7 +179,7 @@ try {
   await node("Desk lamp").click();
   assert.doesNotMatch(
     await p.innerHTML("#topology"),
-    /02:00:|DE:00:|A132|CAFE|Garden Wi-Fi|Workshop|Kitchen speaker|8273/,
+    /02:00:|DE:00:|A132|B420|CAFE|Garden Wi-Fi|Workshop|Kitchen speaker|8273/,
   );
   await filter("wifi").click();
   assert.equal(await links.count(), 4);

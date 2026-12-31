@@ -212,7 +212,7 @@ pub fn report(frames: &[Frame], cfg: &Config) -> Value {
             let why = if !track.audio.is_empty() {
                 "Near an active wireless-audio hop during one or more observations"
             } else if distance(h, 80) < 6 {
-                "Shared spectrum · Zigbee 26 and BLE advertising 39"
+                "Shared spectrum · Zigbee / Thread 26 and BLE advertising 39"
             } else if track.pulses.is_empty() {
                 "Spectral peak without a matching burst pattern"
             } else {

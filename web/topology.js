@@ -4,12 +4,15 @@
 function createTopology() {
   const protocols = {
     wifi: { name: "Wi-Fi", icon: "wifi", tone: "#53e4c3" },
-    zigbee: { name: "Zigbee", icon: "mesh", tone: "#ff6865" },
+    zigbee: { name: channelNames.zigbee, icon: "mesh", tone: "#ff6865" },
     ble: { name: "Bluetooth", icon: "bluetooth", tone: "#8abaff" },
     audio: { name: "Wireless audio", icon: "audio", tone: "#c4a5ff" },
   };
   const kinds = Object.keys(protocols);
   const networks = ["wifi", "zigbee"];
+  // Thread is a filtered view of the same mesh nodes, never another
+  // family in the overview, activity charts or link counts.
+  const filters = { ...protocols, thread: { ...protocols.zigbee, name: "Thread" } };
   // Bound the SVG and its animated edges on very busy sites.
   const pageSize = 96;
   let limit = pageSize,
@@ -81,6 +84,7 @@ function createTopology() {
     const owners = new Map();
     const senders = new Map(data.senders.map((r) => [senderKey(r), r]));
     for (const [source, pan] of pans) {
+      if (source === "Thread") continue;
       const channel = networkChannel(source);
       if (!pan || !channel) continue;
       const hub = { channel, id: pan + "/0000", mhz: center(channel), count: 0, last: null };
@@ -91,7 +95,8 @@ function createTopology() {
     for (const r of senders.values()) {
       const kind = r.wifi ? "wifi" : r.channel ? "zigbee" : "ble";
       const match = lookup(r, pans);
-      const coordinator = kind === "zigbee" && r.id.endsWith("/0000") && !r.id.startsWith("FFFF/");
+      const thread = threadSender(r, pans);
+      const coordinator = kind === "zigbee" && !onThreadPan(r) && r.id.endsWith("/0000") && !r.id.startsWith("FFFF/");
       const label = coordinator && match?.tag === "Possible match" ? null : match;
       const network = owners.get(senderKey(r));
       const name = streamer
@@ -111,11 +116,12 @@ function createTopology() {
             ? network + " coordinator"
             : "Likely Zigbee coordinator"
           : r.channel
-            ? "Zigbee / 802.15.4"
+            ? (thread ? "Thread · saved PAN" : "802.15.4 sender")
             : r.band === "classic" ? "Bluetooth Classic sender" : "BLE sender";
       next.set(senderKey(r), {
         r,
         kind,
+        thread,
         name,
         apName: r.wifi === "ap" ? label?.name?.trim() : undefined,
         link: r.wifi === "client" ? wifi?.[r.id] : undefined,
@@ -223,7 +229,7 @@ function createTopology() {
       const neighbour = ({ a, b }) => (n === a ? b : a);
       n.peers.sort((a, b) => neighbour(a).index - neighbour(b).index);
     }
-    if (!nodes.has(selected)) {
+    if (!nodes.has(selected) || (filter === "thread" && !nodes.get(selected).thread)) {
       selected = null;
       focused = false;
     }
@@ -910,7 +916,7 @@ function createTopology() {
         ? Math.min(graph.clientWidth / width, fluid ? graph.clientHeight / 606 : Infinity)
         : 1) * zoom;
     const families = focused
-      ? [current.kind]
+      ? [filter === "thread" ? filter : current.kind]
       : (filter ? [filter] : networks).filter((k) => groups[k].length);
     const related = new Set(current?.peers.flatMap((e) => [e.a, e.b]));
     const shown = new Map();
@@ -928,9 +934,9 @@ function createTopology() {
     const split = Math.round(
       width * Math.max(0.38, Math.min(0.62, Math.round((20 * ratio) / (ratio + 1)) / 20)),
     );
-    for (const k of families) {
-      const group = groups[k],
-        p = protocols[k];
+    for (const family of families) {
+      const k = family === "thread" ? "zigbee" : family;
+      const group = groups[family], p = filters[family];
       const visible = focused
         ? [current, ...current.peers.map(({ a, b }) => (a === current ? b : a))].slice(0, limit)
         : filter
@@ -954,7 +960,7 @@ function createTopology() {
           : group.length + " sender" + (group.length === 1 ? "" : "s");
       titles += `<g class="topSection" style="color:${p.tone}" transform="translate(${x + 26} ${y + 25})">
           ${glyph(p.icon, 18)}<text x="18" y="5">${p.name}</text>
-          <path d="M${k === "audio" ? 135 : k === "ble" ? 102 : 83} 0 H${w - (focused ? 205 : 146)}" stroke="currentColor" opacity=".21"/>
+          <path d="M${family === "audio" || family === "zigbee" ? 135 : k === "ble" ? 102 : 83} 0 H${w - (focused ? 205 : 146)}" stroke="currentColor" opacity=".21"/>
           <g ${more ? `role="button" tabindex="0" data-filter="${k}" aria-label="${label}"` : ""}>
             <text class="topCount" x="${w - 50}" y="4">${label}</text>
           </g>
@@ -1172,7 +1178,7 @@ function createTopology() {
         `<p>${filter === "ble" ? "Observed Bluetooth addresses do not reveal pairings." : "No links recorded between recent senders."}</p>`
       }
       <p>Faster dots mean more activity from the sender they leave over the last minute. Wi-Fi beacons are excluded.</p>
-      <p>Zigbee links stay visible for 24 hours. Only hops observed in the last minute show moving dots. Other radios stay visible for five minutes.</p>`;
+      <p>Zigbee / Thread links stay visible for 24 hours. Only hops observed in the last minute show moving dots. Other radios stay visible for five minutes.</p>`;
   }
 
   // Avoid restarting live animations or replacing focused controls on each tick.
@@ -1204,6 +1210,7 @@ function createTopology() {
     const groups = Object.fromEntries(
       kinds.map((k) => [k, cluster(matches.filter((n) => n.kind === k))]),
     );
+    groups.thread = groups.zigbee.filter((n) => n.thread);
     const main = networks.flatMap((k) => groups[k]);
     const items = filter ? groups[filter] : main;
     const current = nodes.get(selected);
@@ -1218,22 +1225,22 @@ function createTopology() {
     $("topNext").disabled = offset + 1 >= pages;
     paint(
       $("topFilters"),
-      ["", ...kinds]
+      ["", "wifi", "zigbee", "thread", "ble", "audio"]
         .map(
           (k) =>
-            `<button data-filter="${k}" aria-pressed="${k === filter}" style="--tone:${protocols[k]?.tone || "#fff"}">${protocols[k]?.name || "Networks"}<span>${k ? groups[k].length : main.length}</span></button>`,
+            `<button data-filter="${k}" aria-pressed="${k === filter}" style="--tone:${filters[k]?.tone || "#fff"}">${filters[k]?.name || "Networks"}<span>${k ? groups[k].length : main.length}</span></button>`,
         )
         .join(""),
     );
     drawForest(groups, sheets, current);
     $("topEmpty").hidden = focused || !!items.length;
-    $("topEmpty").textContent = q
+    if (!$("topEmpty").hidden) $("topEmpty").textContent = q
       ? "No matching senders"
       : !now
         ? "Waiting for the first live snapshot…"
         : filter
-          ? "No recent " + protocols[filter].name + " senders"
-          : "Listening for Wi-Fi and Zigbee senders…";
+          ? (filter === "thread" && threadNotice(observedPans())) || "No recent " + filters[filter].name + " senders"
+          : "Listening for Wi-Fi, Zigbee and Thread senders…";
     paint(panel, current ? detail(current) : overview(items, groups));
     $("topStatus").textContent = frozen
       ? "Paused · " + clock(now)
@@ -1386,11 +1393,10 @@ function createTopology() {
     if (selected && panel.contains(b) && !focused) {
       folded.delete(n.kind);
       $("topQuery").value = "";
-      filter = n.kind;
+      if (filter !== "thread" || !n.thread) filter = n.kind;
       fit();
-      offset = pagesOf(cluster([...nodes.values()].filter((v) => v.kind === filter))).findIndex(
-        (sheet) => sheet.includes(n),
-      );
+      const members = [...nodes.values()].filter((v) => filter === "thread" ? v.thread : v.kind === filter);
+      offset = pagesOf(cluster(members)).findIndex((sheet) => sheet.includes(n));
     }
     panel.scrollTop = 0;
     render();

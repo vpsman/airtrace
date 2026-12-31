@@ -92,9 +92,15 @@ const Profiles = (() => {
       ids.add(id);
       names.add(name.toLowerCase());
     }
-    fields(p.networks, sources);
+    fields(p.networks, [...sources, "Thread"]);
     for (const [src, net] of Object.entries(p.networks)) {
       if (net === null) continue;
+      if (src === "Thread") {
+        fields(net, ["channel", "pan"]);
+        check(Number.isInteger(net.channel) && net.channel >= 11 && net.channel <= 26);
+        check(short(net.pan) && net.pan !== "FFFF");
+        continue;
+      }
       if (src === "UniFi") {
         fields(net, ["devices", "links"]);
         if (net.links !== undefined) {

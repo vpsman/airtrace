@@ -87,7 +87,7 @@ try {
       });
     });
     await p.click("#pause");
-    for (const group of ["ble", "classic", "wifi", "audio", "zigbee", "matched", "wifiLinked"]) {
+    for (const group of ["ble", "classic", "wifi", "audio", "zigbee", "thread", "matched", "wifiLinked"]) {
       await p.selectOption("#liveGroup", group);
       assert(await p.isVisible("#liveRows .heard"), group);
     }
@@ -207,13 +207,23 @@ try {
     assert(await p.isHidden("#roamPanel"));
     await p.click("[data-page=events]");
     await p.waitForSelector("#eventList .event");
+    assert.match(await p.innerText("#eventList"), /In Zigbee \/ Thread channel 25/);
     const event = p.locator("#eventList .event").nth(2);
     const when = await event.getAttribute("data-time");
     await p.click(`#eventList [data-time="${when}"]`);
     await p.waitForFunction((t) => paused && cur().t === +t, when);
     await p.click("[data-page=map]");
     assert.match(await p.innerText("#area"), /dB above floor/);
+    await p.selectOption("#mapChannel", "2475");
+    assert.equal(await p.inputValue("#freq"), "2475");
+    await p.fill("#freq", "2474.5");
+    assert.equal(await p.inputValue("#mapChannel"), "");
     await p.click("[data-page=channels]");
+    await p.selectOption("#protocol", "Thread");
+    const windows = await p.innerText("#channelsList");
+    await p.selectOption("#protocol", "Zigbee");
+    assert.equal(await p.innerText("#channelsList"), windows);
+    await p.selectOption("#protocol", "Wi-Fi");
     await p.click('#wifiWidth [value="5"]');
     await p.click("#channelsList [data-fc='2437']");
     assert.deepEqual(await p.evaluate(() => span()), [690, 790]);
@@ -232,7 +242,7 @@ try {
     assert.equal(await p.getAttribute("#wifiWidth [aria-pressed=true]", "value"), "20");
     await p.click("[data-page=topology]");
     await p.waitForSelector("#topGraph .topEdge");
-    assert.equal(await p.locator("#topGraph [data-node]").count(), 11);
+    assert.equal(await p.locator("#topGraph [data-node]").count(), 13);
     assert.equal(await p.getAttribute('#wifiView [data-view="hybrid"]', "aria-pressed"), "true");
     const loft = p.locator('#topGraph [aria-label="Loft AP"]');
     assert.deepEqual((await loft.locator(".topSub").allTextContents()).sort(), ["Garden Wi-Fi", "Guest"]);

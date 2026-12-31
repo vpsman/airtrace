@@ -476,6 +476,7 @@ window.addEventListener("storage", (e) => {
       }
     }
     if (page === "map") mapData();
+    summary();
     if (page === "airtime") airtime.draw();
     if (page === "devices") {
       showDevices();
@@ -565,7 +566,7 @@ const channelPlans = {
   ]),
   classic: Array.from({ length: 79 }, (_, ch) => [ch, 2402 + ch]),
 };
-const channelNames = { classic: "Bluetooth", wifi: "Wi-Fi", zigbee: "Zigbee", ble: "BLE" };
+const channelNames = { classic: "Bluetooth", wifi: "Wi-Fi", zigbee: "Zigbee / Thread", ble: "BLE" };
 const bleAt = new Map(channelPlans.ble.map(([ch, fc]) => [fc, ch]));
 const range = $("range");
 // Older tabs reject unknown profile fields and can overwrite newer edits.
@@ -667,7 +668,7 @@ for (const [band, plan] of Object.entries(channelPlans)) {
   const group = document.createElement("optgroup");
   group.label = {
     wifi: "Wi-Fi",
-    zigbee: "Zigbee / Thread",
+    zigbee: channelNames.zigbee,
     ble: "Bluetooth LE",
     classic: "Bluetooth Classic",
   }[band];
@@ -704,7 +705,7 @@ function channelGuide() {
     const track = document.createElement("div");
     track.className = "bandTrack " + band + (full ? " full" : "");
     const caption = document.createElement("span");
-    caption.textContent = channelNames[band];
+    caption.textContent = band === "zigbee" ? "Zigbee\nThread" : channelNames[band];
     track.append(caption);
     for (const [ch, fc] of plan) {
       const bin = (fc - 2400) * 20;
@@ -2502,6 +2503,8 @@ function inGroup(r, filter) {
       return r.band === "classic";
     case "ble":
       return !r.wifi && !r.channel && r.band !== "classic";
+    case "thread":
+      return r.thread;
     case "zigbee":
       return !r.wifi && !!r.channel;
     default:
@@ -2763,8 +2766,10 @@ function paintSenders(d) {
     (totals.length ? " · " + totals.join(" · ") + ` in ${windowSeconds} s` : "");
   const visible = pageOfSenders(list);
   if (!list.length) {
-    rows.innerHTML =
-      $("liveGroup").value === "audio" && !d.audio
+    const notice = $("liveGroup").value === "thread" && threadNotice(observedPans());
+    rows.innerHTML = notice
+      ? `<div class="hint">${notice}</div>`
+      : $("liveGroup").value === "audio" && !d.audio
         ? '<div class="hint">No audio counters in the last 5 minutes. Waiting for the transmitter console.</div>'
         : $("liveGroup").value === "classic"
           ? '<div class="hint">No Bluetooth Classic sender addresses heard in the last 5 minutes. Devices appear when a synchronization packet reveals their address. Open Channels to see all detections.</div>'
@@ -2825,13 +2830,7 @@ function paintSenders(d) {
           : r.channel
             ? "mesh"
             : "bluetooth";
-    const protocol = r.audio
-      ? "ESB " + r.audio.toUpperCase()
-      : r.wifi
-        ? r.group
-        : r.channel
-          ? "Zigbee / 802.15.4 · " + r.group
-          : r.group;
+    const protocol = r.audio ? "ESB " + r.audio.toUpperCase() : r.group;
     const link = !streamer && r.link;
     const lastAP =
       link && !link.disconnected && link.bssid
@@ -2901,7 +2900,7 @@ function channelLabel(mhz, receiver, bluetoothOnly, detail = false) {
     (info?.zigbee_fixed_channels ?? info?.zigbee_channels)?.includes(26) ||
     info?.zigbee_survey_receivers?.includes(receiver)
   ))
-    return "Zigbee 26 / BLE 39";
+    return "Zigbee / Thread 26 / BLE 39";
   return (
     { 2402: "BLE 37", 2426: "BLE 38", 2480: "BLE 39" }[mhz] ||
     groupTitle((mhz - 2405) / 5 + 11)
@@ -3344,7 +3343,7 @@ function occupancy(fc, width, i) {
 function summary() {
   const zigbee = new Set([
     ...(info.zigbee_channels || []),
-    ...zigbeeSources.map((src) => networkChannel(src)).filter(Boolean),
+    ...panSources.map((src) => networkChannel(src)).filter(Boolean),
   ]);
   const selected = {
     wifi: [1, 6, 11],
@@ -3361,7 +3360,7 @@ function summary() {
             .map((_, i) => occupancy(center, band === "wifi" ? wifiWidth : 2, i))
             .filter((v) => v !== null);
           const v = vals.length ? Math.max(...vals) : null;
-          return `<button class="quick ${band}" data-range="${band + ch}" data-fc="${center}" title="Inspect ${channelNames[band]} ${ch} · ${center} MHz"><span>${channelNames[band]} ${ch}</span><span class="line"><b style="width:${v || 0}%"></b></span><span>${v == null ? "—" : v + "%"}</span></button>`;
+          return `<button class="quick ${band}" data-range="${band + ch}" data-fc="${center}" title="Inspect ${channelNames[band]} ${ch} · ${center} MHz"><span>${channelNames[band].replace(" / ", "/")} ${ch}</span><span class="line"><b style="width:${v || 0}%"></b></span><span>${v == null ? "—" : v + "%"}</span></button>`;
         });
         return `<div>${entries.join("")}</div>`;
       })
@@ -3508,7 +3507,11 @@ $("summary").onclick =
       scrollTo(0, 0);
     };
 function eventHTML(e) {
-  return `<button class="event" data-time="${e.t}" data-rx="${e.rx}" data-peak="${e.peak}"><span class="stripe" style="--c:${colors[e.rx]}"></span><div><b>${mhz(e.peak)} MHz</b>
+  const mesh = channelPlans.zigbee.find(([, fc]) => {
+    const [lo, hi] = windowBins(fc, 2);
+    return e.peak >= lo && e.peak < hi;
+  });
+  return `<button class="event" data-time="${e.t}" data-rx="${e.rx}" data-peak="${e.peak}"><span class="stripe" style="--c:${colors[e.rx]}"></span><div><b>${mhz(e.peak)} MHz</b>${mesh ? `<small>In Zigbee / Thread channel ${mesh[0]}</small>` : ""}
  <small>${name(e.rx)} · ${dateTime(e.t)}</small></div>${page === "events" ? `<small>${((e.hi - e.lo + 1) / 20).toFixed(2)} MHz wide</small>` : ""}<em>+${e.db} dB</em><i>${svg("arrow")}</i></button>`;
 }
 let eventSeq = 0;
@@ -3522,7 +3525,7 @@ async function loadEvents(t) {
     latestEvents = before;
     evt = list;
     $("eventHint").textContent =
-      `New peaks at least ${info.threshold} dB above the sweep median. Select an event to replay it. Width is estimated from neighbouring active bins. New sweeps are timestamped on completion.`;
+      `New peaks at least ${info.threshold} dB above the sweep median. Select an event to replay it. Width is estimated from neighbouring active bins. Channel labels show where the peak falls. Any signal can cause a peak. New sweeps are timestamped on completion.`;
     const html =
       evt.map(eventHTML).join("") ||
       '<p class="hint">No events in this interval.</p>';
@@ -3682,10 +3685,19 @@ $("resetMap").onclick = () => {
   initMap();
   mapData();
 };
+for (const [ch, fc] of channelPlans.zigbee) {
+  $("mapChannel").add(new Option(`Zigbee / Thread ${ch} · ${fc} MHz`, fc));
+  $("channelThread").add(new Option("Ch " + ch, ch));
+}
+$("mapChannel").onchange = () => {
+  if ($("mapChannel").value) $("freq").value = $("mapChannel").value;
+  mapData();
+};
 function mapData() {
   const f = cur(),
     v = +$("freq").value,
     k = num(v);
+  $("mapChannel").value = channelPlans.zigbee.some(([, fc]) => fc === v) ? v : "";
   $("heat").style.background = "none";
   if (!f || !Number.isFinite(v) || v < 2400 || v >= 2483.5) {
     $("area").textContent = f
@@ -3797,7 +3809,7 @@ const senderKey = (r) => (r.band === "classic" ? "classic" : r.wifi || r.channel
 const networksFor = (ch, history) =>
   ch ? zigbeeSources.filter((k) => networkChannel(k, history) === ch) : ["Bluetooth"];
 const groupTitle = (ch) =>
-  ch ? [...networksFor(ch), "Ch " + ch].join(" · ") : "Bluetooth LE";
+  ch ? [channelNames.zigbee, ...networksFor(ch), "Ch " + ch].join(" · ") : "Bluetooth LE";
 // A live minute may contain only short addresses. Keep a separate, bounded
 // index of identity observations, never add its counts to the selected period.
 let identities = new Map(),
@@ -3843,6 +3855,7 @@ async function refreshIdentities() {
 // unique network observed for its imported IEEE addresses on this channel.
 // A short address from a neighbouring PAN must never inherit that name.
 const zigbeeSources = ["ZHA", "Zigbee2MQTT"];
+const panSources = [...zigbeeSources, "Thread"];
 function observedPans(history) {
   const result = new Map();
   for (const src of zigbeeSources) {
@@ -3873,7 +3886,31 @@ function observedPans(history) {
     if ([...conflicts].some((pan) => !pans.has(pan))) result.set(src, null);
     else if (pans.size) result.set(src, pans.size === 1 ? [...pans][0] : null);
   }
+  // A saved Thread network is a display hint for existing 802.15.4
+  // observations. Conflicting assignments cannot identify either network.
+  const thread = saved.Thread;
+  if (thread) {
+    const conflicts = networksFor(thread.channel, history).filter((src) => result.get(src) === thread.pan);
+    for (const src of conflicts) result.set(src, null);
+    result.set("Thread", conflicts.length ? null : thread.pan);
+  }
   return result;
+}
+function onThreadPan(r) {
+  return !!saved.Thread && !r.wifi && r.channel === saved.Thread.channel &&
+    r.id.startsWith(saved.Thread.pan + "/");
+}
+function threadSender(r, pans) {
+  return !!pans.get("Thread") && onThreadPan(r);
+}
+function threadNotice(pans) {
+  if (!saved.Thread) return streamer
+    ? "No Thread network saved."
+    : "Set the Thread channel and PAN ID in Devices → Known devices → Zigbee and Thread network IDs.";
+  if (!pans.get("Thread")) return "Thread and Zigbee share a network ID on this channel. Check your network settings.";
+  if (!info?.zigbee_channels?.includes(saved.Thread.channel))
+    return "Thread channel " + saved.Thread.channel + " is outside the current packet scan.";
+  return "";
 }
 // Classify the observed sender, independently of a channel's display name.
 // A different PAN is only meaningful if we know every local PAN on that channel.
@@ -3897,6 +3934,8 @@ function describeSender(r, pans, history) {
   }
   const pan = r.id.split("/")[0];
   const sources = r.channel ? networksFor(r.channel, history) : [];
+  const thread = threadSender(r, pans);
+  if (saved.Thread && r.channel === saved.Thread.channel) sources.push("Thread");
   const owners = sources.filter((src) => pans.get(src) === pan);
   const other =
     r.channel &&
@@ -3913,14 +3952,14 @@ function describeSender(r, pans, history) {
         : "unverified";
   const network = owners.length === 1 ? owners[0] : null;
   const group = r.channel
-    ? (network ? network + " · " : "") + "Ch " + r.channel
+    ? (network || channelNames.zigbee) + " · Ch " + r.channel
     : r.band === "classic"
       ? "Bluetooth Classic" + (r.mhz ? " · Ch " + (r.mhz - 2402) : "")
       : bleAt.has(r.mhz)
         ? "Bluetooth LE · Ch " + bleAt.get(r.mhz)
         : "Bluetooth LE";
   const inferred = network && !saved[network]?.pan;
-  return { ...r, label, status, group, inferred };
+  return { ...r, label, status, group, inferred, thread };
 }
 
 const identityLabels = { known: "Known", unverified: "Unknown" };
@@ -3950,7 +3989,7 @@ function filterStatus(id, rows) {
   const bar = $(id);
   const choice = $(id === "liveStatus" ? "liveGroup" : "senderGroup").value;
   const wifi = !streamer && isWifiFilter(choice);
-  const mesh = choice === "zigbee" || /^\d+$/.test(choice);
+  const mesh = choice === "zigbee" || choice === "thread" || /^\d+$/.test(choice);
   const labels = mesh ? zigbeeLabels : wifi ? wifiLabels : identityLabels;
   // Never let a hidden subfilter keep suppressing rows in another view.
   if (bar.dataset.view !== choice) {
@@ -4008,6 +4047,8 @@ function associationReason(r, label, history) {
     return "A label follows this Wi-Fi role and transmitter MAC across channels. A private address can change.";
   if (label?.tag === "Label")
     return "Manual label. Remove it to resume automatic matching.";
+  if (r.thread) return "Matches the saved Thread channel and PAN ID.";
+  if (onThreadPan(r)) return "Thread and Zigbee share this network ID. Automatic matching paused.";
   if (label?.device)
     return (
       label.src +
@@ -4040,6 +4081,9 @@ function lookup(r, pans = observedPans(), history) {
       ? { name: device.name, tag: "UniFi", src: "UniFi", device }
       : null;
   }
+  // Even a conflicting Thread assignment must never borrow an imported
+  // Zigbee device name based on a shared short address.
+  if (onThreadPan(r)) return manual ? { name: manual, tag: "Label" } : null;
   if (!manual) return automaticMatch(r, pans, history);
   // A manual name is an override on the same inventory entry. Keep its
   // counts attached when a user gives a matched device a custom name.
@@ -4337,6 +4381,8 @@ function drawTalkers() {
           missing.join(", ") +
           ". See matching help below."
         : "");
+  if (chosen === "thread")
+    $("senderInfo").textContent = threadNotice(pans) || "Senders matching the saved Thread channel and PAN ID.";
   if (d.wifi && isWifiFilter(chosen)) {
     const coverage = Object.entries(d.wifi.coverage)
       .map(([ch, ms]) => "Ch " + ch + " · " + seconds(ms))
@@ -4454,7 +4500,7 @@ function openSender(r, history) {
         ? " · Recent IEEE " + identities.get(key)
         : "");
   $("deviceOptions").replaceChildren();
-  for (const k of r.wifi ? [] : networksFor(r.channel, history)) {
+  for (const k of r.wifi || onThreadPan(r) ? [] : networksFor(r.channel, history)) {
     for (const d of saved[k]?.devices || [])
       $("deviceOptions").append(new Option(d.model, d.name));
   }
@@ -4463,7 +4509,7 @@ function openSender(r, history) {
     status === "other" && !r.wifi
       ? "This network ID differs from your saved or inferred networks on this channel."
       : !r.wifi && r.channel && status === "unverified"
-        ? "Network unverified. Check Zigbee network IDs under Known devices."
+        ? "Network unverified. Check Zigbee and Thread network IDs under Known devices."
         : inferred
           ? "Network inferred from saved devices heard on this channel."
           : "";
@@ -4475,7 +4521,7 @@ function openSender(r, history) {
         ? "No AP link recorded. Waiting for a discovery receiver to hear a client uplink."
         : "No AP link recorded."
       : "",
-    status === "other" && !label ? "" : associationReason(r, label, history),
+    status === "other" && !label ? "" : associationReason(sender, label, history),
   ]
     .filter(Boolean)
     .join(" ");
@@ -4931,9 +4977,16 @@ $("wifiDownload").onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 function loadPanFields(preserveEdits = false) {
-  for (const src of zigbeeSources) {
+  const channel = $("channelThread");
+  for (const src of panSources) {
     const field = $("pan" + src);
-    if (preserveEdits && field.value !== field.defaultValue) continue;
+    // Keep an in-progress Thread channel and PAN together across tab updates.
+    if (preserveEdits && (field.value !== field.defaultValue ||
+        (src === "Thread" && channel.value !== channel.dataset.saved))) continue;
+    if (src === "Thread") {
+      channel.value = saved.Thread?.channel || "";
+      channel.dataset.saved = channel.value;
+    }
     field.value = field.defaultValue = saved[src]?.pan || "";
   }
 }
@@ -4949,9 +5002,9 @@ $("panForm").onsubmit = (e) => {
   e.preventDefault();
   if (streamer || demo) return;
   const next = { ...saved };
-  for (const src of zigbeeSources) {
+  for (const src of panSources) {
     const field = $("pan" + src);
-    if (field.value === field.defaultValue) continue;
+    if (field.value === field.defaultValue && src !== "Thread") continue;
     const pan = field.value.trim().replace(/^0x/i, "").toUpperCase();
     if (field.value.trim() && (!/^[0-9A-F]{4}$/.test(pan) || pan === "FFFF")) {
       $("panMessage").textContent =
@@ -4959,13 +5012,23 @@ $("panForm").onsubmit = (e) => {
       field.focus();
       return;
     }
-    if (pan || next[src]?.pan)
-      next[src] = { ...next[src], pan: pan || undefined };
+    if (src === "Thread") {
+      const channel = channelNumber($("channelThread").value);
+      if (!!channel !== !!pan) {
+        $("panMessage").textContent = "Enter both Thread channel and PAN ID, or clear both.";
+        (channel ? field : $("channelThread")).focus();
+        return;
+      }
+      if (channel) next.Thread = { channel, pan };
+      else delete next.Thread;
+    } else if (pan || next[src]?.pan) next[src] = { ...next[src], pan: pan || undefined };
   }
   try {
     commitNetworks(next);
     loadPanFields();
-    $("panMessage").textContent = "Network IDs saved in this browser.";
+    summary();
+    const notice = saved.Thread && threadNotice(observedPans());
+    $("panMessage").textContent = "Network IDs saved in this browser." + (notice ? " " + notice : "");
   } catch (err) {
     $("panMessage").textContent = err.message;
   }
@@ -5183,7 +5246,7 @@ function showDevices() {
   showInventory();
 }
 const kinds = {
-  zigbee: "Zigbee / Thread",
+  zigbee: channelNames.zigbee,
   ble: "Bluetooth LE",
   unknown: "Unknown",
 };

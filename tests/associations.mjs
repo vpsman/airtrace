@@ -192,6 +192,42 @@ try {
     ),
     "4321",
   );
+  // The same short address appears on two PANs. Only one is Thread.
+  await p.selectOption("#senderGroup", "thread");
+  assert.match(await p.innerText("#senderInfo"), /Set the Thread channel/);
+  await p.selectOption("#channelThread", "25");
+  await p.click("#panForm button");
+  assert.match(await p.innerText("#panMessage"), /both Thread/);
+  await p.fill("#panThread", "FFFF");
+  await p.click("#panForm button");
+  assert.match(await p.innerText("#panMessage"), /four hexadecimal/);
+  await p.fill("#panThread", "4321");
+  await p.click("#panForm button");
+  assert.match(await p.innerText("#panMessage"), /share a network ID/);
+  assert.equal(await p.locator(".sender").count(), 0);
+  await p.fill("#panThread", "0xbbbb");
+  await p.click("#panForm button");
+  assert.deepEqual(await p.evaluate(() => Profiles.load().networks.Thread), { channel: 25, pan: "BBBB" });
+  assert.equal(await p.locator(".sender").count(), 1);
+  assert.match(await p.innerText("#ranking"), /Thread · Ch 25/);
+  assert.doesNotMatch(await p.innerText("#ranking"), /Hall|Zigbee2MQTT/);
+  assert(await p.evaluate(() => {
+    const pans = observedPans();
+    return !threadSender({ channel: 15, id: "BBBB/F002" }, pans) &&
+      !threadSender({ channel: 25, id: "BBBB/F002", wifi: "ap" }, pans) &&
+      threadSender({ channel: 25, id: "BBBB/0011223344556603" }, pans);
+  }));
+  await p.click("[data-page=monitor]");
+  await p.selectOption("#liveGroup", "thread");
+  await p.waitForSelector("#liveRows .heard");
+  assert.equal(await p.locator(".heard").count(), 1);
+  assert.match(await p.innerText("#liveRows"), /Thread · Ch 25/);
+  await p.selectOption("#liveGroup", "all");
+  await p.click("[data-page=devices]");
+  await p.fill("#panThread", "");
+  await p.selectOption("#channelThread", "");
+  await p.click("#panForm button");
+  assert.equal(await p.evaluate(() => Profiles.load().networks.Thread), undefined);
   await p.fill("#panZigbee2MQTT", "");
   await p.click("#panForm button");
   assert.match(await p.innerText("#matchStats"), /Inferred PAN 4321/);

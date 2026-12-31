@@ -16,7 +16,7 @@ try {
     "366.67",
     "302.00",
   ]);
-  assert.equal(await p.locator("#ranking .sender").count(), 18);
+  assert.equal(await p.locator("#ranking .sender").count(), 20);
   await p.click('#coverageStats [data-group="wifi"]');
   assert.equal(await p.locator("#ranking .sender").count(), 7);
   await p.selectOption("#senderGroup", "ap");

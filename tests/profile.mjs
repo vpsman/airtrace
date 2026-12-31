@@ -201,6 +201,20 @@ try {
     return [fromCheckbox.apGroups, Profiles.validate(old).apGroups,
       cleared.apGroups, deleted.apGroups, deleted.wifiGroups];
   }, radio);
+  const validThread = await p.evaluate(() => [
+    { channel: 11, pan: "0000" }, { channel: 26, pan: "FFFE" },
+    { channel: 10, pan: "1234" }, { channel: 27, pan: "1234" },
+    { channel: 15, pan: "FFFF" }, { channel: 15 }, { pan: "1234" },
+    { channel: 15, pan: "1234", devices: [] },
+  ].map(Thread => {
+    try {
+      Profiles.validate({ ...Profiles.empty(), networks: { Thread } });
+      return true;
+    } catch {
+      return false;
+    }
+  }));
+  assert.deepEqual(validThread, [true, true, false, false, false, false, false, false]);
   const migrated = [{ id: "home", name: "My Wi-Fi", aps: [radio] }];
   assert.deepEqual(legacy, [migrated, migrated, [], [], { [radio]: "home" }]);
   assert.match(await p.innerText("#liveRows"), /PrivateLabel/);
