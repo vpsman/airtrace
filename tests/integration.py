@@ -47,6 +47,23 @@ def inject_ble(data, start):
             data[start+i*4+j//2] |= (15 if b & (1 << j) else 0) << (4 if j%2 == 0 else 0)
 
 
+def zigbee_symbols():
+    # MAC sender ABCD/1234, 608 µs including the PHY header.
+    for byte in bytes.fromhex('00000000a70d618817cdab0000341201029c14'):
+        for symbol in (byte & 15, byte >> 4):
+            shift = 4 * (symbol % 8)
+            w = (0xd9c3522e >> shift) | (0xd9c3522e << (32 - shift))
+            yield (w & 0xffffffff) ^ (0x55555555 if symbol >= 8 else 0)
+
+
+def inject_zigbee(data, start):
+    for w in zigbee_symbols():
+        signs = (w ^ (w >> 1) ^ 0x55555555) & 0x7fffffff
+        bits = ''.join(str((signs >> i) & 1) * 2 for i in reversed(range(32)))
+        data[start:start+8] = int(bits, 2).to_bytes(8, 'big')
+        start += 8
+
+
 def radio(server, index, plans):
     rng = random.Random(index)
     noise = bytes(rng.randint(125, 130) for _ in range(4096))
@@ -246,6 +263,20 @@ def paired_complete(stats, visits):
     return True
 
 
+def serve_dedicated(s, survey, *, populated=False):
+    s.settimeout(4)
+    s.sendall(b'RTL0' + bytes(8))
+    for mhz in (*FIXED_MHZ, survey):
+        cmd = exact(s, 5)
+        assert cmd == struct.pack('>BI', 0xe1, mhz)
+        data = phase_buffer(500, False)
+        if populated and mhz == 2402:
+            inject_ble(data, 10000)  # After the 20 ms settling interval.
+        if populated and mhz == survey:
+            inject_zigbee(data, 159950)  # Span a read boundary.
+        s.sendall(b'AT-PHS4!' + cmd[1:] + data)
+
+
 def default_paired_survey():
     """Count actual paired visits over two survey rotations at every receiver offset."""
 
@@ -259,12 +290,7 @@ def default_paired_survey():
             hops = range(part * 418 // ROUNDS_PER_SWEEP, (part + 1) * 418 // ROUNDS_PER_SWEEP)
             phase_sweep(server, hops, 2000 + 2 * 1024)
             with server.accept()[0] as s:
-                s.settimeout(4)
-                s.sendall(b'RTL0' + bytes(8))
-                for mhz in (*FIXED_MHZ, survey):
-                    cmd = exact(s, 5)
-                    assert cmd == struct.pack('>BI', 0xe1, mhz)
-                    s.sendall(b'AT-PHS4!' + cmd[1:] + phase_buffer(500, False))
+                serve_dedicated(s, survey)
                 rounds.append([])
                 remaining = 4
                 while remaining:
@@ -325,21 +351,12 @@ def paired_worker_seconds(pid):
 def serve_full_scan(server, count, frames):
     server.settimeout(8)
     phase_sweep(server)
-    dedicated = (*FIXED_MHZ, SURVEY_MHZ[0])
     extra = []
     with server.accept()[0] as s:
-        s.settimeout(4)
-        s.sendall(b'RTL0' + bytes(8))
-        for mhz in dedicated:
-            cmd = exact(s, 5)
-            assert cmd == struct.pack('>BI', 0xe1, mhz)
-            data = phase_buffer(500, False)
-            if mhz == 2402:
-                inject_ble(data, 10000)  # After the 20 ms settling interval.
-            s.sendall(b'AT-PHS4!' + cmd[1:] + data)
+        serve_dedicated(s, SURVEY_MHZ[0], populated=True)
         # A batch connection ends at the round boundary. A final single
         # visit may leave unread block padding and cause a TCP reset.
-        covered = set(dedicated)
+        covered = {*FIXED_MHZ, SURVEY_MHZ[0]}
         while True:
             try:
                 opcode = s.recv(1)
@@ -369,11 +386,18 @@ def serve_full_scan(server, count, frames):
     return extra
 
 
+def child_cpu_seconds():
+    # Linux CI needs finer resolution than the clock ticks from os.times().
+    import resource
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
 def paired_survey_load(enabled, frames, *, measure=False):
     """Replay the same full round on four radios without hardware dwell delays."""
     names = ['A', 'B', 'C', 'D']
     lane_cpu = None
-    before = os.times()
+    before = child_cpu_seconds() if measure else None
     with paired_collector(names, enabled=enabled, full_scan=True) as (servers, fetch, pid, path):
         with ThreadPoolExecutor(len(names)) as pool:
             # Each receiver runs one full round with peer overlap avoidance.
@@ -423,14 +447,21 @@ def paired_survey_load(enabled, frames, *, measure=False):
                 FROM airtime GROUP BY band, ch, role, id, meta
                 ORDER BY band, ch, role, id, meta
             """).fetchall()
-        assert any(row[0] == 'zigbee' and row[5] > 0 for row in airtime), airtime
+        # The same sender also appears on supplemental lanes. Only the four
+        # dedicated observations on channel 11 may enter SQLite or Talkers.
+        zigbee = [(ch, sender, ms, n, us) for band, ch, _, sender, _, ms, n, us in airtime
+                  if band == 'zigbee' and (sender or ch == 11)]
+        assert zigbee == [(11, '', 500 * len(names), 0, 0),
+                          (11, 'ABCD/1234', 0, len(names), 608 * len(names))], zigbee
         assert any(row[0] == 'ble' and row[3] and row[6] > 0 for row in airtime), airtime
-    after = os.times()
-    cpu = after.children_user + after.children_system - before.children_user - before.children_system
-    sender, = report['senders']
-    assert sender['id'] == '06:05:04:03:02:01' and sender['count'] == sender['windows'] == len(names)
-    sender.pop('last')  # Wall-clock timestamps differ between processes.
-    return (commands, report['bluetooth'], report['coverage'], sender, airtime), cpu, lane_cpu
+    cpu = child_cpu_seconds() - before if measure else None
+    senders = sorted(report['senders'], key=lambda row: row['id'])
+    assert [row['id'] for row in senders] == ['06:05:04:03:02:01', 'ABCD/1234'], senders
+    for row in senders:
+        assert row['count'] == row['windows'] == len(names), row
+        row.pop('last')  # Wall-clock timestamps differ between processes.
+    assert senders[1]['channel'] == 11 and senders[1]['ms'] == 500 * len(names)
+    return (commands, report['bluetooth'], report['coverage'], senders, airtime), cpu, lane_cpu
 
 
 def compare_paired_surveys():
@@ -490,25 +521,20 @@ def paired_survey_samples(directory, offset_mhz, alignment, noise=0):
     data = bytearray(144 * 256 * 4)
     rng = random.Random(8 * offset_mhz + alignment)
     n, phase, previous = 2048 + alignment, 0, 0
-    for byte in bytes.fromhex('00000000a70d618817cdab0000341201029c14'):
-        for symbol in (byte & 15, byte >> 4):
-            shift = 4 * (symbol % 8)
-            w = (0xd9c3522e >> shift) | (0xd9c3522e << (32 - shift))
-            if symbol >= 8:
-                w ^= 0x55555555
-            for k in range(32):
-                chip = (w >> (31-k)) & 1
-                direction = 1 - 2 * (chip ^ previous ^ (k & 1))
-                previous = chip
-                for _ in range(8):
-                    phase += direction * math.tau / 32
-                    a = phase - math.tau * n * offset_mhz / 16
-                    i, q = 80*math.cos(a), 80*math.sin(a)
-                    if noise:
-                        i += rng.gauss(0, noise)
-                        q += rng.gauss(0, noise)
-                    struct.pack_into('=I', data, 4*n, (round(i) & 1023) | ((round(q) & 1023) << 10))
-                    n += 1
+    for w in zigbee_symbols():
+        for k in range(32):
+            chip = (w >> (31-k)) & 1
+            direction = 1 - 2 * (chip ^ previous ^ (k & 1))
+            previous = chip
+            for _ in range(8):
+                phase += direction * math.tau / 32
+                a = phase - math.tau * n * offset_mhz / 16
+                i, q = 80*math.cos(a), 80*math.sin(a)
+                if noise:
+                    i += rng.gauss(0, noise)
+                    q += rng.gauss(0, noise)
+                struct.pack_into('=I', data, 4*n, (round(i) & 1023) | ((round(q) & 1023) << 10))
+                n += 1
     return subprocess.check_output([Path(directory) / 'phase_pair'], input=data)
 
 

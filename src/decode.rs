@@ -139,7 +139,7 @@ fn symbol(bits: &[u8], idx: usize) -> Option<u32> {
 }
 struct Frame {
     address: Option<Address>,
-    us: u64,
+    psdu_len: u8,
 }
 
 fn frame(bits: &[u8], start: usize, decode: impl Fn(u32) -> Option<usize>) -> Option<Frame> {
@@ -155,10 +155,9 @@ fn frame(bits: &[u8], start: usize, decode: impl Fn(u32) -> Option<usize>) -> Op
             if crc16(packet) != 0 {
                 return None;
             }
-            // 250 kb/s. Four preamble octets, SFD and PHR precede the PSDU (with FCS).
             return Some(Frame {
                 address: mac_address(packet),
-                us: (6 + u64::from(data[0])) * 32,
+                psdu_len: data[0],
             });
         }
     }
@@ -225,31 +224,39 @@ fn zigbee<'a, const PAIRED: bool>(
             // A boundary delimiter can also pass the normal prefilter.
             // Prefer a valid ordinary decode and never count both.
             let decoded = normal().or_else(|| {
-                if !PAIRED
-                    || !boundary_match(v, 10)
-                    || !boundary_match(chip(1), 7)
-                    || !boundary_match(chip(2), 0)
-                    || !boundary_match(chip(3), 0)
+                if !PAIRED {
+                    return None;
+                }
+                // The delimiter fixes the polarity for the entire frame.
+                let inv = [0, u32::MAX]
+                    .into_iter()
+                    .find(|&inv| boundary_match(v ^ inv, 10))?;
+                if !boundary_match(chip(1) ^ inv, 7)
+                    || !boundary_match(chip(2) ^ inv, 0)
+                    || !boundary_match(chip(3) ^ inv, 0)
                 {
                     return None;
                 }
-                frame(bits(), i + 2, |w| (0..16).find(|&k| boundary_match(w, k)))
+                frame(bits(), i + 2, |w| {
+                    (0..16).find(|&k| boundary_match(w ^ inv, k))
+                })
             });
-            if let Some(Frame { address, us }) = decoded {
+            if let Some(Frame { address, psdu_len }) = decoded {
                 if let Some(address) = address {
                     out.push(Hit {
                         offset: i,
                         address,
-                        us,
+                        // Four preamble bytes, SFD, PHR, then the PSDU including FCS.
+                        us: (6 + u64::from(psdu_len)) * 32,
                     });
                 } else if !PAIRED {
                     continue;
                 }
                 // Skip the entire checksum-valid payload on paired lanes,
-                // even if its sender is unknown. The length byte starts at
-                // i + 2 after five on-air bytes. There are four ticks per µs.
+                // even if its sender is unknown. The length byte begins at
+                // i + 2 and each byte spans 128 ticks.
                 ignore = if PAIRED {
-                    i + 2 + (us as usize - 5 * 32) * 4
+                    i + 2 + (1 + usize::from(psdu_len)) * 128
                 } else {
                     i + 128
                 };
@@ -556,11 +563,14 @@ mod tests {
         let air = zigbee_air();
         let boundary: Vec<_> = air.windows(3).map(|w| w[0] & w[2]).collect();
         assert!(scan(2425, &bytes(&boundary)).is_empty());
-        assert_eq!(survey_counts(&bytes(&boundary)), (1, 608));
-        assert_eq!(
-            survey_counts(&bytes(&boundary[..boundary.len() - 32])),
-            (0, 0)
-        );
+        let check = |bits: &[u8], expected| {
+            let mut data = bytes(bits);
+            assert_eq!(survey_counts(&data), expected);
+            data.iter_mut().for_each(|b| *b = !*b);
+            assert_eq!(survey_counts(&data), expected);
+        };
+        check(&boundary, (1, 608));
+        check(&boundary[..boundary.len() - 32], (0, 0));
 
         // Flip a stable chip in the final symbol (1), then replace it
         // with an intact but incorrect FCS symbol (0).
@@ -569,9 +579,9 @@ mod tests {
         let bit = last + 2 * stable_chips(1).leading_zeros() as usize;
         corrupt[bit] ^= 1;
         corrupt[bit + 1] ^= 1;
-        assert_eq!(survey_counts(&bytes(&corrupt)), (0, 0));
+        check(&corrupt, (0, 0));
         corrupt[last..last + 64].copy_from_slice(&boundary[5..69]);
-        assert_eq!(survey_counts(&bytes(&corrupt)), (0, 0));
+        check(&corrupt, (0, 0));
     }
 
     #[test]

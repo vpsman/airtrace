@@ -6,6 +6,8 @@ on:
       - .github/workflows/airtime.yml
       - Cargo.*
       - src/**
+      - firmware/main/poe/phase*.h
+      - firmware/main/poe/iq_queue.h
       - firmware/main/poe/wifi*
       - firmware/tests/**
       - web/**

@@ -120,20 +120,23 @@ fn zig_mask<const PAIRED: bool, const STEP: usize>(a: &[u64; 6]) -> u64 {
     // Match the 17 stable signs of symbol 10 at the chosen sample spacing.
     // Keep shifts constant for SIMD. The scalar test checks this expansion
     // against boundary_match for every candidate position.
-    let chip = |n: usize| at(a, n * STEP);
-    let ones = chip(16) & chip(17) & chip(18) & chip(19) & chip(20) & chip(25);
-    let zeros = chip(2)
-        | chip(3)
-        | chip(8)
-        | chip(9)
-        | chip(10)
-        | chip(13)
-        | chip(14)
-        | chip(22)
-        | chip(23)
-        | chip(27)
-        | chip(30);
-    normal | (ones & !zeros)
+    let boundary = |inv: u64| {
+        let chip = |n: usize| at(a, n * STEP) ^ inv;
+        let ones = chip(16) & chip(17) & chip(18) & chip(19) & chip(20) & chip(25);
+        let zeros = chip(2)
+            | chip(3)
+            | chip(8)
+            | chip(9)
+            | chip(10)
+            | chip(13)
+            | chip(14)
+            | chip(22)
+            | chip(23)
+            | chip(27)
+            | chip(30);
+        ones & !zeros
+    };
+    normal | boundary(0) | boundary(u64::MAX)
 }
 
 #[inline(always)]
@@ -375,7 +378,9 @@ mod tests {
             assert_eq!(zig[j] & m != 0, !(6..=25).contains(&d));
             assert_eq!(
                 paired[j] & m != 0,
-                zig[j] & m != 0 || super::super::boundary_match(chip[i % 2], 10)
+                zig[j] & m != 0
+                    || super::super::boundary_match(chip[i % 2], 10)
+                    || super::super::boundary_match(!chip[i % 2], 10)
             );
             let code = slow[i % 4];
             if i >= 268
