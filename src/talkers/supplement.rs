@@ -28,6 +28,7 @@ struct Job {
 
 pub struct PairedSurvey {
     tx: mpsc::SyncSender<Job>,
+    worker: std::thread::JoinHandle<()>,
     stats: Arc<BTreeMap<usize, Stats>>,
     channels: BTreeMap<u16, u16>,
 }
@@ -122,7 +123,7 @@ impl PairedSurvey {
         let stats = Arc::new(stats);
         let totals = stats.clone();
         let (tx, rx) = mpsc::sync_channel::<Job>(4);
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("paired-survey".into())
             .spawn(move || {
                 for job in rx {
@@ -136,13 +137,20 @@ impl PairedSurvey {
             })?;
         Ok(Some(Self {
             tx,
+            worker,
             stats,
             channels,
         }))
     }
 
-    pub fn stats(&self) -> &BTreeMap<usize, Stats> {
-        &self.stats
+    pub fn status(&self) -> (Option<&BTreeMap<usize, Stats>>, Option<String>) {
+        // The sender stays alive with this object. A finished worker cannot
+        // recover, even if no eligible visit has tried the queue since.
+        if self.worker.is_finished() {
+            (None, Some("paired survey worker stopped".into()))
+        } else {
+            (Some(&self.stats), None)
+        }
     }
 
     pub(super) fn offer(&self, rx: usize, low: u16, raw: [Vec<u8>; 2]) {
@@ -193,7 +201,7 @@ mod tests {
         assert_inactive(&cfg, "phase_pairs");
         cfg.receiver[0].phase_pairs = true;
         let survey = PairedSurvey::start(&cfg).unwrap().unwrap();
-        assert!(survey.stats().keys().copied().eq([0]));
+        assert!(survey.status().0.unwrap().keys().copied().eq([0]));
         assert!(survey
             .channels
             .values()
@@ -293,12 +301,12 @@ mod tests {
             .unwrap(),
         );
         let survey = PairedSurvey::start(&cfg).unwrap().unwrap();
-        assert!(survey.stats()[&0].schedule_warning.is_some());
+        assert!(survey.stats[&0].schedule_warning.is_some());
         assert_eq!(survey.channels.get(&2405), Some(&11));
         assert_eq!(survey.channels.get(&2475), Some(&25));
         cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(76);
         let full = PairedSurvey::start(&cfg).unwrap().unwrap();
-        assert!(full.stats()[&0].schedule_warning.is_none());
+        assert!(full.stats[&0].schedule_warning.is_none());
     }
 
     #[test]
@@ -320,13 +328,14 @@ mod tests {
         let survey = PairedSurvey::start(&cfg).unwrap().unwrap();
         // Hold the first result at publication. The worker can take at most
         // one job off the four-slot queue, irrespective of thread timing.
-        let _busy = survey.stats()[&0].channels.lock().unwrap();
+        let _busy = survey.stats[&0].channels.lock().unwrap();
         for _ in 0..8 {
             for i in 0..2 {
                 survey.offer(i, 2410, [vec![0; 50000], vec![0; 50000]]);
             }
         }
-        let skips = |i| survey.stats()[&i].skipped.load(Ordering::Relaxed);
+        assert!(survey.status().1.is_none());
+        let skips = |i| survey.stats[&i].skipped.load(Ordering::Relaxed);
         assert!((11..=12).contains(&(skips(0) + skips(1))));
         assert!(skips(0) <= 6 && skips(1) <= 6);
     }
@@ -334,8 +343,16 @@ mod tests {
     #[test]
     fn full_or_disconnected_queue_skips_only_eligible_lanes() {
         let (tx, rx) = mpsc::sync_channel(1);
+        // Keep the queue full until both offers have arrived, then let
+        // the worker take one job and exit while the sender is still live.
+        let (release, wait) = mpsc::channel();
+        let (taken, result) = mpsc::channel();
         let survey = PairedSurvey {
             tx,
+            worker: std::thread::spawn(move || {
+                wait.recv().unwrap();
+                taken.send(rx.try_recv().unwrap()).unwrap();
+            }),
             stats: Arc::new(BTreeMap::from([(1, Stats::default())])),
             channels: BTreeMap::from([(2405, 11), (2410, 12)]),
         };
@@ -343,9 +360,18 @@ mod tests {
         survey.offer(1, 2425, [vec![], vec![]]);
         survey.offer(1, 2402, [vec![1], vec![2]]);
         survey.offer(1, 2405, [vec![], vec![]]);
-        let job = rx.try_recv().unwrap();
+        assert!(survey.status().1.is_none());
+        release.send(()).unwrap();
+        let job = result.recv().unwrap();
         assert_eq!((job.rx, job.channel, job.data), (1, 12, vec![2]));
-        drop(rx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !survey.worker.is_finished() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let (stats, error) = survey.status();
+        assert!(stats.is_none());
+        assert_eq!(error.as_deref(), Some("paired survey worker stopped"));
         survey.offer(1, 2405, [vec![], vec![]]);
         assert_eq!(survey.stats[&1].skipped.load(Ordering::Relaxed), 2);
         assert_eq!(survey.stats[&1].unmatched_pairs.load(Ordering::Relaxed), 1);

@@ -125,7 +125,7 @@ When only one channel rotates, its dedicated visit takes it out of the Bluetooth
 
 Paired samples have lower sensitivity than dedicated visits. In a clean synthetic test, each lane decoded the same frame at seven of eight start offsets within a chip. Even a strong signal can be missed. Field detection rates will vary. These observations stay out of Airtime, Talkers, live events and the mesh. A background worker uses extra CPU and can process one lane while up to four more wait in the queue. If it falls behind, only supplemental work is skipped.
 
-In `GET /api/status`, `paired_survey` is null when the worker is inactive. If you enabled the survey and the worker could not start, `paired_survey_error` gives the reason shown in the startup log. Otherwise the error is null.
+In `GET /api/status`, `paired_survey` is null when the worker is inactive. If you enabled the survey and the worker could not start, `paired_survey_error` gives the reason shown in the startup log. If the worker exits unexpectedly, the error reads `paired survey worker stopped` and the counters become unavailable. Ordinary collection continues. Check the collector log before restarting the collector to resume the survey. Temporary queue pressure leaves the error null and increments `skipped`.
 
 When active, `paired_survey` lists participating receivers by zero-based index. Each reports its `name` and a `channels` map keyed by channel number. If the map stays empty, check these counters.
 

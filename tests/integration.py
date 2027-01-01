@@ -1,6 +1,6 @@
 """Offline hardware substitute. Run after cargo build --release."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import json
 import math
 import os
@@ -198,7 +198,7 @@ zigbee_dwell_ms = 500
 
         p = subprocess.Popen([APP, config], cwd=directory)
         try:
-            yield servers, fetch, p.pid
+            yield servers, fetch, p.pid, Path(directory) / 'airtrace.sqlite3'
         finally:
             p.terminate()
             p.wait(5)
@@ -207,7 +207,7 @@ zigbee_dwell_ms = 500
 def check_solo_order(serve, *, full_scan=False):
     # With no peers, overlap avoidance cannot change the visit order.
     def replay(enabled):
-        with paired_collector(['A'], enabled=enabled, full_scan=full_scan) as (servers, _, _pid):
+        with paired_collector(['A'], enabled=enabled, full_scan=full_scan) as (servers, *_):
             return serve(servers[0])
 
     assert replay(False) == replay(True), f'Visit order changed with full_scan={full_scan}'
@@ -271,9 +271,9 @@ def default_paired_survey():
             # Overlap avoidance can reorder visits within one round only.
             return [[sorted(visits) for visits in rounds] for rounds in pool.map(serve, servers)]
 
-    with paired_collector(names, enabled=False) as (servers, _, _pid):
+    with paired_collector(names, enabled=False) as (servers, *_):
         baseline = replay(servers)
-    with paired_collector(names) as (servers, fetch, _pid):
+    with paired_collector(names) as (servers, fetch, *_):
         commands = replay(servers)
         assert commands == baseline
         visits = [paired_opportunities(cmd for row in rounds for cmd in row) for rounds in commands]
@@ -357,7 +357,7 @@ def paired_survey_load(enabled, frames):
     names = ['A', 'B', 'C', 'D']
     lane_cpu = None
     before = os.times()
-    with paired_collector(names, enabled=enabled, full_scan=True) as (servers, fetch, pid):
+    with paired_collector(names, enabled=enabled, full_scan=True) as (servers, fetch, pid, path):
         with ThreadPoolExecutor(len(names)) as pool:
             # Each receiver runs one full round with peer overlap avoidance.
             jobs = [pool.submit(serve_full_scan, server, i, frames)
@@ -398,12 +398,22 @@ def paired_survey_load(enabled, frames):
             print(f'Paired survey processed {processed} lanes and skipped {skipped}')
         else:
             assert stats is None
+        # All listen windows are committed together with their airtime.
+        # Combine hour buckets so straddling an hour cannot change the result.
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+            airtime = db.execute("""
+                SELECT band, ch, role, id, meta, sum(ms), sum(frames), sum(us)
+                FROM airtime GROUP BY band, ch, role, id, meta
+                ORDER BY band, ch, role, id, meta
+            """).fetchall()
+        assert any(row[0] == 'zigbee' and row[5] > 0 for row in airtime), airtime
+        assert any(row[0] == 'ble' and row[3] and row[6] > 0 for row in airtime), airtime
     after = os.times()
     cpu = after.children_user + after.children_system - before.children_user - before.children_system
     sender, = report['senders']
     assert sender['id'] == '06:05:04:03:02:01' and sender['count'] == sender['windows'] == len(names)
     sender.pop('last')  # Wall-clock timestamps differ between processes.
-    return (commands, report['bluetooth'], report['coverage'], sender), cpu, lane_cpu
+    return (commands, report['bluetooth'], report['coverage'], sender, airtime), cpu, lane_cpu
 
 
 def compare_paired_surveys():
@@ -416,7 +426,7 @@ def compare_paired_surveys():
     times = {False: [], True: []}
     lane_times = []
     baseline = None
-    for trial in range(5):
+    for trial in range(9):
         for enabled in ((False, True) if trial % 2 == 0 else (True, False)):
             result, cpu, lane_cpu = paired_survey_load(enabled, frames)
             if baseline is None:
@@ -425,26 +435,35 @@ def compare_paired_surveys():
             times[enabled].append(cpu)
             if lane_cpu is not None:
                 lane_times.append(lane_cpu)
-    off, on = (statistics.median(times[mode]) for mode in (False, True))
+            elif enabled and os.getenv('TEST_REQUIRE_SCHEDSTAT'):
+                raise AssertionError('Missing paired worker CPU sample')
+        if trial + 1 not in (5, 9):
+            continue
+        off, on = (statistics.median(times[mode]) for mode in (False, True))
+        lanes = sum(paired_opportunities(row)[0] for row in baseline[0])
+        per_lane = statistics.median(lane_times) if len(lane_times) >= 3 else None
+        projected = lanes * per_lane if per_lane is not None else None
+        limit = 0.05 * off
+        if on <= 1.25 * off and (projected is None or projected <= limit):
+            break
+        if trial + 1 == 5:
+            # Keep the first five pairs. Extra samples can resolve a noisy
+            # median but never discard a mismatch or a missing CI reading.
+            print(f'Extending CPU comparison to nine pairs: {off=}, {on=}, {projected=}, {limit=}')
     print(f'Four receivers, median collector CPU seconds, off {off:.3f}, on {on:.3f}')
     assert on <= 1.25 * off, times
     print(f'Linux schedstat worker samples: {len(lane_times)}/{len(times[True])}')
-    if os.getenv('TEST_REQUIRE_SCHEDSTAT'):
-        assert len(lane_times) == len(times[True]), 'Missing paired worker CPU samples'
-    if len(lane_times) >= 3:
+    if projected is not None:
         # Project the worker cost onto all eligible lanes so skipped work
         # cannot mask a slowdown. This fixture normally uses about 3–4%.
         # The 5% guard scales with the host and catches large regressions.
         # It cannot guarantee detection of a specific slowdown factor.
-        per_lane = statistics.median(lane_times)
-        lanes = sum(paired_opportunities(row)[0] for row in baseline[0])
-        projected, limit = lanes * per_lane, 0.05 * off
         print(f'Median paired worker CPU per processed lane {per_lane * 1e6:.1f} us, '
               f'projected cost for {lanes} lanes {projected:.4f} s, limit {limit:.4f} s')
         assert projected <= limit, (lane_times, off)
     else:
         print('Worker CPU comparison needs at least three per-thread schedstat samples')
-    print('PASS: four receivers preserve visits, Bluetooth records, coverage and sender counts')
+    print('PASS: four receivers preserve visits, Bluetooth records, coverage, senders and SQLite airtime')
 
 
 def paired_survey_samples(directory, offset_mhz, alignment):

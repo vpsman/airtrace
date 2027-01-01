@@ -521,7 +521,8 @@ async fn status(State(a): State<Shared>, Query(p): Query<Params>) -> Web {
     let (first, last) = a.db.lock().unwrap().bounds().map_err(fail)?;
     let zigbee2mqtt_channel = a.devices.lock().unwrap().channel;
     let (survey, survey_error) = match &a.paired_survey {
-        Ok(worker) => (worker.as_ref().map(talkers::PairedSurvey::stats), None),
+        Ok(Some(worker)) => worker.status(),
+        Ok(None) => (None, None),
         Err(e) => (None, Some(e.to_string())),
     };
     Ok(Json(json!({
