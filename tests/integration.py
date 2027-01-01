@@ -108,9 +108,9 @@ def radio(server, index, plans):
                     pass
 
 
-def paired_survey_samples(directory):
+def paired_survey_samples(directory, offset_mhz):
     # Half-sine O-QPSK as continuous phase, 8 samples per chip at 16 MHz.
-    # Use the high lane (+4 MHz with inverted Q) and the known MAC/FCS vector.
+    # Inverted Q reverses the carrier offset for the known MAC/FCS vector.
     data = bytearray(144 * 256 * 4)
     n, phase, previous = 2049, 0, 0
     for byte in bytes.fromhex('00000000a70d618817cdab0000341201029c14'):
@@ -125,7 +125,7 @@ def paired_survey_samples(directory):
                 previous = chip
                 for _ in range(8):
                     phase += direction * math.tau / 32
-                    a = phase - math.tau * n / 4
+                    a = phase - math.tau * n * offset_mhz / 16
                     i, q = round(80*math.cos(a)), round(80*math.sin(a))
                     struct.pack_into('=I', data, 4*n, (i & 1023) | ((q & 1023) << 10))
                     n += 1
@@ -163,8 +163,9 @@ def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure
             port = sock.getsockname()[1]
         server.settimeout(5)
         fixture = paired_samples(directory) if not fallback else b''
-        if survey:
-            survey_fixture = paired_survey_samples(directory)
+        # Channel 13 on the high lane at 2411, channel 12 on the low lane at 2414.
+        survey_fixtures = {centre: paired_survey_samples(directory, offset)
+                           for centre, offset in [(2411, 4), (2414, -4)]} if survey else {}
         if not fallback:
             # One damaged GIAC recovered by the board across a block boundary.
             program = Path(directory) / 'classic'
@@ -218,7 +219,8 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                 data[:] = remote
             if paired and mhz == 2408:
                 data[12500:12500+len(fixture)] = fixture
-            if survey and paired and mhz == 2411:
+            if paired and mhz in survey_fixtures:
+                survey_fixture = survey_fixtures[mhz]
                 data[12500:12500+len(survey_fixture)] = survey_fixture
             # One queued block after the old partial block, fragmented marker.
             s.sendall(bytes(1440) + (b'AT-PAIR1' if paired else b'AT-PHS4!'))
@@ -248,22 +250,25 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                     visit(s, f, 500)
                 if survey:
                     visit(s, 2405, 500)
-                    while 2415 not in seen:
+                    while not {2410, 2415} <= seen:
                         visit(s)
                     for _ in range(100):
                         with urlopen(f'http://127.0.0.1:{port}/api/status', timeout=2) as reply:
                             stats = json.load(reply)['paired_survey']['0']
                         report = talkers(5)
-                        if '13' in stats['channels'] and '2415' in report['bluetooth']:
+                        if (stats['channels'].keys() >= {'12', '13'}
+                                and report['bluetooth'].keys() >= {'2410', '2415'}):
                             break
                         time.sleep(.02)
-                    assert stats['channels']['13'] == dict(windows=1, frames=1, us=608), stats
                     assert stats['skipped'] == 0
-                    assert report['bluetooth']['2415']['ms'] == 100
-                    assert report['coverage']['2405'] == 500 and '2415' not in report['coverage']
+                    for channel, mhz in [('12', '2410'), ('13', '2415')]:
+                        assert stats['channels'][channel] == dict(windows=1, frames=1, us=608), stats
+                        assert report['bluetooth'][mhz]['ms'] == 100
+                        assert mhz not in report['coverage']
+                    assert report['coverage']['2405'] == 500
                     assert not any(row['id'] == 'ABCD/1234' for row in report['senders'])
                     with sqlite3.connect(Path(directory)/'airtrace.sqlite3') as db:
-                        assert not db.execute("SELECT 1 FROM airtime WHERE band='zigbee' AND ch=13").fetchone()
+                        assert not db.execute("SELECT 1 FROM airtime WHERE band='zigbee' AND ch IN (12,13)").fetchone()
                     print("PASS: paired survey counts stay separate from dedicated coverage and airtime")
                     return
                 if fallback:

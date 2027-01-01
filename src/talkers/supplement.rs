@@ -49,6 +49,20 @@ impl Survey {
         if stats.is_empty() || channels.is_empty() {
             return None;
         }
+        if channels.len() == 1 {
+            // Every round reserves the only rotating channel for its dedicated
+            // dwell. Only a full scan can revisit it on a spare Classic lane.
+            // Full scans pair the same set regardless of the receiver offset.
+            let mhz = *channels.first_key_value()?.0;
+            if settings.bluetooth_windows != Some(76)
+                || !phase::pairs(settings.bluetooth_plan(0, &mut 0, Some(mhz), true))
+                    .into_iter()
+                    .filter_map(|(f, two)| phase::pair_low(f, two, true))
+                    .any(|low| low == mhz || low + 8 == mhz)
+            {
+                return None;
+            }
+        }
         let stats = Arc::new(stats);
         let totals = stats.clone();
         let (tx, rx) = mpsc::sync_channel::<Job>(4);
@@ -133,6 +147,31 @@ mod tests {
         for fixed in [None, Some((11..=25).collect()), Some((11..=26).collect())] {
             cfg.talkers.as_mut().unwrap().channels = fixed;
             assert!(Survey::start(&cfg).is_none());
+        }
+    }
+
+    #[test]
+    fn sole_rotating_channel_needs_a_spare_lane() {
+        let mut cfg = crate::example();
+        cfg.receiver[0].phase_pairs = true;
+        cfg.talkers = Some(
+            toml::from_str(
+                r#"paired_survey = true
+            survey_receivers = ["Receiver A"]"#,
+            )
+            .unwrap(),
+        );
+        for ch in 11..=25 {
+            let settings = cfg.talkers.as_mut().unwrap();
+            settings.channels = Some((11..=25).filter(|&c| c != ch).collect());
+            settings.bluetooth_windows = None;
+            assert!(Survey::start(&cfg).is_none(), "channel {ch}");
+            cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(76);
+            assert_eq!(
+                Survey::start(&cfg).is_some(),
+                matches!(ch, 13 | 23),
+                "channel {ch}"
+            );
         }
     }
 
