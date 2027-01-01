@@ -489,6 +489,7 @@ def check_paired_cpu(frames, max_us):
     times = {False: [], True: []}
     lane_times = []
     skip_fractions = []
+    skip_limit = 0.25
     baseline = None
     for trial in range(5):
         for enabled in ((False, True) if trial % 2 == 0 else (True, False)):
@@ -504,10 +505,10 @@ def check_paired_cpu(frames, max_us):
             continue
         off, on = (statistics.median(times[mode]) for mode in (False, True))
         worker_us = statistics.median(lane_times) * 1e6
-        # Allow an isolated overload. In most runs the worker must process
-        # more eligible lanes than it skips for every receiver.
+        # Allow an isolated overload. In most runs each receiver must
+        # process more than three quarters of its eligible lanes.
         median_skip = statistics.median(skip_fractions)
-        if median_skip < 0.5 and on <= 1.15 * off and worker_us <= max_us:
+        if median_skip < skip_limit and on <= 1.15 * off and worker_us <= max_us:
             break
         if trial + 1 == 3:
             # Keep the first three pairs. Extra samples can resolve a noisy
@@ -519,7 +520,7 @@ def check_paired_cpu(frames, max_us):
     lanes = sum(sum(paired_opportunities(row)[0].values()) for row in baseline[0])
     print(f'Median paired worker CPU per processed lane {worker_us:.1f} us (limit {max_us} us), '
           f'projected cost for {lanes} lanes {lanes * worker_us / 1000:.2f} ms')
-    assert median_skip < 0.5, skip_fractions
+    assert median_skip < skip_limit, skip_fractions
     assert on <= 1.15 * off, times
     assert worker_us <= max_us, (worker_us, max_us, lane_times)
 

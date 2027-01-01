@@ -70,7 +70,8 @@ address = "127.0.0.1:1235"
 # channel for 500 ms per round. BLE 39 covers Zigbee 26 in the same window.
 # survey_receivers = ["Receiver A", "Receiver B"]
 # Optional separate 802.15.4 counts from existing Bluetooth pairs on
-# survey receivers with phase_pairs enabled. See /api/status.
+# survey receivers with phase_pairs enabled. See /api/status. Counts
+# follow the listening frequency and can include off-channel signals.
 # paired_survey = true
 # networks = { ZHA = 15, Zigbee2MQTT = 25 } # optional labels only
 

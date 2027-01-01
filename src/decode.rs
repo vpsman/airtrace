@@ -183,15 +183,10 @@ fn zigbee<'a, const PAIRED: bool>(
     out: &mut Vec<Hit>,
 ) {
     let mut ignore = 254;
-    let compact = if PAIRED {
-        packed::compact_pairs(words)
-    } else {
-        None
-    };
-    let (input, size, filter, step) = if let Some(input) = &compact {
-        (input.as_slice(), len / 2, Filter::CompactZigbee, 2)
-    } else if PAIRED {
-        (words, len, Filter::PairedZigbee, 1)
+    let compact;
+    let (input, size, filter, step) = if PAIRED {
+        compact = packed::compact_pairs(words);
+        (compact.as_slice(), len / 2, Filter::CompactZigbee, 2)
     } else {
         (words, len, Filter::Zigbee, 1)
     };
@@ -336,7 +331,7 @@ fn local_name(data: &[u8]) -> Option<String> {
     short
 }
 
-// Complete paired lanes need only the Zigbee pass, with no extra lookahead.
+// Input is one complete lane from read_pair, with each decision duplicated.
 pub fn survey_counts(data: &[u8]) -> (u64, u64) {
     let expanded = std::cell::OnceCell::new();
     let bits = || expanded.get_or_init(|| unpack(data)).as_slice();
@@ -556,16 +551,11 @@ mod tests {
     fn check_paired_counts(bits: &[u8], expected: (u64, u64)) {
         // The fixture starts with five padding ticks. Removing one aligns
         // the duplicate samples exactly as in the paired reader.
-        for (samples, compact) in [(&bits[1..], true), (bits, false)] {
-            let mut data = bytes(samples);
-            assert_eq!(
-                packed::compact_pairs(&packed::words(&data)).is_some(),
-                compact
-            );
-            assert_eq!(survey_counts(&data), expected);
-            data.iter_mut().for_each(|b| *b = !*b);
-            assert_eq!(survey_counts(&data), expected);
-        }
+        let mut data = bytes(&bits[1..]);
+        assert!(data.iter().all(|b| (b ^ (b >> 1)) & 0x55 == 0));
+        assert_eq!(survey_counts(&data), expected);
+        data.iter_mut().for_each(|b| *b = !*b);
+        assert_eq!(survey_counts(&data), expected);
     }
 
     #[test]

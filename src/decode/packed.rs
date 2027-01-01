@@ -9,7 +9,8 @@ pub(super) enum Filter {
     Primary,
     Data,
     Zigbee,
-    PairedZigbee,
+    #[cfg(test)]
+    FullPairedZigbee,
     CompactZigbee,
 }
 
@@ -226,7 +227,8 @@ fn masks_inner(words: &[u64], out: &mut [u64], kind: Filter) {
             }
         }
         Filter::Zigbee => each!(zig_mask::<false, 2>),
-        Filter::PairedZigbee => each!(zig_mask::<true, 2>),
+        #[cfg(test)]
+        Filter::FullPairedZigbee => each!(zig_mask::<true, 2>),
         Filter::CompactZigbee => each!(zig_mask::<true, 1>),
     }
 }
@@ -269,15 +271,11 @@ fn alternate(x: u64) -> u32 {
 
 // The paired reader holds each decision for two ticks. Both ticks give
 // identical candidate masks and symbols, so filter just one of each pair.
-// Fall back to both phases if any sample lacks its duplicate.
-pub(super) fn compact_pairs(words: &[u64]) -> Option<Vec<u64>> {
+pub(super) fn compact_pairs(words: &[u64]) -> Vec<u64> {
     let raw = &words[5..];
-    if raw
+    debug_assert!(raw
         .iter()
-        .any(|&w| (w ^ (w >> 1)) & 0x5555555555555555 != 0)
-    {
-        return None;
-    }
+        .all(|&w| (w ^ (w >> 1)) & 0x5555555555555555 == 0));
     let mut result = Vec::with_capacity(5 + raw.len().div_ceil(2));
     result.resize(5, 0);
     for pair in raw.chunks(2) {
@@ -285,7 +283,7 @@ pub(super) fn compact_pairs(words: &[u64]) -> Option<Vec<u64>> {
         let hi = pair.get(1).map_or(0, |&w| alternate(w));
         result.push(u64::from(lo) | (u64::from(hi) << 32));
     }
-    Some(result)
+    result
 }
 
 pub(super) fn fast_word(words: &[u64], i: usize) -> u32 {
@@ -355,7 +353,7 @@ mod tests {
             Filter::Primary,
             Filter::Data,
             Filter::Zigbee,
-            Filter::PairedZigbee,
+            Filter::FullPairedZigbee,
         ]
         .map(|kind| {
             let masks = masks(&words, bits.len(), kind);
@@ -396,7 +394,7 @@ mod tests {
     #[test]
     fn compact_filter_matches_both_ticks_including_a_partial_word() {
         let mut seed = 78321u32;
-        let mut raw: Vec<u8> = (0..50003)
+        let raw: Vec<u8> = (0..50003)
             .map(|_| {
                 seed ^= seed << 13;
                 seed ^= seed >> 17;
@@ -406,8 +404,8 @@ mod tests {
             })
             .collect();
         let expanded = words(&raw);
-        let compact = compact_pairs(&expanded).unwrap();
-        let full = masks(&expanded, raw.len() * 8, Filter::PairedZigbee);
+        let compact = compact_pairs(&expanded);
+        let full = masks(&expanded, raw.len() * 8, Filter::FullPairedZigbee);
         let short = masks(&compact, raw.len() * 4, Filter::CompactZigbee);
         assert!(short.iter().any(|&m| m != 0));
         for i in 0..raw.len() * 8 {
@@ -417,8 +415,6 @@ mod tests {
                 (short[j / 64] >> (j % 64)) & 1
             );
         }
-        *raw.last_mut().unwrap() ^= 1;
-        assert!(compact_pairs(&words(&raw)).is_none());
     }
 
     #[test]

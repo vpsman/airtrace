@@ -211,6 +211,28 @@ pub(super) fn avoid_overlap(visits: &mut [(u16, bool)], busy: &[u16], full: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_lanes_duplicate_every_decision_for_the_compact_filter() {
+        let mut buf = vec![0u8; 62500 + 1320];
+        for (byte, row) in (0..=u8::MAX).zip(buf.as_chunks_mut::<RECORD>().0) {
+            row[..8].copy_from_slice(&[byte, !byte].repeat(4));
+        }
+        let [low, high] = read_pair(&mut &buf[..]).unwrap().raw;
+        for byte in 0..=u8::MAX {
+            let start = usize::from(byte) * 8;
+            for (lane, expected) in [(&low, byte), (&high, !byte)] {
+                let ticks = u64::from_be_bytes(lane[start..start + 8].try_into().unwrap());
+                for i in 0..32 {
+                    assert_eq!(
+                        (ticks >> (2 * i)) & 3,
+                        3 * u64::from((expected >> (i % 8)) & 1)
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn legacy_and_remote_pair_tails() {
         let mut buf = vec![0u8; 62500 + 1320];

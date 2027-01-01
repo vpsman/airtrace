@@ -141,7 +141,9 @@ If `unmatched_pairs`, `skipped`, `phase_pairs` and `pair_fallbacks` stay at zero
 
 Each channel reports `windows` (completed 100 ms samples including quiet ones), `frames` (checksum-verified frames with a readable sender address and PAN ID) and `us` (summed duration of those frames in microseconds). As in Talkers, acknowledgments are excluded.
 
-The channel identifies the tuned frequency. A strong nearby transmitter can appear on another channel. Airtrace checks for mirrored Bluetooth Classic access codes across the two lanes. That check does not apply to 802.15.4 frames. Multiple receivers can hear the same frame.
+The channel identifies the **listening frequency**. A valid checksum confirms the frame contents but cannot establish the transmitter’s channel. In a synthetic replay through the firmware filter, a strong signal on fixed channel 15 also appeared in the counters for channels 14 and 16, 5 MHz away. Other test signals decoded as far as 10 MHz from the listening frequency. These tests omit the radio’s analog filtering. They do not establish a maximum range or how often this happens in the field.
+
+Use these counts as observations only. They cannot establish channel occupancy or the number of distinct transmissions. Multiple receivers can hear the same frame, and the check for mirrored Bluetooth Classic access codes does not apply to 802.15.4 frames.
 
 Counters reset on restart. Remove the setting before downgrading to a collector that does not recognize it.
 

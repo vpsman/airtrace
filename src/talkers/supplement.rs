@@ -107,7 +107,7 @@ impl PairedSurvey {
                     channels.len() > 1,
                     "no spare lane revisits the only rotating channel ({channel})"
                 );
-                let warning = "no paired lane covers a rotating channel in the normal rotation";
+                let warning = "startup plan has no paired lane on a rotating channel";
                 eprintln!(
                     "Paired survey receiver {i} ({:?}): {warning}",
                     receiver.name
@@ -302,7 +302,10 @@ mod tests {
             .unwrap(),
         );
         let survey = PairedSurvey::start(&cfg).unwrap().unwrap();
-        assert!(survey.stats[&0].schedule_warning.is_some());
+        assert!(survey.stats[&0]
+            .schedule_warning
+            .unwrap()
+            .contains("startup"));
         assert_eq!(survey.channels.get(&2405), Some(&11));
         assert_eq!(survey.channels.get(&2475), Some(&25));
         cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(76);
