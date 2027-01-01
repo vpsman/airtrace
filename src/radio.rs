@@ -18,6 +18,8 @@ fn tune(stream: &mut impl Write, cmd: u8, n: u32) -> Result<()> {
 }
 
 const FFT: usize = 512;
+// Negative bins -204..=-103, -102..=-3, then positive bins 3..=102 and 103..=204.
+const GROUPS: [std::ops::Range<usize>; 4] = [308..410, 410..510, 3..103, 103..205];
 const HOPS: usize = N.div_ceil(4);
 
 #[derive(Default)]
@@ -73,38 +75,36 @@ pub fn sweep(
     let win: Vec<_> = (0..FFT)
         .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT as f32).cos())
         .collect();
-    let mut discard = vec![0; cfg.settle_ms * 500];
-    let mut data = vec![0; (cfg.dwell_ms * 250).div_ceil(FFT) * 2 * FFT];
+    let offset = cfg.settle_ms * 500;
+    let transforms = (cfg.dwell_ms * 250).div_ceil(FFT);
+    let mut wire = vec![0; offset + transforms * 2 * FFT];
+    let mut scratch = vec![C::default(); fft.get_inplace_scratch_len()];
     let mut samples = [C::default(); FFT];
     for i in 0..HOPS {
         tune(&mut s, 1, 2_400_100_000 + i as u32 * 200000)?;
         // No tune acknowledgement in rtl_tcp. Drain old samples and PLL settling.
-        s.read_exact(&mut discard)?;
-        s.read_exact(&mut data)?;
-        if let Some(b) = crate::activity::measure(i, &data) {
+        s.read_exact(&mut wire)?;
+        let data = &wire[offset..];
+        if let Some(b) = crate::activity::measure(i, data) {
             bursts.push(b)
         }
         let mut sum = [0f64; 4];
-        let mut count = [0u32; 4];
         for part in data.as_chunks::<{ 2 * FFT }>().0 {
             for (j, iq) in part.as_chunks::<2>().0.iter().enumerate() {
                 samples[j] = C::new(iq[0] as f32 - 127.5, iq[1] as f32 - 127.5) * (win[j] / 128.);
             }
-            fft.process(&mut samples);
-            for (k, z) in samples.iter().enumerate() {
-                let bin = (k as i32 + 256) % 512 - 256;
-                if bin.abs() < 3 || bin.abs() > 204 {
-                    continue;
+            fft.process_with_scratch(&mut samples, &mut scratch);
+            for (acc, group) in sum.iter_mut().zip(GROUPS) {
+                for z in &samples[group] {
+                    *acc += z.norm_sqr() as f64;
                 }
-                let group = ((bin * 250 + 51200) / 25600) as usize;
-                sum[group] += z.norm_sqr() as f64;
-                count[group] += 1;
             }
         }
         for k in 0..4 {
             // Hann equivalent noise bandwidth. Sum power per sub-band,
             // normalised to unit complex sinusoid, correcting skipped DC bins.
-            let p = sum[k] * 102.4 / (count[k] as f64 * 0.375 * (FFT * FFT) as f64);
+            let p = sum[k] * 102.4
+                / ((GROUPS[k].len() * transforms) as f64 * 0.375 * (FFT * FFT) as f64);
             bins.push((10. * p.log10()).round().clamp(-110., 0.) as i8);
         }
         let round = plan.get(&(i + 1));
@@ -256,6 +256,17 @@ pub fn demo_time() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fft_groups_match_the_frequency_grid() {
+        for k in 0..FFT {
+            let bin = (k as i32 + 256) % 512 - 256;
+            let expected = (3..=204)
+                .contains(&bin.abs())
+                .then(|| ((bin * 250 + 51200) / 25600) as usize);
+            assert_eq!(GROUPS.iter().position(|group| group.contains(&k)), expected);
+        }
+    }
+
     #[test]
     fn shared_rounds_respect_enabled_modes() {
         let mut cfg = crate::example();

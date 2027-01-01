@@ -1,13 +1,13 @@
 //! Passive Bluetooth observations from 4 Msps hard decisions. A BR/EDR
 //! access code can be shared by a whole piconet. Never turn it into a MAC.
-use super::{local_name, Hit};
+use super::{local_name, packed, packed::Filter, Hit};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
 mod fhs;
 pub(crate) use fhs::PREFIX as CLASSIC_PREFIX;
 
-const ADV: u32 = 0x8e89bed6;
+pub(super) const ADV: u32 = 0x8e89bed6;
 
 pub fn channel(mhz: u16) -> Option<u8> {
     match mhz {
@@ -187,14 +187,15 @@ impl Survey {
 
 // Core Vol 2, Part B §6.3.3. Check all 64 sync bits (including the
 // seven-bit Barker sequence) and the alternating preamble. No error repair.
-fn classic(word: u64, bits: &[u8], end: usize) -> bool {
+fn classic<'a>(word: u64, bits: impl Fn() -> &'a [u8], end: usize) -> bool {
     if !matches!(word >> 57, 0x58 | 0x27) || end < 67 * 4 {
         return false;
     }
-    if (0..4).any(|j| bits[end - (67 - j) * 4] != (word as u8 & 1) ^ (j as u8 % 2)) {
+    if !matches!(sync_remainder(word), 0 | 0x3_7cd0_eb66) {
         return false;
     }
-    matches!(sync_remainder(word), 0 | 0x3_7cd0_eb66)
+    let bits = bits();
+    (0..4).all(|j| bits[end - (67 - j) * 4] == (word as u8 & 1) ^ (j as u8 % 2))
 }
 
 // Require a trailer and a plausible 1/3-rate repeated header. A short
@@ -438,23 +439,84 @@ fn packet(
     }))
 }
 
+#[cfg(test)]
 pub fn scan(mhz: u16, bits: &[u8], range: Range<usize>, survey: &mut Survey, out: &mut Vec<Hit>) {
-    let ch = channel(mhz);
-    let mut words = [0u64; 4];
+    let mut v = vec![0u64; 5 + bits.len().div_ceil(64)];
+    for (i, &x) in bits.iter().enumerate() {
+        v[i / 64 + 5] |= (x as u64) << (i % 64);
+    }
+    packed_scan(&v, mhz, || bits, range, survey, out);
+}
+
+// A connection learned mid-batch may be missing from the precomputed masks.
+// Finish with rolling words so further connections need no additional passes.
+fn scalar(mhz: u16, bits: &[u8], range: Range<usize>, survey: &mut Survey, out: &mut Vec<Hit>) {
+    let mut slow = [0u64; 4];
     let mut fast = [0u32; 2];
+    let candidates = bits.iter().take(range.end).enumerate().map(|(i, &bit)| {
+        let w = (slow[i % 4] >> 1) | (u64::from(bit) << 63);
+        let f = (fast[i % 2] >> 1) | (u32::from(bit) << 31);
+        slow[i % 4] = w;
+        fast[i % 2] = f;
+        (i, w, f)
+    });
+    scan_candidates::<false>(mhz, || bits, range, survey, out, candidates)
+}
+
+pub(super) fn packed_scan<'a>(
+    words: &[u64],
+    mhz: u16,
+    bits: impl Fn() -> &'a [u8],
+    range: Range<usize>,
+    survey: &mut Survey,
+    out: &mut Vec<Hit>,
+) {
+    let filter = match channel(mhz) {
+        None => Filter::Classic,
+        Some(37..) => Filter::Primary,
+        Some(_) => Filter::Data,
+    };
+    let end = range.end;
+    let mut masks = packed::masks(words, end, filter);
+    let data = matches!(filter, Filter::Data);
+    if data {
+        for link in &survey.links.0 {
+            packed::add_link(words, &mut masks, link.aa);
+        }
+    }
+    let candidates = masks
+        .into_iter()
+        .enumerate()
+        .flat_map(|(j, mask)| packed::indices(mask, j * 64, end))
+        .map(|i| {
+            let f = if data { packed::fast_word(words, i) } else { 0 };
+            (i, packed::slow_word(words, i), f)
+        });
+    scan_candidates::<true>(mhz, bits, range, survey, out, candidates)
+}
+
+fn scan_candidates<'a, const FILTERED: bool>(
+    mhz: u16,
+    bits: impl Fn() -> &'a [u8],
+    range: Range<usize>,
+    survey: &mut Survey,
+    out: &mut Vec<Hit>,
+    candidates: impl Iterator<Item = (usize, u64, u32)>,
+) {
+    let ch = channel(mhz);
     let mut skip_classic = 0;
     let mut skip_le = range.start + survey.skip_le;
-    for (i, &bit) in bits.iter().take(range.end).enumerate() {
-        let w = (words[i % 4] >> 1) | (u64::from(bit) << 63);
-        words[i % 4] = w;
-        let f = (fast[i % 2] >> 1) | (u32::from(bit) << 31);
-        fast[i % 2] = f;
-        if i >= skip_classic && classic(w, bits, i) {
+    // remember() appends new addresses even when it evicts an old one.
+    // A scan request leaves the index alone and needs no restart.
+    let newest = |s: &Survey| s.links.0.last().map(|link| link.aa);
+    let masked_last = newest(survey);
+    for (i, w, f) in candidates {
+        if i >= skip_classic && classic(w, &bits, i) {
             if i >= range.start {
                 survey.counts.classic += 1;
-                if let Some(hit) = fhs::sender(w, bits, i) {
+                if let Some(hit) = fhs::sender(w, bits(), i) {
                     out.push(hit);
-                } else if let Some(lap) = link_lap(w, bits, i) {
+                } else if let Some(lap) = link_lap(w, bits(), i) {
                     survey.activity.push((i, lap));
                 }
                 if let Some(codes) = &mut survey.codes {
@@ -483,17 +545,22 @@ pub fn scan(mhz: u16, bits: &[u8], range: Range<usize>, survey: &mut Survey, out
             } else if phy == Phy::One
                 && i >= 316
                 && matches!(word, 0x3c3c3c3c | 0xc3c3c3c3)
-                && (32..80).all(|j| bits[i - j * 4] == ((word >> (31 - j % 32)) & 1) as u8)
+                && (32..80).all(|j| bits()[i - j * 4] == ((word >> (31 - j % 32)) & 1) as u8)
             {
                 (Phy::Coded(8), 0, (word & 1) as u8)
             } else {
                 continue;
             };
-            if let Some(hit) = packet(bits, i, ch, phy, aa, inv, survey) {
+            if let Some(hit) = packet(bits(), i, ch, phy, aa, inv, survey) {
                 if let Some(hit) = hit {
                     out.push(hit);
                 }
                 skip_le = i + 4;
+                if FILTERED && ch < 37 && newest(survey) != masked_last {
+                    // Rebuild rolling history without committing an earlier hit twice.
+                    survey.skip_le = skip_le - (i + 1);
+                    return scalar(mhz, bits(), i + 1..range.end, survey, out);
+                }
                 break;
             }
         }
@@ -616,9 +683,42 @@ mod tests {
         receive(&mut s, 2428, &data, 4);
         assert_eq!(links.finish(s).data, 2);
         data[44] ^= 1;
+        // Retain the original address in both polarities up to the link cap.
+        for n in 1..=63 {
+            links.remember(Link {
+                aa: 0x01234560 + (n << 16),
+                crc: n,
+                at: 1,
+            });
+            let mut s = links.start(100);
+            for step in [2, 4] {
+                for invert in [0, 1] {
+                    let frame: Vec<_> = data.iter().map(|b| b ^ invert).collect();
+                    receive(&mut s, 2428, &frame, step);
+                }
+            }
+            assert_eq!(s.counts.data, 4);
+        }
         let mut expired = links.start(300_100);
         receive(&mut expired, 2428, &data, 4);
         assert_eq!(expired.counts.data, 0);
+    }
+
+    #[test]
+    fn auxiliary_connection_and_data_in_one_batch() {
+        // A connection request whitened for channel 11, followed by data on
+        // its new access address. The initial masks cannot know that address.
+        let mut air = bits("d6be898e5611d9b89b0c21cd3cf478a9ff59138e8c20a1f6750592e505feb851322a4b182bf3a92791427f");
+        air.extend(bits("7b4125395233465a84"));
+        for step in [2, 4] {
+            for invert in [0, 1] {
+                let frame: Vec<_> = air.iter().map(|b| b ^ invert).collect();
+                let mut s = Survey::default();
+                assert_eq!(receive(&mut s, 2428, &frame, step).len(), 1);
+                assert_eq!(s.counts.requests, 1);
+                assert_eq!(s.counts.data, 1);
+            }
+        }
     }
 
     #[test]
