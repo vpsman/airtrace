@@ -227,6 +227,51 @@ mod tests {
     }
 
     #[test]
+    fn guide_estimates_match_scheduled_lanes_per_round() {
+        let mut cfg = crate::example();
+        cfg.receiver[0].phase_pairs = true;
+        cfg.talkers = Some(
+            toml::from_str(
+                r#"paired_survey = true
+                survey_receivers = ["Receiver A"]
+                channels = [15,25]"#,
+            )
+            .unwrap(),
+        );
+        // Count opportunities before queueing, independent of decoding success.
+        // Use the precision of the estimates in docs/guide.md.
+        const ROUNDS: usize = 1300;
+        for (windows, expected) in [(None, 0.45..0.55), (Some(76), 11.5..12.5)] {
+            cfg.talkers.as_mut().unwrap().bluetooth_windows = windows;
+            let settings = cfg.talkers.as_ref().unwrap();
+            let survey = PairedSurvey::start(&cfg).unwrap().unwrap();
+            for offset in 0..4 {
+                let (mut channel, mut last_mhz) = (0, 0);
+                let mut lanes = 0;
+                for _ in 0..ROUNDS {
+                    let (mhz, _) = settings
+                        .next_survey(&cfg.receiver[0], &mut channel)
+                        .unwrap();
+                    let plan = settings.bluetooth_plan(offset, &mut last_mhz, Some(mhz), true);
+                    for (f, two) in phase::pairs(plan) {
+                        if let Some(low) = phase::pair_low(f, two, settings.full_bluetooth_scan()) {
+                            lanes += [low, low + 8]
+                                .iter()
+                                .filter(|f| survey.channels.contains_key(f))
+                                .count();
+                        }
+                    }
+                }
+                let rate = lanes as f64 / ROUNDS as f64;
+                assert!(
+                    expected.contains(&rate),
+                    "{windows:?}, receiver {offset}: {rate}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn sparse_rotation_warns_without_excluding_either_channel() {
         let mut cfg = crate::example();
         cfg.receiver[0].phase_pairs = true;

@@ -158,6 +158,19 @@ def phase_sweep(server):
             s.sendall(bytes([128])*18192)
 
 
+def paired_worker_seconds(pid):
+    """Linux schedstat reports CPU nanoseconds without time waiting on the queue."""
+    for task in Path(f'/proc/{pid}/task').glob('*'):
+        try:
+            if (task / 'comm').read_text().strip() == 'paired-survey':
+                ns = int((task / 'schedstat').read_text().split()[0])
+                return ns / 1e9 if ns else None
+        except (FileNotFoundError, PermissionError):
+            # Transient threads may exit, and some systems restrict procfs.
+            continue
+    return None
+
+
 def paired_survey_load(enabled, frames):
     """Replay the same full round on four radios without hardware dwell delays."""
     def serve(server, count):
@@ -217,6 +230,7 @@ bluetooth_windows = 76
             with urlopen(f'http://127.0.0.1:{port}/api/{endpoint}', timeout=2) as reply:
                 return json.load(reply)
 
+        lane_cpu = None
         before = os.times()
         p = subprocess.Popen([APP, config], cwd=directory)
         try:
@@ -247,6 +261,9 @@ bluetooth_windows = 76
                     assert 'schedule_warning' not in r
                     for c in r['channels'].values():
                         assert c == dict(windows=1, frames=i+1, us=608*(i+1)), stats
+                worker_cpu = paired_worker_seconds(p.pid)
+                if worker_cpu is not None:
+                    lane_cpu = worker_cpu / (48 - skipped)
                 print(f'Paired survey processed {48-skipped} lanes and skipped {skipped}')
             else:
                 assert stats is None
@@ -258,7 +275,7 @@ bluetooth_windows = 76
         sender, = report['senders']
         assert sender['id'] == '06:05:04:03:02:01' and sender['count'] == sender['windows'] == 4
         sender.pop('last')  # Wall-clock timestamps differ between processes.
-        return (commands, report['bluetooth'], report['coverage'], sender), cpu
+        return (commands, report['bluetooth'], report['coverage'], sender), cpu, lane_cpu
 
 
 def compare_paired_surveys():
@@ -268,17 +285,28 @@ def compare_paired_surveys():
     # Alternate order to reduce warm-up bias. Only flag large regressions on
     # shared runners, where a single round is too noisy to measure small costs.
     times = {False: [], True: []}
+    lane_times = []
     baseline = None
     for trial in range(5):
         for enabled in ((False, True) if trial % 2 == 0 else (True, False)):
-            result, cpu = paired_survey_load(enabled, frames)
+            result, cpu, lane_cpu = paired_survey_load(enabled, frames)
             if baseline is None:
                 baseline = result
             assert result == baseline
             times[enabled].append(cpu)
+            if lane_cpu is not None:
+                lane_times.append(lane_cpu)
     off, on = (statistics.median(times[mode]) for mode in (False, True))
     print(f'Four receivers, median collector CPU seconds, off {off:.3f}, on {on:.3f}')
     assert on <= 1.5 * off, times
+    if len(lane_times) == len(times[True]):
+        # Project the worker cost onto all 48 eligible lanes so skipped work
+        # cannot mask a slowdown. Allow 15% of baseline CPU for this fixture.
+        per_lane = statistics.median(lane_times)
+        print(f'Median paired worker CPU per processed lane {per_lane * 1e6:.1f} us')
+        assert 48 * per_lane <= 0.15 * off, (lane_times, off)
+    else:
+        print('Worker CPU comparison unavailable without per-thread schedstat')
     print('PASS: four receivers preserve visits, Bluetooth records, coverage and sender counts')
 
 
