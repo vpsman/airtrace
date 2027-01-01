@@ -180,7 +180,7 @@ fn zigbee<'a, const PAIRED: bool>(
     bits: impl Fn() -> &'a [u8],
     len: usize,
     words: &[u64],
-    out: &mut Vec<Hit>,
+    mut emit: impl FnMut(Hit, bool),
 ) {
     let mut ignore = 254;
     let compact;
@@ -215,6 +215,7 @@ fn zigbee<'a, const PAIRED: bool>(
                     let k = (0..16).min_by_key(|&i| dist(w ^ inv, i))?;
                     (dist(w ^ inv, k) <= 8).then_some(k)
                 })
+                .map(|frame| (frame, inv != 0))
             };
             // A boundary delimiter can also pass the normal prefilter.
             // Prefer a valid ordinary decode and never count both.
@@ -235,15 +236,19 @@ fn zigbee<'a, const PAIRED: bool>(
                 frame(bits(), i + 2, |w| {
                     (0..16).find(|&k| boundary_match(w ^ inv, k))
                 })
+                .map(|frame| (frame, inv != 0))
             });
-            if let Some(Frame { address, psdu_len }) = decoded {
+            if let Some((Frame { address, psdu_len }, inverted)) = decoded {
                 if let Some(address) = address {
-                    out.push(Hit {
-                        offset: i,
-                        address,
-                        // Four preamble bytes, SFD, PHR, then the PSDU including FCS.
-                        us: (6 + u64::from(psdu_len)) * 32,
-                    });
+                    emit(
+                        Hit {
+                            offset: i,
+                            address,
+                            // Four preamble bytes, SFD, PHR, then the PSDU including FCS.
+                            us: (6 + u64::from(psdu_len)) * 32,
+                        },
+                        inverted,
+                    );
                 } else if !PAIRED {
                     continue;
                 }
@@ -331,13 +336,35 @@ fn local_name(data: &[u8]) -> Option<String> {
     short
 }
 
+// Inverted observations are a subset of the totals. Polarity alone cannot
+// distinguish an on-channel frame from an off-channel image.
+#[derive(Default, Debug, PartialEq)]
+pub struct SurveyCounts {
+    pub frames: u64,
+    pub us: u64,
+    pub inverted_frames: u64,
+    pub inverted_us: u64,
+}
+
 // Input is one complete lane from read_pair, with each decision duplicated.
-pub fn survey_counts(data: &[u8]) -> (u64, u64) {
+pub fn survey_counts(data: &[u8]) -> SurveyCounts {
     let expanded = std::cell::OnceCell::new();
     let bits = || expanded.get_or_init(|| unpack(data)).as_slice();
-    let mut hits = Vec::new();
-    zigbee::<true>(bits, data.len() * 8, &packed::words(data), &mut hits);
-    (hits.len() as u64, hits.iter().map(|hit| hit.us).sum())
+    let mut counts = SurveyCounts::default();
+    zigbee::<true>(
+        bits,
+        data.len() * 8,
+        &packed::words(data),
+        |hit, inverted| {
+            counts.frames += 1;
+            counts.us += hit.us;
+            if inverted {
+                counts.inverted_frames += 1;
+                counts.inverted_us += hit.us;
+            }
+        },
+    );
+    counts
 }
 
 // A complete frame can span two reads. Re-decode a bounded overlap and
@@ -364,7 +391,7 @@ pub fn batch(
     let words = packed::words(&data[base..hi]);
     let mut out = Vec::new();
     if !bluetooth_only && (2405..=2480).contains(&mhz) && mhz.is_multiple_of(5) {
-        zigbee::<false>(bits, (hi - base) * 8, &words, &mut out);
+        zigbee::<false>(bits, (hi - base) * 8, &words, |hit, _| out.push(hit));
     }
     bluetooth::packed_scan(
         &words,
@@ -553,9 +580,25 @@ mod tests {
         // the duplicate samples exactly as in the paired reader.
         let mut data = bytes(&bits[1..]);
         assert!(data.iter().all(|b| (b ^ (b >> 1)) & 0x55 == 0));
-        assert_eq!(survey_counts(&data), expected);
+        let (frames, us) = expected;
+        assert_eq!(
+            survey_counts(&data),
+            SurveyCounts {
+                frames,
+                us,
+                ..Default::default()
+            }
+        );
         data.iter_mut().for_each(|b| *b = !*b);
-        assert_eq!(survey_counts(&data), expected);
+        assert_eq!(
+            survey_counts(&data),
+            SurveyCounts {
+                frames,
+                us,
+                inverted_frames: frames,
+                inverted_us: us
+            }
+        );
     }
 
     #[test]
@@ -590,6 +633,20 @@ mod tests {
         packet[5] = 30; // 9-byte MAC header, 19-byte payload, 2-byte FCS.
         packet.extend(ZIGBEE_FRAME);
         packet.extend(crc16(&packet[6..]).to_le_bytes());
+        // An inverted outer frame followed by a shorter ordinary frame.
+        // Only the first duration belongs in the inverted subtotal.
+        let mut mixed = bytes(&zigbee_air_data(&packet)[1..]);
+        mixed.iter_mut().for_each(|b| *b = !*b);
+        mixed.extend(bytes(&zigbee_air()[1..]));
+        assert_eq!(
+            survey_counts(&mixed),
+            SurveyCounts {
+                frames: 2,
+                us: 1760,
+                inverted_frames: 1,
+                inverted_us: 1152,
+            }
+        );
         for expected in [(1, 1152), (2, 1760)] {
             let air = zigbee_air_data(&packet);
             let boundary: Vec<_> = air.windows(3).map(|w| w[0] & w[2]).collect();
@@ -631,7 +688,11 @@ mod tests {
         assert_eq!(hits.len(), 4);
         assert_eq!(
             survey_counts(&data),
-            (hits.len() as u64, hits.iter().map(|hit| hit.us).sum())
+            SurveyCounts {
+                frames: hits.len() as u64,
+                us: hits.iter().map(|hit| hit.us).sum(),
+                ..Default::default()
+            }
         );
     }
 

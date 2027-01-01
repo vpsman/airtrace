@@ -137,15 +137,17 @@ When active, `paired_survey` lists participating receivers by zero-based index. 
 - `skipped` counts eligible lanes the worker could not accept.
 - If both are zero, check `phase_pairs` and `pair_fallbacks` for that receiver under `radios` in `GET /api/talkers?minutes=5`. Failed pairs and single-frequency fallback visits leave the survey counters unchanged.
 
-All four counters accumulate since collector startup. The `minutes` parameter limits the traffic summary only. If all four stay at zero while Bluetooth visits continue, the schedule may be producing only single-frequency visits. For example, a round with two frequencies less than 8 MHz apart cannot form a pair. Check for this before treating an empty map as a receiver fault.
+The collector resets `unmatched_pairs`, `skipped`, `phase_pairs`, `pair_fallbacks` and the per-channel survey counts on restart. The `minutes` parameter limits the traffic summary only. If all four receiver counters stay at zero while Bluetooth visits continue, the schedule may be producing only single-frequency visits. For example, a round with two frequencies less than 8 MHz apart cannot form a pair.
 
-Each channel reports `listening_mhz` (the frequency of the sampled lane), `windows` (completed 100 ms samples including quiet ones), `frames` (checksum-verified frames with a readable sender address and PAN ID) and `us` (summed duration of those frames in microseconds). As in Talkers, acknowledgments are excluded.
+Each channel reports `listening_mhz` (always the channel centre), `windows` (completed 100 ms samples including quiet ones), `frames` (checksum-verified frames with a readable sender address and PAN ID) and `us` (summed duration of those frames in microseconds). As in Talkers, acknowledgments are excluded.
 
-For example, a pair centred at 2424 MHz samples lanes at 2420 and 2428 MHz. The first lane reports `listening_mhz` of 2420 under channel 14. A valid checksum cannot establish the transmitter’s channel. In a synthetic replay through the firmware filter, a strong signal on fixed channel 15 also appeared in the counters for channels 14 and 16, 5 MHz away. Other test signals decoded as far as 10 MHz from the listening frequency. These tests omit the radio’s analog filtering. They do not establish a maximum range or how often this happens in the field.
+For example, a pair centred at 2424 MHz samples lanes at 2420 and 2428 MHz. The survey reports 2420 MHz under channel 14 and ignores 2428 MHz because it lies off the channel grid. A valid checksum cannot establish the transmitter’s channel.
+
+`inverted_frames` and `inverted_us` are the portions of `frames` and `us` decoded with reversed phase signs. Subtract them from the totals to examine just the other polarity. In a synthetic replay through the firmware filter, a strong signal on fixed channel 15 appeared with inverted signs on channels 14 and 16, 5 MHz away. Signals 10 MHz away could decode with the same polarity as an on-channel signal. These tests omit the radio’s analog filtering. Neither polarity proves which channel sent the frame.
 
 Use these counts as observations only. They cannot establish channel occupancy or the number of distinct transmissions. Multiple receivers can hear the same frame, and the check for mirrored Bluetooth Classic access codes does not apply to 802.15.4 frames.
 
-Counters reset on restart. Remove the setting before downgrading to a collector that does not recognize it.
+Remove the setting before downgrading to a collector that does not recognize it.
 
 ### Round timing
 

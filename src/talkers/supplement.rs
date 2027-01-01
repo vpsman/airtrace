@@ -9,6 +9,8 @@ struct Counts {
     windows: u64,
     frames: u64,
     us: u64,
+    inverted_frames: u64,
+    inverted_us: u64,
 }
 
 #[derive(Default, Serialize)]
@@ -129,15 +131,17 @@ impl PairedSurvey {
             .name("paired-survey".into())
             .spawn(move || {
                 for job in rx {
-                    let (frames, us) = decode::survey_counts(&job.data);
+                    let sample = decode::survey_counts(&job.data);
                     let mut channels = totals[&job.rx].channels.lock().unwrap();
                     let counts = channels.entry(job.channel).or_insert(Counts {
                         listening_mhz: job.listening_mhz,
                         ..Default::default()
                     });
                     counts.windows += 1;
-                    counts.frames += frames;
-                    counts.us += us;
+                    counts.frames += sample.frames;
+                    counts.us += sample.us;
+                    counts.inverted_frames += sample.inverted_frames;
+                    counts.inverted_us += sample.inverted_us;
                 }
             })?;
         Ok(Some(Self {
