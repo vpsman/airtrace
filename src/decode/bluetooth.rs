@@ -448,8 +448,8 @@ pub fn scan(mhz: u16, bits: &[u8], range: Range<usize>, survey: &mut Survey, out
     packed_scan(&v, mhz, || bits, range, survey, out);
 }
 
-// Switch to rolling words when many links would require repeated full passes,
-// or a verified request changes the set of addresses midway through the batch.
+// A connection learned mid-batch may be missing from the precomputed masks.
+// Finish with rolling words so further connections need no additional passes.
 fn scalar(mhz: u16, bits: &[u8], range: Range<usize>, survey: &mut Survey, out: &mut Vec<Hit>) {
     let mut slow = [0u64; 4];
     let mut fast = [0u32; 2];
@@ -474,7 +474,6 @@ pub(super) fn packed_scan<'a>(
     let filter = match channel(mhz) {
         None => Filter::Classic,
         Some(37..) => Filter::Primary,
-        Some(_) if survey.links.0.len() > 4 => return scalar(mhz, bits(), range, survey, out),
         Some(_) => Filter::Data,
     };
     let end = range.end;
@@ -507,7 +506,10 @@ fn scan_candidates<'a, const FILTERED: bool>(
     let ch = channel(mhz);
     let mut skip_classic = 0;
     let mut skip_le = range.start + survey.skip_le;
-    let requests = survey.counts.requests;
+    // remember() appends new addresses even when it evicts an old one.
+    // A scan request leaves the index alone and needs no restart.
+    let newest = |s: &Survey| s.links.0.last().map(|link| link.aa);
+    let masked_last = newest(survey);
     for (i, w, f) in candidates {
         if i >= skip_classic && classic(w, &bits, i) {
             if i >= range.start {
@@ -554,14 +556,13 @@ fn scan_candidates<'a, const FILTERED: bool>(
                     out.push(hit);
                 }
                 skip_le = i + 4;
+                if FILTERED && ch < 37 && newest(survey) != masked_last {
+                    // Rebuild rolling history without committing an earlier hit twice.
+                    survey.skip_le = skip_le - (i + 1);
+                    return scalar(mhz, bits(), i + 1..range.end, survey, out);
+                }
                 break;
             }
-        }
-
-        if FILTERED && ch < 37 && survey.counts.requests != requests {
-            // Rebuild the rolling history without committing any earlier hit twice.
-            survey.skip_le = skip_le.saturating_sub(i + 1);
-            return scalar(mhz, bits(), i + 1..range.end, survey, out);
         }
     }
     survey.skip_le = skip_le.saturating_sub(range.end);
@@ -682,11 +683,10 @@ mod tests {
         receive(&mut s, 2428, &data, 4);
         assert_eq!(links.finish(s).data, 2);
         data[44] ^= 1;
-        // Four known addresses use the packed filter. The fifth switches
-        // to rolling words. Both paths must accept either polarity.
-        for n in 1..=4 {
+        // Retain the original address in both polarities up to the link cap.
+        for n in 1..=63 {
             links.remember(Link {
-                aa: 0x01234560 + n,
+                aa: 0x01234560 + (n << 16),
                 crc: n,
                 at: 1,
             });
@@ -702,6 +702,23 @@ mod tests {
         let mut expired = links.start(300_100);
         receive(&mut expired, 2428, &data, 4);
         assert_eq!(expired.counts.data, 0);
+    }
+
+    #[test]
+    fn auxiliary_connection_and_data_in_one_batch() {
+        // A connection request whitened for channel 11, followed by data on
+        // its new access address. The initial masks cannot know that address.
+        let mut air = bits("d6be898e5611d9b89b0c21cd3cf478a9ff59138e8c20a1f6750592e505feb851322a4b182bf3a92791427f");
+        air.extend(bits("7b4125395233465a84"));
+        for step in [2, 4] {
+            for invert in [0, 1] {
+                let frame: Vec<_> = air.iter().map(|b| b ^ invert).collect();
+                let mut s = Survey::default();
+                assert_eq!(receive(&mut s, 2428, &frame, step).len(), 1);
+                assert_eq!(s.counts.requests, 1);
+                assert_eq!(s.counts.data, 1);
+            }
+        }
     }
 
     #[test]
