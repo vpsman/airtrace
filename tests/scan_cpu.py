@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 import time
 
-from integration import APP, ROOT, exact, listen, zigbee_chips
+from integration import APP, ROOT, exact, listen
 
 
 def phase(noise, mhz, fixed):
@@ -43,7 +43,15 @@ def phase(noise, mhz, fixed):
         inject(22000, 'd6be898e47bebbc21e35495b80f09f938094655ea9', 2)
     if mhz in (2425, 2475, 2480):
         # 802.15.4 packet spanning a read boundary.
-        chips = ''.join(bit * 2 for bit in zigbee_chips())
+        chips = ''
+        for byte in bytes.fromhex('00000000a70d618817cdab0000341201029c14'):
+            for symbol in (byte & 15, byte >> 4):
+                shift = 4 * (symbol % 8)
+                w = ((0xd9c3522e >> shift) | (0xd9c3522e << (32 - shift))) & 0xffffffff
+                if symbol >= 8:
+                    w ^= 0x55555555
+                signs = (w ^ (w >> 1) ^ 0x55555555) & 0x7fffffff
+                chips += ''.join(str((signs >> i) & 1) * 2 for i in reversed(range(32)))
         size = len(chips) // 8
         raw[159950:159950 + size] = int(chips, 2).to_bytes(size, 'big')
     return raw

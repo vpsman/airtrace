@@ -108,17 +108,28 @@ def radio(server, index, plans):
                     pass
 
 
-def zigbee_chips():
-    chips = ''
+def paired_survey_samples(directory):
+    # Half-sine O-QPSK as continuous phase, 8 samples per chip at 16 MHz.
+    # Use the high lane (+4 MHz with inverted Q) and the known MAC/FCS vector.
+    data = bytearray(144 * 256 * 4)
+    n, phase, previous = 2049, 0, 0
     for byte in bytes.fromhex('00000000a70d618817cdab0000341201029c14'):
         for symbol in (byte & 15, byte >> 4):
             shift = 4 * (symbol % 8)
-            w = ((0xd9c3522e >> shift) | (0xd9c3522e << (32 - shift))) & 0xffffffff
+            w = (0xd9c3522e >> shift) | (0xd9c3522e << (32 - shift))
             if symbol >= 8:
                 w ^= 0x55555555
-            signs = (w ^ (w >> 1) ^ 0x55555555) & 0x7fffffff
-            chips += ''.join(str((signs >> i) & 1) for i in reversed(range(32)))
-    return chips
+            for k in range(32):
+                chip = (w >> (31-k)) & 1
+                direction = 1 - 2 * (chip ^ previous ^ (k & 1))
+                previous = chip
+                for _ in range(8):
+                    phase += direction * math.tau / 32
+                    a = phase - math.tau * n / 4
+                    i, q = round(80*math.cos(a)), round(80*math.sin(a))
+                    struct.pack_into('=I', data, 4*n, (i & 1023) | ((q & 1023) << 10))
+                    n += 1
+    return subprocess.check_output([Path(directory) / 'phase_pair'], input=data)
 
 
 def paired_samples(directory):
@@ -152,6 +163,8 @@ def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure
             port = sock.getsockname()[1]
         server.settimeout(5)
         fixture = paired_samples(directory) if not fallback else b''
+        if survey:
+            survey_fixture = paired_survey_samples(directory)
         if not fallback:
             # One damaged GIAC recovered by the board across a block boundary.
             program = Path(directory) / 'classic'
@@ -206,11 +219,7 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
             if paired and mhz == 2408:
                 data[12500:12500+len(fixture)] = fixture
             if survey and paired and mhz == 2411:
-                # 2415 MHz is the high lane. Interleave four byte pairs
-                # and two power bytes per record after the settling period.
-                chips = zigbee_chips()
-                for i, byte in enumerate(int(chips, 2).to_bytes(len(chips)//8, 'big')):
-                    data[12500 + 10*(i//4) + 2*(i%4) + 1] = byte
+                data[12500:12500+len(survey_fixture)] = survey_fixture
             # One queued block after the old partial block, fragmented marker.
             s.sendall(bytes(1440) + (b'AT-PAIR1' if paired else b'AT-PHS4!'))
             s.sendall(cmd[1:] + data)

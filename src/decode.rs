@@ -482,10 +482,12 @@ mod tests {
         assert_eq!(good[0].address.0, "ABCD/1234");
         assert_eq!(good[0].address.2, Some(0));
         assert_eq!(good[0].us, 608);
+        assert_eq!(survey_counts(&bytes(&air)), (1, 608));
         assert!(scan(2425, &bytes(&air[..air.len() - 32])).is_empty());
         let start = air.len() - 8 - 64;
         air[start..start + 64].fill(0);
         assert!(scan(2425, &bytes(&air)).is_empty());
+        assert_eq!(survey_counts(&bytes(&air)), (0, 0));
         assert_eq!(crc16(b"123456789"), 0x2189);
     }
 }
