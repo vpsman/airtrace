@@ -33,13 +33,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Test receiver counters and the collector
+        shell: bash
         run: |
           python3 -m unittest discover -s firmware/tests
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --release --locked
           cargo build --release --locked
-          TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 TEST_REQUIRE_SCHEDSTAT=1 python3 tests/integration.py
+          TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 TEST_REQUIRE_SCHEDSTAT=1 python3 tests/integration.py \
+            | tee "$RUNNER_TEMP/airtrace-integration.log"
       - name: Get the 0.25.0 dashboard for the mixed-version tab test
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,3 +81,8 @@ jobs:
             echo "::error::Failed browser suites: ${failed[*]}"
             exit 1
           fi
+      - name: Report paired survey CPU measurements
+        shell: bash
+        run: |
+          awk '/^(Four receivers,|Linux schedstat worker samples|Median paired worker CPU)/ { print "- " $0 }' \
+            "$RUNNER_TEMP/airtrace-integration.log" | tee -a "$GITHUB_STEP_SUMMARY"

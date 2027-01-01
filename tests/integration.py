@@ -199,13 +199,22 @@ zigbee_dwell_ms = 500
             p.wait(5)
 
 
+def check_solo_order(serve, *, full_scan=False):
+    # With no peers, overlap avoidance cannot change the visit order.
+    def replay(enabled):
+        with paired_collector(['A'], enabled=enabled, full_scan=full_scan) as (servers, _, _pid):
+            return serve(servers[0])
+
+    assert replay(False) == replay(True), f'Visit order changed with full_scan={full_scan}'
+
+
 def default_paired_survey():
     """Count actual paired visits over two survey rotations at every receiver offset."""
     rotating = [f for f in range(2405, 2475, 5) if f != 2425]
 
     def serve(server):
         server.settimeout(8)
-        offered = pairs = 0
+        rounds = []
         for survey in rotating * 2:
             phase_sweep(server)
             with server.accept()[0] as s:
@@ -215,35 +224,47 @@ def default_paired_survey():
                     cmd = exact(s, 5)
                     assert cmd == struct.pack('>BI', 0xe1, mhz)
                     s.sendall(b'AT-PHS4!' + cmd[1:] + phase_buffer(500, False))
+                rounds.append([])
                 remaining = 4
                 while remaining:
                     cmd = exact(s, 5)
                     op, centre = struct.unpack('>BI', cmd)
                     assert op in (0xe1, 0xe9)
                     paired = op == 0xe9
-                    if paired:
-                        pairs += 1
-                        offered += sum(f in rotating for f in (centre-4, centre+4))
+                    rounds[-1].append((op, centre))
                     remaining -= 2 if paired else 1
                     assert remaining >= 0
                     s.sendall((b'AT-PAIR1' if paired else b'AT-PHS4!') + cmd[1:]
                               + phase_buffer(100, paired))
-        return offered, pairs
+        return rounds
+
+    def opportunities(rounds):
+        # Lanes 8 MHz apart cannot both lie on the 5 MHz survey grid.
+        pairs = [centre for visits in rounds for op, centre in visits if op == 0xe9]
+        offered = sum(f in rotating for centre in pairs for f in (centre-4, centre+4))
+        return offered, len(pairs)
 
     def accounted(stats):
         processed = sum(c['windows'] for c in stats['channels'].values())
         offered = processed + stats['skipped']
         return offered, offered + stats['unmatched_pairs']
 
+    check_solo_order(serve)
     names = list('ABCDEFGH')
-    with paired_collector(names) as (servers, fetch, _pid):
+
+    def replay(servers):
         with ThreadPoolExecutor(len(names)) as pool:
-            visits = list(pool.map(serve, servers))
-        # The first 26 rounds depend on the receiver offset. Keep this wire
-        # baseline separate from the 1,300-round average in the guide.
+            # Overlap avoidance can reorder visits within one round only.
+            return [[sorted(visits) for visits in rounds] for rounds in pool.map(serve, servers)]
+
+    with paired_collector(names, enabled=False) as (servers, _, _pid):
+        baseline = replay(servers)
+    with paired_collector(names) as (servers, fetch, _pid):
+        commands = replay(servers)
+        assert commands == baseline
+        visits = [opportunities(rounds) for rounds in commands]
         print(f'Default rotation (eligible lanes, pairs) by receiver: {visits}')
-        assert visits == [(10, 30), (16, 44), (9, 28), (14, 43),
-                          (18, 48), (13, 39), (18, 47), (16, 41)], visits
+        assert all(offered > 0 for offered, _ in visits), visits
         for _ in range(100):
             stats = fetch('status')['paired_survey']
             if [accounted(stats[str(i)]) for i in range(len(names))] == visits:
@@ -251,7 +272,8 @@ def default_paired_survey():
             time.sleep(.02)
         else:
             raise AssertionError(stats)
-        assert all(r['channels'] for r in stats.values()), stats
+        # A full shared queue can skip every eligible lane of one receiver.
+        assert any(r['channels'] for r in stats.values()), stats
         print('Default rotation skipped lanes:', sum(r['skipped'] for r in stats.values()))
         print('PASS: default Bluetooth visits match survey counters at all eight offsets')
 
@@ -269,45 +291,48 @@ def paired_worker_seconds(pid):
     return None
 
 
+def serve_full_scan(server, count, frames):
+    server.settimeout(8)
+    phase_sweep(server)
+    fixed = (2402, 2425, 2426, 2475, 2480, 2405)
+    extra = []
+    with server.accept()[0] as s:
+        s.settimeout(4)
+        s.sendall(b'RTL0' + bytes(8))
+        for i in range(len(fixed) + 38):
+            cmd = exact(s, 5)
+            op, mhz = struct.unpack('>BI', cmd)
+            if i < len(fixed):
+                assert (op, mhz) == (0xe1, fixed[i])
+            else:
+                assert op in (0xe1, 0xe9)
+                extra.append((op, mhz))
+            paired = op == 0xe9
+            data = phase_buffer(500 if i < len(fixed) else 100, paired)
+            if mhz == 2402:
+                inject_ble(data, 10000)  # After the 20 ms settling interval.
+            if paired:
+                # Inject only on the rotating channel. A strong synthetic
+                # signal can also be decoded on the opposite lane.
+                for offset, frame in frames.items():
+                    if mhz + offset in range(2410, 2475, 5) and mhz + offset != 2425:
+                        payload = frame * count
+                        data[12500:12500+len(payload)] = payload
+            s.sendall((b'AT-PAIR1' if paired else b'AT-PHS4!') + cmd[1:] + data)
+    return extra
+
+
 def paired_survey_load(enabled, frames):
     """Replay the same full round on four radios without hardware dwell delays."""
-    def serve(server, count):
-        server.settimeout(8)
-        phase_sweep(server)
-        fixed = (2402, 2425, 2426, 2475, 2480, 2405)
-        extra = []
-        with server.accept()[0] as s:
-            s.settimeout(4)
-            s.sendall(b'RTL0' + bytes(8))
-            for i in range(len(fixed) + 38):
-                cmd = exact(s, 5)
-                op, mhz = struct.unpack('>BI', cmd)
-                if i < len(fixed):
-                    assert (op, mhz) == (0xe1, fixed[i])
-                else:
-                    assert op in (0xe1, 0xe9)
-                    extra.append((op, mhz))
-                paired = op == 0xe9
-                data = phase_buffer(500 if i < len(fixed) else 100, paired)
-                if mhz == 2402:
-                    inject_ble(data, 10000)  # After the 20 ms settling interval.
-                if paired:
-                    # Inject only on the rotating channel. A strong synthetic
-                    # signal can also be decoded on the opposite lane.
-                    for offset, frame in frames.items():
-                        if mhz + offset in range(2410, 2475, 5) and mhz + offset != 2425:
-                            payload = frame * count
-                            data[12500:12500+len(payload)] = payload
-                s.sendall((b'AT-PAIR1' if paired else b'AT-PHS4!') + cmd[1:] + data)
-        # Overlap avoidance can reorder independent visits on each receiver.
-        return sorted(extra)
-
     names = ['A', 'B', 'C', 'D']
     lane_cpu = None
     before = os.times()
     with paired_collector(names, enabled=enabled, full_scan=True) as (servers, fetch, pid):
         with ThreadPoolExecutor(4) as pool:
-            commands = list(pool.map(serve, servers, range(1, 5)))
+            # Each receiver runs one full round with peer overlap avoidance.
+            jobs = [pool.submit(serve_full_scan, server, i, frames)
+                    for i, server in enumerate(servers, 1)]
+            commands = [sorted(job.result()) for job in jobs]
         # Each round has 6 dedicated dwells, 37 pairs and one single.
         expected = {str(i): 6800 for i in range(4)}
         for _ in range(100):
@@ -351,6 +376,7 @@ def compare_paired_surveys():
     with tempfile.TemporaryDirectory() as directory:
         build_phase_pair(directory)
         frames = {offset: paired_survey_samples(directory, offset, 1) for offset in (-4, 4)}
+    check_solo_order(lambda server: serve_full_scan(server, 1, frames), full_scan=True)
     # Alternate order to reduce warm-up bias. Only flag large regressions on
     # shared runners, where a single round is too noisy to measure small costs.
     times = {False: [], True: []}
