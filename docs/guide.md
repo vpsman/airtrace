@@ -145,7 +145,9 @@ For example, a pair centred at 2424 MHz samples lanes at 2420 and 2428 MHz. The 
 
 Airtrace compares the phase changes in each frame with the same 802.15.4 reference patterns it uses on dedicated visits. When the signs match only after reversal, the frame also contributes to `inverted_frames` and `inverted_us`. These are subsets of `frames` and `us`. Subtract them from the totals to examine the other polarity.
 
-Neither polarity identifies the transmitter’s channel. In a synthetic replay through the firmware filter, a strong signal on fixed channel 15 appeared with inverted signs on channels 14 and 16, 5 MHz away. Signals 10 MHz away could decode with the same polarity as an on-channel signal. These tests omit the radio’s analog filtering.
+Neither polarity identifies the transmitter’s channel. In a synthetic replay through the firmware filter, the on-channel test signal decoded without inversion. Signals 5 or 15 MHz away could decode with inverted signs, while signals 10 MHz away could have the same polarity as the on-channel signal. At 15 MHz the digital samples were indistinguishable from those of a signal just 1 MHz from the listening frequency. The replay omits the radio’s analog filtering.
+
+For example, in one eight-minute field trial, 22 of 23 paired observations were inverted. None of the 233 observations on separate dedicated visits to channels 15 and 25 were inverted. All 23 paired observations were consistent with off-channel reception of those two channels, including the one without inversion. The trial could not establish which channels the transmitters used.
 
 Use these counts as observations only. They cannot establish channel occupancy or the number of distinct transmissions. Multiple receivers can hear the same frame, and the check for mirrored Bluetooth Classic access codes does not apply to 802.15.4 frames.
 
