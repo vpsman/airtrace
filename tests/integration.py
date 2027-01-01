@@ -158,6 +158,77 @@ def phase_sweep(server):
             s.sendall(bytes([128])*18192)
 
 
+def phase_buffer(ms, paired):
+    # Include 20 ms of settling time and finish the last 1440-byte block.
+    size = (ms + 20) * (625 if paired else 500)
+    return bytearray((size + 1439) // 1440 * 1440)
+
+
+def default_paired_survey():
+    """Count opportunities on the wire over two rotations of the 13 survey channels."""
+    with tempfile.TemporaryDirectory() as directory, listen() as server:
+        server.settimeout(5)
+        with listen() as sock:
+            port = sock.getsockname()[1]
+        config = Path(directory) / 'default.toml'
+        base = (ROOT / 'airtrace.example.toml').read_text().split('[[receiver]]')[0]
+        config.write_text(base.replace('8787', str(port)) + f"""
+[[receiver]]
+name = "A"
+address = "127.0.0.1:{server.getsockname()[1]}"
+phase_batch = true
+phase_pairs = true
+[talkers]
+channels = [15, 25]
+survey_receivers = ["A"]
+paired_survey = true
+zigbee_dwell_ms = 500
+""")
+        rotating = [f for f in range(2405, 2475, 5) if f != 2425]
+        offered = pairs = 0
+        p = subprocess.Popen([APP, config], cwd=directory)
+        try:
+            for survey in rotating * 2:
+                phase_sweep(server)
+                with server.accept()[0] as s:
+                    s.settimeout(4)
+                    s.sendall(b'RTL0' + bytes(8))
+                    for mhz in (2402, 2425, 2426, 2475, 2480, survey):
+                        cmd = exact(s, 5)
+                        assert cmd == struct.pack('>BI', 0xe1, mhz)
+                        s.sendall(b'AT-PHS4!' + cmd[1:] + phase_buffer(500, False))
+                    remaining = 4
+                    while remaining:
+                        cmd = exact(s, 5)
+                        op, centre = struct.unpack('>BI', cmd)
+                        assert op in (0xe1, 0xe9)
+                        paired = op == 0xe9
+                        if paired:
+                            pairs += 1
+                            offered += sum(f in rotating for f in (centre-4, centre+4))
+                        remaining -= 2 if paired else 1
+                        assert remaining >= 0
+                        s.sendall((b'AT-PAIR1' if paired else b'AT-PHS4!') + cmd[1:]
+                                  + phase_buffer(100, paired))
+            print(f'Default rotation offered {offered} lanes in 26 rounds from {pairs} pairs')
+            # Compare this exact prefix with guide_estimates_match_scheduled_lanes_per_round.
+            # The Bluetooth and survey cursors have different periods.
+            assert offered == 10, offered
+            for _ in range(100):
+                with urlopen(f'http://127.0.0.1:{port}/api/status', timeout=2) as reply:
+                    stats = json.load(reply)['paired_survey']['0']
+                processed = sum(c['windows'] for c in stats['channels'].values())
+                if processed + stats['skipped'] == offered and stats['unmatched_pairs'] == pairs - offered:
+                    break
+                time.sleep(.02)
+            else:
+                raise AssertionError(stats)
+            print('PASS: default Bluetooth visits match the planner and survey counters')
+        finally:
+            p.terminate()
+            p.wait(5)
+
+
 def paired_worker_seconds(pid):
     """Linux schedstat reports CPU nanoseconds without time waiting on the queue."""
     for task in Path(f'/proc/{pid}/task').glob('*'):
@@ -165,7 +236,7 @@ def paired_worker_seconds(pid):
             if (task / 'comm').read_text().strip() == 'paired-survey':
                 ns = int((task / 'schedstat').read_text().split()[0])
                 return ns / 1e9 if ns else None
-        except (FileNotFoundError, PermissionError):
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
             # Transient threads may exit, and some systems restrict procfs.
             continue
     return None
@@ -190,8 +261,7 @@ def paired_survey_load(enabled, frames):
                     assert op in (0xe1, 0xe9)
                     extra.append((op, mhz))
                 paired = op == 0xe9
-                size = (520 if i < len(fixed) else 120) * (625 if paired else 500)
-                data = bytearray((size+1439)//1440 * 1440)
+                data = phase_buffer(500 if i < len(fixed) else 100, paired)
                 if mhz == 2402:
                     inject_ble(data, 10000)  # After the 20 ms settling interval.
                 if paired:
@@ -299,14 +369,17 @@ def compare_paired_surveys():
     off, on = (statistics.median(times[mode]) for mode in (False, True))
     print(f'Four receivers, median collector CPU seconds, off {off:.3f}, on {on:.3f}')
     assert on <= 1.5 * off, times
-    if len(lane_times) == len(times[True]):
+    print(f'Linux schedstat worker samples: {len(lane_times)}/{len(times[True])}')
+    if os.getenv('TEST_REQUIRE_SCHEDSTAT'):
+        assert len(lane_times) == len(times[True]), 'Missing paired worker CPU samples'
+    if len(lane_times) >= 3:
         # Project the worker cost onto all 48 eligible lanes so skipped work
-        # cannot mask a slowdown. Allow 15% of baseline CPU for this fixture.
+        # cannot mask a slowdown. This fixture normally uses about 3–4%.
         per_lane = statistics.median(lane_times)
         print(f'Median paired worker CPU per processed lane {per_lane * 1e6:.1f} us')
-        assert 48 * per_lane <= 0.15 * off, (lane_times, off)
+        assert 48 * per_lane <= 0.06 * off, (lane_times, off)
     else:
-        print('Worker CPU comparison unavailable without per-thread schedstat')
+        print('Worker CPU comparison needs at least three per-thread schedstat samples')
     print('PASS: four receivers preserve visits, Bluetooth records, coverage and sender counts')
 
 
@@ -426,8 +499,7 @@ bluetooth_windows = {windows}
                 # The spare lane at 2467 revisits the Classic-only 2459.
                 assert f not in seen or (not fallback and paired and f == 2459)
                 seen.add(f)
-            size = (ms+20) * (625 if paired else 500)
-            data = bytearray((size+1439)//1440 * 1440)
+            data = phase_buffer(ms, paired)
             if paired and mhz == 2407 and not fallback:
                 data[:] = remote
             if paired and mhz == 2408:
@@ -1324,6 +1396,7 @@ def run():
 
 if __name__ == '__main__':
     inactive_paired_survey()
+    default_paired_survey()
     compare_paired_surveys()
     phase_sessions(False)
     phase_sessions(False, survey=True)

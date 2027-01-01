@@ -117,7 +117,7 @@ Set `paired_survey = true` under `[talkers]` to check existing paired Bluetooth 
 
 The Bluetooth schedule determines which channels appear. With two Bluetooth windows, for example, the two frequencies form a pair only when they are 8 MHz apart. Some rotating channels may never appear, and the entire map can stay empty. A missing channel means no supplemental sample was processed there. Dedicated visits continue as usual.
 
-With channels 15 and 25 fixed, a simulation of 1,300 rounds per receiver offered about one extra 100 ms sample every two rounds at the default four Bluetooth windows. A full scan (`bluetooth_windows = 76`) offered about 12 per round. These are opportunities across all rotating channels. Increasing the Bluetooth window count delays other visits. Leave it unchanged to preserve your existing schedule.
+With channels 15 and 25 fixed, a simulation of 1,300 rounds per receiver offered about one extra 100 ms sample every two rounds at the default four Bluetooth windows. A full scan (`bluetooth_windows = 76`) offered about 12 per round. These estimates assume successful paired visits and cover all rotating channels together. Recovery visits on single frequencies provide no supplemental samples. Increasing the Bluetooth window count delays other visits. Leave it unchanged to preserve your existing schedule.
 
 At startup the collector checks each participating receiver’s normal rotation. If several channels rotate and no pair can sample any of them, the collector logs a warning and includes `schedule_warning` in that receiver’s status. The worker stays active because recovery after a failed visit can shift the rotation. The warning describes the startup plan and remains visible until restart.
 

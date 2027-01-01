@@ -32,6 +32,23 @@ pub struct PairedSurvey {
     channels: BTreeMap<u16, u16>,
 }
 
+// Count eligible pairs in one normal round, before failures or queue pressure.
+fn scheduled_lanes(
+    settings: &Settings,
+    i: usize,
+    receiver: &Receiver,
+    channels: &BTreeMap<u16, u16>,
+    (channel, last_mhz): &mut (u16, u16),
+) -> usize {
+    let survey = settings.next_survey(receiver, channel).map(|w| w.0);
+    let plan = settings.bluetooth_plan(i, last_mhz, survey, true);
+    phase::pairs(plan)
+        .into_iter()
+        .filter_map(|(f, two)| phase::pair_low(f, two, settings.full_bluetooth_scan()))
+        .filter(|&low| channels.contains_key(&low) || channels.contains_key(&(low + 8)))
+        .count()
+}
+
 // Follow the normal rotation once at startup. The two cursors determine the
 // next round (at most 15 channels × 76 frequencies plus the initial state).
 // Peer overlap avoidance only reorders visits. Recovery can move the cursor.
@@ -41,16 +58,10 @@ fn has_scheduled_lane(
     receiver: &Receiver,
     channels: &BTreeMap<u16, u16>,
 ) -> bool {
-    let (mut channel, mut last_mhz) = (0, 0);
+    let mut cursors = (0, 0);
     let mut seen = std::collections::BTreeSet::new();
-    while seen.insert((channel, last_mhz)) {
-        let survey = settings.next_survey(receiver, &mut channel).map(|w| w.0);
-        let plan = settings.bluetooth_plan(i, &mut last_mhz, survey, true);
-        if phase::pairs(plan)
-            .into_iter()
-            .filter_map(|(f, two)| phase::pair_low(f, two, settings.full_bluetooth_scan()))
-            .any(|low| channels.contains_key(&low) || channels.contains_key(&(low + 8)))
-        {
+    while seen.insert(cursors) {
+        if scheduled_lanes(settings, i, receiver, channels, &mut cursors) > 0 {
             return true;
         }
     }
@@ -246,20 +257,19 @@ mod tests {
             let settings = cfg.talkers.as_ref().unwrap();
             let survey = PairedSurvey::start(&cfg).unwrap().unwrap();
             for offset in 0..4 {
-                let (mut channel, mut last_mhz) = (0, 0);
+                let mut cursors = (0, 0);
                 let mut lanes = 0;
-                for _ in 0..ROUNDS {
-                    let (mhz, _) = settings
-                        .next_survey(&cfg.receiver[0], &mut channel)
-                        .unwrap();
-                    let plan = settings.bluetooth_plan(offset, &mut last_mhz, Some(mhz), true);
-                    for (f, two) in phase::pairs(plan) {
-                        if let Some(low) = phase::pair_low(f, two, settings.full_bluetooth_scan()) {
-                            lanes += [low, low + 8]
-                                .iter()
-                                .filter(|f| survey.channels.contains_key(f))
-                                .count();
-                        }
+                for round in 1..=ROUNDS {
+                    lanes += scheduled_lanes(
+                        settings,
+                        offset,
+                        &cfg.receiver[0],
+                        &survey.channels,
+                        &mut cursors,
+                    );
+                    if offset == 0 && windows.is_none() && round == 26 {
+                        // Same two survey rotations as default_paired_survey on the wire.
+                        assert_eq!(lanes, 10);
                     }
                 }
                 let rate = lanes as f64 / ROUNDS as f64;
