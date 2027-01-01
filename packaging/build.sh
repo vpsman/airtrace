@@ -50,8 +50,11 @@ done
 cp --parents "${files[@]}" "$tmp/$name/"
 # Check the allowlisted sources before publishing the archive. Keep all build
 # outputs outside the tree that goes into the tarball.
-cargo check --locked --offline --release --manifest-path "$tmp/$name/Cargo.toml" \
-    --target-dir "${CARGO_TARGET_DIR:-target}"
+target_dir=$(realpath -- "${CARGO_TARGET_DIR:-target}")
+(
+    cd "$tmp/$name"
+    cargo check --locked --offline --release --target-dir "$target_dir"
+)
 tar --owner=0 --group=0 -C "$tmp" -czf "$out/$name-source.tar.gz" "$name"
 bin="${CARGO_TARGET_DIR:-target}/release/airtrace"
 install -Dm755 "$bin" "$tmp/deb/usr/bin/airtrace"

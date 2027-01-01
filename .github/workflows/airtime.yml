@@ -4,7 +4,11 @@ on:
   pull_request:
     paths:
       - .github/workflows/airtime.yml
+      - .cargo/config.toml
       - Cargo.*
+      - packaging/**
+      - docs/guide.md
+      - docs/boundary-recovery.md
       - src/**
       - firmware/main/poe/phase*.h
       - firmware/main/poe/iq_queue.h
@@ -34,14 +38,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test receiver counters and the collector
+      - name: Test receiver counters and build the distribution
         shell: bash
         run: |
           python3 -m unittest discover -s firmware/tests
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
-          cargo test --release --locked
-          cargo build --release --locked
+          # The package build runs the locked release tests and builds the collector.
+          bash packaging/build.sh
+          (cd dist && sha256sum -c SHA256SUMS)
+          archive=$(mktemp -d "$RUNNER_TEMP/airtrace-source.XXXXXXXX")
+          tar -xzf dist/airtrace-*-source.tar.gz -C "$archive" --strip-components=1
+          diff -r src "$archive/src"
+          cmp docs/guide.md "$archive/docs/guide.md"
+          cmp docs/boundary-recovery.md "$archive/docs/boundary-recovery.md"
+      - name: Replay receiver traffic
+        shell: bash
+        run: |
           # Require Linux worker CPU samples. Budget 12.48 ms of worker CPU
           # for 48 processed lanes across four receivers, plus a separate
           # 15% limit on the median increase in total collector CPU.
