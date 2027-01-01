@@ -117,7 +117,7 @@ Set `paired_survey = true` under `[talkers]` to check existing paired Bluetooth 
 
 The Bluetooth schedule determines which channels appear. With two Bluetooth windows, for example, the two frequencies form a pair only when they are 8 MHz apart. Some rotating channels may never appear, and the entire map can stay empty. A missing channel means no supplemental sample was processed there. Dedicated visits continue as usual.
 
-When only one channel rotates, its dedicated visit takes it out of the Bluetooth plan every round. The worker stays off unless a full scan (`bluetooth_windows = 76`) revisits that channel on a spare lane.
+When only one channel rotates, its dedicated visit takes it out of the Bluetooth plan every round. The worker stays off unless a full scan (`bluetooth_windows = 76`) revisits that channel on a spare lane. With the current pairing rules, only channel 13 or 23 qualifies as the sole rotating channel.
 
 Paired samples have lower sensitivity than dedicated visits. In a clean synthetic test, each lane decoded the same frame at seven of eight start offsets within a chip. Even a strong signal can be missed. Field detection rates will vary. These observations stay out of Airtime, Talkers, live events and the mesh. A background worker uses extra CPU and can process one lane while up to four more wait in the queue. If it falls behind, only supplemental work is skipped.
 
@@ -125,9 +125,11 @@ In `GET /api/status`, `paired_survey` is null when the worker is inactive. If yo
 
 When active, `paired_survey` lists participating receivers by zero-based index. Each reports its `name` and a `channels` map keyed by channel number. If the map stays empty, check these counters.
 
-- `unmatched_pairs` counts successful paired visits where neither lane covered a rotating channel.
+- `unmatched_pairs` counts successful paired visits where neither lane covered a rotating channel. This is normal when the lanes cover fixed channels, channel 26 or frequencies outside the 802.15.4 channel grid.
 - `skipped` counts eligible lanes the worker could not accept.
 - If both are zero, check `phase_pairs` and `pair_fallbacks` for that receiver under `radios` in `GET /api/talkers?minutes=5`. Failed pairs and single-frequency fallback visits leave the survey counters unchanged.
+
+If all four counters stay at zero while Bluetooth visits continue, the schedule may be producing only single-frequency visits. For example, a round with two frequencies less than 8 MHz apart cannot form a pair. Check for this before treating an empty map as a receiver fault.
 
 Each channel reports `windows` (completed 100 ms samples including quiet ones), `frames` (checksum-verified frames with a readable sender address and PAN ID) and `us` (summed duration of those frames in microseconds). As in Talkers, acknowledgments are excluded.
 

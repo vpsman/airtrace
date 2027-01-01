@@ -262,7 +262,7 @@ fn local_name(data: &[u8]) -> Option<String> {
     short
 }
 
-// Complete paired lane, already expanded to the decoder clock by read_pair.
+// Complete paired lanes need only the Zigbee pass, with no extra lookahead.
 pub fn survey_counts(data: &[u8]) -> (u64, u64) {
     let expanded = std::cell::OnceCell::new();
     let bits = || expanded.get_or_init(|| unpack(data)).as_slice();
@@ -474,6 +474,25 @@ mod tests {
         let counts = bluetooth::Links::default().finish(survey);
         assert_eq!((counts.classic, counts.requests), (1, 1));
     }
+    #[test]
+    fn survey_totals_match_split_zigbee_reads() {
+        let packet = bytes(&zigbee_air());
+        let mut data = vec![0; 50000];
+        // Cross both the first batch's search boundary and the read boundary.
+        for start in [500, 15900, 24900, 48000] {
+            data[start..start + packet.len()].copy_from_slice(&packet);
+        }
+        data[49900..].copy_from_slice(&packet[..100]); // Incomplete final frame.
+        let mut survey = bluetooth::Survey::default();
+        let mut hits = batch(2425, &data[..25000], 0, false, false, &mut survey);
+        hits.extend(batch(2425, &data, 25000, true, false, &mut survey));
+        assert_eq!(hits.len(), 4);
+        assert_eq!(
+            survey_counts(&data),
+            (hits.len() as u64, hits.iter().map(|hit| hit.us).sum())
+        );
+    }
+
     #[test]
     fn dsss_source_and_fcs() {
         let mut air = zigbee_air();
