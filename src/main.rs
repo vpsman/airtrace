@@ -225,7 +225,7 @@ struct App {
     cfg: Config,
     airtime: airtime::Cache,
     day_listens: talkers::DayCache,
-    paired_survey: Option<talkers::Survey>,
+    paired_survey: Result<Option<talkers::Survey>>,
     db: Mutex<Store>,
     radios: Vec<Mutex<live::Radio>>,
     broker: AtomicBool,
@@ -520,12 +520,17 @@ async fn status(State(a): State<Shared>, Query(p): Query<Params>) -> Web {
     }
     let (first, last) = a.db.lock().unwrap().bounds().map_err(fail)?;
     let zigbee2mqtt_channel = a.devices.lock().unwrap().channel;
+    let (survey, survey_error) = match &a.paired_survey {
+        Ok(worker) => (worker.as_ref().map(talkers::Survey::stats), None),
+        Err(e) => (None, Some(e.to_string())),
+    };
     Ok(Json(json!({
         "now": now(), "demo": false, "first": first, "last": last,
         "receivers": a.cfg.receiver, "health": a.health(),
         "zigbee_channels": a.cfg.talkers.as_ref().map(|t| t.channels()),
         "zigbee2mqtt_channel": zigbee2mqtt_channel,
-        "paired_survey": a.paired_survey.as_ref().map(talkers::Survey::stats),
+        "paired_survey": survey,
+        "paired_survey_error": survey_error,
         "zigbee_fixed_channels": a.cfg.talkers.as_ref().map(|t| t.fixed_channels()),
         "zigbee_survey_receivers": a.cfg.talkers.as_ref().map(|t| &t.survey_receivers),
         "roaming": a.roaming.lock().unwrap().is_some(),
@@ -724,7 +729,8 @@ async fn main() -> Result<()> {
     let a = Arc::new(App {
         airtime: Default::default(),
         day_listens: Default::default(),
-        paired_survey: talkers::Survey::start(&cfg),
+        paired_survey: talkers::Survey::start(&cfg)
+            .inspect_err(|e| eprintln!("Paired survey unavailable: {e}")),
         db: Mutex::new(db),
         radios: cfg.receiver.iter().map(|_| Mutex::default()).collect(),
         cfg,

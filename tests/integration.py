@@ -108,11 +108,44 @@ def radio(server, index, plans):
                     pass
 
 
-def paired_survey_samples(directory, offset_mhz):
+def inactive_paired_survey():
+    with tempfile.TemporaryDirectory() as directory, listen() as server:
+        server.settimeout(5)
+        config = Path(directory) / 'inactive.toml'
+        base = (ROOT / 'airtrace.example.toml').read_text().split('[[receiver]]')[0]
+        for enabled in ('false', 'true'):
+            with listen() as sock:
+                port = sock.getsockname()[1]
+            config.write_text(base.replace('8787', str(port)) + f"""
+[[receiver]]
+name = "Receiver A"
+address = "127.0.0.1:{server.getsockname()[1]}"
+phase_pairs = true
+[talkers]
+paired_survey = {enabled}
+survey_receivers = ["Receiver A"]
+""")
+            p = subprocess.Popen([APP, config], cwd=directory)
+            try:
+                # The normal sweep starts even when every Zigbee channel is fixed.
+                with server.accept()[0], urlopen(f'http://127.0.0.1:{port}/api/status', timeout=2) as reply:
+                    status = json.load(reply)
+                assert status['paired_survey'] is None
+                if enabled == 'true':
+                    assert 'fixed' in status['paired_survey_error']
+                else:
+                    assert status['paired_survey_error'] is None
+            finally:
+                p.terminate()
+                p.wait(5)
+        print("PASS: status distinguishes a disabled paired survey from an unavailable one")
+
+
+def paired_survey_samples(directory, offset_mhz, alignment):
     # Half-sine O-QPSK as continuous phase, 8 samples per chip at 16 MHz.
     # Inverted Q reverses the carrier offset for the known MAC/FCS vector.
     data = bytearray(144 * 256 * 4)
-    n, phase, previous = 2049, 0, 0
+    n, phase, previous = 2048 + alignment, 0, 0
     for byte in bytes.fromhex('00000000a70d618817cdab0000341201029c14'):
         for symbol in (byte & 15, byte >> 4):
             shift = 4 * (symbol % 8)
@@ -164,7 +197,9 @@ def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure
         server.settimeout(5)
         fixture = paired_samples(directory) if not fallback else b''
         # Channel 13 on the high lane at 2411, channel 12 on the low lane at 2414.
-        survey_fixtures = {centre: paired_survey_samples(directory, offset)
+        # One clean frame at each possible sample alignment within a chip.
+        survey_fixtures = {centre: b''.join(paired_survey_samples(directory, offset, n)
+                                           for n in range(8))
                            for centre, offset in [(2411, 4), (2414, -4)]} if survey else {}
         if not fallback:
             # One damaged GIAC recovered by the board across a block boundary.
@@ -254,15 +289,21 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                         visit(s)
                     for _ in range(100):
                         with urlopen(f'http://127.0.0.1:{port}/api/status', timeout=2) as reply:
-                            stats = json.load(reply)['paired_survey']['0']
+                            status = json.load(reply)
+                            assert status['paired_survey_error'] is None
+                            stats = status['paired_survey']['0']
                         report = talkers(5)
                         if (stats['channels'].keys() >= {'12', '13'}
                                 and report['bluetooth'].keys() >= {'2410', '2415'}):
                             break
                         time.sleep(.02)
-                    assert stats['skipped'] == 0
+                    assert stats['name'] == 'Receiver A'
+                    assert stats['unmatched_pairs'] > 0 and stats['skipped'] == 0
                     for channel, mhz in [('12', '2410'), ('13', '2415')]:
-                        assert stats['channels'][channel] == dict(windows=1, frames=1, us=608), stats
+                        # The paired filter currently misses alignment zero on both lanes.
+                        sample = stats['channels'][channel]
+                        assert sample['windows'] == 1 and 7 <= sample['frames'] <= 8, stats
+                        assert sample['us'] == 608 * sample['frames']
                         assert report['bluetooth'][mhz]['ms'] == 100
                         assert mhz not in report['coverage']
                     assert report['coverage']['2405'] == 500
@@ -1094,6 +1135,7 @@ def run():
 
 
 if __name__ == '__main__':
+    inactive_paired_survey()
     phase_sessions(False)
     phase_sessions(False, survey=True)
     phase_sessions(False, fixed_failure=2480)

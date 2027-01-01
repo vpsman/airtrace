@@ -49,6 +49,9 @@ impl Settings {
     fn survey_enabled(&self, r: &Receiver) -> bool {
         self.survey_receivers.contains(&r.name)
     }
+    fn full_bluetooth_scan(&self) -> bool {
+        self.bluetooth_windows == Some(76)
+    }
     fn next_survey(&self, r: &Receiver, last: &mut u16) -> Option<(u16, u64)> {
         if !self.survey_enabled(r) {
             return None;
@@ -391,7 +394,7 @@ impl Listener<'_> {
         }
         let (windows, raw) = result.map_err(|e| anyhow::anyhow!("{mhz} MHz · {e}"))?;
         submit(self.tx, Recording::Listen(windows));
-        if let (Some(survey), Some(raw)) = (&self.app.paired_survey, raw) {
+        if let (Ok(Some(survey)), Some(raw)) = (&self.app.paired_survey, raw) {
             survey.offer(self.i, mhz, raw);
         }
         Ok(())
@@ -418,7 +421,7 @@ impl Listener<'_> {
         };
         let mut result = Ok(());
         let mut failed_last = false;
-        let full = cfg.bluetooth_windows == Some(76);
+        let full = cfg.full_bluetooth_scan();
         for n in 0..visits.len() {
             if paired && self.app.radios.len() > 1 {
                 let mut busy = Vec::new();

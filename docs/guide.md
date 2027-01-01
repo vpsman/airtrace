@@ -119,11 +119,15 @@ The Bluetooth schedule determines which channels appear. With two Bluetooth wind
 
 When only one channel rotates, its dedicated visit takes it out of the Bluetooth plan every round. The worker stays off unless a full scan (`bluetooth_windows = 76`) revisits that channel on a spare lane.
 
-Paired samples have lower sensitivity than dedicated visits. These observations stay out of Airtime, Talkers, live events and the mesh. A background worker uses extra CPU and can process one lane while up to four more wait in the queue. If it falls behind, only supplemental work is skipped.
+Paired samples have lower sensitivity than dedicated visits. In a clean synthetic test, each lane decoded the same frame at seven of eight start offsets within a chip. Even a strong signal can be missed. Field detection rates will vary. These observations stay out of Airtime, Talkers, live events and the mesh. A background worker uses extra CPU and can process one lane while up to four more wait in the queue. If it falls behind, only supplemental work is skipped.
 
-In `GET /api/status`, `paired_survey` is null when the worker is inactive. If you enabled the survey and see null, look for `Paired survey unavailable` in the startup log to see why.
+In `GET /api/status`, `paired_survey` is null when the worker is inactive. If you enabled the survey and the worker could not start, `paired_survey_error` gives the reason shown in the startup log. Otherwise the error is null.
 
-When active, `paired_survey` lists participating receivers by zero-based index. Each reports `skipped` lanes and a `channels` map keyed by channel number. Failed pairs and single-frequency fallback visits add no observations or skips. The map stays empty until the worker processes its first eligible lane for that receiver.
+When active, `paired_survey` lists participating receivers by zero-based index. Each reports its `name` and a `channels` map keyed by channel number. If the map stays empty, check these counters.
+
+- `unmatched_pairs` counts successful paired visits where neither lane covered a rotating channel.
+- `skipped` counts eligible lanes the worker could not accept.
+- If both are zero, check `phase_pairs` and `pair_fallbacks` for that receiver under `radios` in `GET /api/talkers?minutes=5`. Failed pairs and single-frequency fallback visits leave the survey counters unchanged.
 
 Each channel reports `windows` (completed 100 ms samples including quiet ones), `frames` (checksum-verified frames with a readable sender address and PAN ID) and `us` (summed duration of those frames in microseconds). As in Talkers, acknowledgments are excluded.
 

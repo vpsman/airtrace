@@ -12,6 +12,8 @@ struct Counts {
 
 #[derive(Default, Serialize)]
 pub struct Stats {
+    name: String,
+    unmatched_pairs: AtomicU64,
     skipped: AtomicU64,
     channels: Mutex<BTreeMap<u16, Counts>>,
 }
@@ -29,18 +31,10 @@ pub struct Survey {
 }
 
 impl Survey {
-    pub fn start(cfg: &Config) -> Option<Self> {
-        let settings = cfg.talkers.as_ref().filter(|s| s.paired_survey)?;
-        match Self::try_start(cfg, settings) {
-            Ok(survey) => Some(survey),
-            Err(e) => {
-                eprintln!("Paired survey unavailable: {e}");
-                None
-            }
-        }
-    }
-
-    fn try_start(cfg: &Config, settings: &Settings) -> Result<Self> {
+    pub fn start(cfg: &Config) -> Result<Option<Self>> {
+        let Some(settings) = cfg.talkers.as_ref().filter(|s| s.paired_survey) else {
+            return Ok(None);
+        };
         ensure!(
             !matches!(settings.bluetooth_windows, Some(0 | 1)),
             "bluetooth_windows must be at least 2 to form a pair"
@@ -54,7 +48,15 @@ impl Survey {
             .iter()
             .enumerate()
             .filter(|(_, r)| r.phase_pairs && settings.survey_enabled(r))
-            .map(|(i, _)| (i, Stats::default()))
+            .map(|(i, r)| {
+                (
+                    i,
+                    Stats {
+                        name: r.name.clone(),
+                        ..Default::default()
+                    },
+                )
+            })
             .collect();
         ensure!(
             !stats.is_empty(),
@@ -73,7 +75,7 @@ impl Survey {
             // dwell. Only a full scan can revisit it on a spare Classic lane.
             // Full scans pair the same set regardless of the receiver offset.
             ensure!(
-                settings.bluetooth_windows == Some(76)
+                settings.full_bluetooth_scan()
                     && phase::pairs(settings.bluetooth_plan(0, &mut 0, Some(mhz), true))
                         .into_iter()
                         .filter_map(|(f, two)| phase::pair_low(f, two, true))
@@ -96,11 +98,11 @@ impl Survey {
                     counts.us += us;
                 }
             })?;
-        Ok(Self {
+        Ok(Some(Self {
             tx,
             stats,
             channels,
-        })
+        }))
     }
 
     pub fn stats(&self) -> &BTreeMap<usize, Stats> {
@@ -117,8 +119,10 @@ impl Survey {
                 if self.tx.try_send(Job { rx, channel, data }).is_err() {
                     stats.skipped.fetch_add(1, Ordering::Relaxed);
                 }
+                return;
             }
         }
+        stats.unmatched_pairs.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -127,7 +131,7 @@ mod tests {
     use super::*;
 
     fn assert_inactive(cfg: &Config, reason: &str) {
-        let err = Survey::try_start(cfg, cfg.talkers.as_ref().unwrap())
+        let err = Survey::start(cfg)
             .err()
             .expect("expected an inactive paired survey");
         assert!(err.to_string().contains(reason), "{err}");
@@ -144,7 +148,7 @@ mod tests {
             .unwrap(),
         );
         cfg.receiver[0].phase_pairs = true;
-        assert!(Survey::start(&cfg).is_none());
+        assert!(Survey::start(&cfg).unwrap().is_none());
         cfg.talkers.as_mut().unwrap().paired_survey = true;
         let receivers = std::mem::take(&mut cfg.talkers.as_mut().unwrap().survey_receivers);
         assert_inactive(&cfg, "survey_receivers is empty");
@@ -152,7 +156,7 @@ mod tests {
         cfg.receiver[0].phase_pairs = false;
         assert_inactive(&cfg, "phase_pairs");
         cfg.receiver[0].phase_pairs = true;
-        let survey = Survey::start(&cfg).unwrap();
+        let survey = Survey::start(&cfg).unwrap().unwrap();
         assert!(survey.stats().keys().copied().eq([0]));
         assert!(survey
             .channels
@@ -164,7 +168,7 @@ mod tests {
             assert_inactive(&cfg, "bluetooth_windows");
         }
         cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(2);
-        assert!(Survey::start(&cfg).is_some());
+        assert!(Survey::start(&cfg).unwrap().is_some());
         cfg.talkers.as_mut().unwrap().bluetooth_windows = None;
         for fixed in [None, Some((11..=25).collect()), Some((11..=26).collect())] {
             cfg.talkers.as_mut().unwrap().channels = fixed;
@@ -189,11 +193,11 @@ mod tests {
             settings.bluetooth_windows = None;
             assert_inactive(&cfg, "spare lane");
             cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(76);
-            assert_eq!(
-                Survey::start(&cfg).is_some(),
-                matches!(ch, 13 | 23),
-                "channel {ch}"
-            );
+            if matches!(ch, 13 | 23) {
+                assert!(Survey::start(&cfg).unwrap().is_some(), "channel {ch}");
+            } else {
+                assert_inactive(&cfg, "spare lane");
+            }
         }
     }
 
@@ -214,5 +218,6 @@ mod tests {
         drop(rx);
         survey.offer(1, 2405, [vec![], vec![]]);
         assert_eq!(survey.stats[&1].skipped.load(Ordering::Relaxed), 2);
+        assert_eq!(survey.stats[&1].unmatched_pairs.load(Ordering::Relaxed), 1);
     }
 }
