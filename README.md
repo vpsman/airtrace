@@ -119,7 +119,7 @@ TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 python3 tests/integration.py
 
 The four-receiver replay compares ordinary recordings with the paired survey off and on. On Linux, set `TEST_MAX_PAIRED_US=260` to run CI’s CPU and queue checks. This requires per-thread `/proc` schedstat data. The Ubuntu runner allows up to 260 µs of median worker CPU time per processed 100 ms lane and a 15% increase in median collector CPU time.
 
-Worker CPU time can vary across runners even when the collector and replay code are identical. [PR #23](https://github.com/vpsman/airtrace/pull/23) records measurements by revision and runner. Before adjusting the CPU budget, run the replay with the same known-good build on the old and new hardware.
+Worker CPU time can vary across runners even when the collector and replay code are identical. The Airtime checks summary shows the CPU model, available logical CPUs, and each trial’s timings and skip rate. [PR #23](https://github.com/vpsman/airtrace/pull/23) records earlier measurements by revision. Before adjusting the CPU budget, run the replay with the same known-good build on the old and new hardware. If the old runner is unavailable, use the last known-good build to establish a fresh baseline on the new runner.
 
 The replay sends visits without waiting for radio dwells. For each run with the survey on, the test takes the highest fraction of eligible lanes skipped by any receiver. The median of those fractions must stay below 25%. If this check or either CPU check fails after three pairs of runs, the test adds two pairs and checks all five together. A mismatch in ordinary recordings fails immediately.
 

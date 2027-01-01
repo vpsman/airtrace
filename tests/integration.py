@@ -513,6 +513,9 @@ def check_paired_cpu(frames, max_us):
             if enabled:
                 lane_times.append(lane_cpu)
                 skip_fractions.append(worst_skip)
+        print(f'Paired survey trial {trial + 1}: collector CPU seconds off {times[False][-1]:.3f}, '
+              f'on {times[True][-1]:.3f}, worker CPU {lane_times[-1] * 1e6:.1f} us per processed lane, '
+              f'worst receiver skip rate {skip_fractions[-1]:.1%}')
         if trial + 1 not in (3, 5):
             continue
         off, on = (statistics.median(times[mode]) for mode in (False, True))
