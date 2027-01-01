@@ -88,14 +88,18 @@ impl PairedSurvey {
                 ..Default::default()
             };
             if !has_scheduled_lane(settings, i, receiver, &channels) {
-                // A sole rotating channel is reserved every round, even after
-                // recovery. Only a spare lane in a full scan can revisit it.
+                // All receivers reserve a sole rotating channel every round.
+                // Only a full scan can revisit it, and the set of full-scan
+                // pairs is the same for every receiver offset.
                 ensure!(
                     channels.len() > 1,
                     "no spare lane revisits the only rotating channel ({channel})"
                 );
                 let warning = "no paired lane covers a rotating channel in the normal rotation";
-                eprintln!("Paired survey receiver {i}: {warning}");
+                eprintln!(
+                    "Paired survey receiver {i} ({:?}): {warning}",
+                    receiver.name
+                );
                 entry.schedule_warning = Some(warning);
             }
             stats.insert(i, entry);

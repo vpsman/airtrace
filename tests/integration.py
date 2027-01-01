@@ -8,6 +8,7 @@ from pathlib import Path
 import random
 import socket
 import sqlite3
+import statistics
 import struct
 import subprocess
 import tempfile
@@ -35,6 +36,14 @@ def exact(s, n):
             raise EOFError
         data += chunk
     return bytes(data)
+
+
+def inject_ble(data, start):
+    # One independently encoded BLE frame at 4 samples/bit.
+    encoded = bytes.fromhex('d6be898e8dd456a33ea363b637c4e3')
+    for i, b in enumerate(encoded):
+        for j in range(8):
+            data[start+i*4+j//2] |= (15 if b & (1 << j) else 0) << (4 if j%2 == 0 else 0)
 
 
 def radio(server, index, plans):
@@ -90,11 +99,7 @@ def radio(server, index, plans):
                         size = 1500000 if mhz in (2425, 2475) else 250000
                         data = bytearray(size)
                         if mhz == 2402:
-                            # One independently encoded BLE frame at 4 samples/bit.
-                            encoded = bytes.fromhex('d6be898e8dd456a33ea363b637c4e3')
-                            for i, b in enumerate(encoded):
-                                for j in range(8):
-                                    data[i*4+j//2] |= (15 if b & (1 << j) else 0) << (4 if j%2 == 0 else 0)
+                            inject_ble(data, 0)
                         s.sendall(data)
                         continue
                     assert cmd == struct.pack('>BI', 2, 250000)
@@ -174,6 +179,8 @@ def paired_survey_load(enabled, frames):
                 paired = op == 0xe9
                 size = (520 if i < len(fixed) else 120) * (625 if paired else 500)
                 data = bytearray((size+1439)//1440 * 1440)
+                if mhz == 2402:
+                    inject_ble(data, 10000)  # After the 20 ms settling interval.
                 if paired:
                     # Inject only on the rotating channel. A strong synthetic
                     # signal can also be decoded on the opposite lane.
@@ -247,10 +254,32 @@ bluetooth_windows = 76
             p.terminate()
             p.wait(5)
         after = os.times()
-        # Record CPU for comparison without imposing a timing gate on shared CI.
         cpu = after.children_user + after.children_system - before.children_user - before.children_system
-        print(f'Four receivers, paired_survey={enabled}, collector CPU {cpu:.3f}s')
-        return commands, report['bluetooth'], report['coverage'], report['senders']
+        sender, = report['senders']
+        assert sender['id'] == '06:05:04:03:02:01' and sender['count'] == sender['windows'] == 4
+        sender.pop('last')  # Wall-clock timestamps differ between processes.
+        return (commands, report['bluetooth'], report['coverage'], sender), cpu
+
+
+def compare_paired_surveys():
+    with tempfile.TemporaryDirectory() as directory:
+        build_phase_pair(directory)
+        frames = {offset: paired_survey_samples(directory, offset, 1) for offset in (-4, 4)}
+    # Alternate order to reduce warm-up bias. Only flag large regressions on
+    # shared runners, where a single round is too noisy to measure small costs.
+    times = {False: [], True: []}
+    baseline = None
+    for trial in range(5):
+        for enabled in ((False, True) if trial % 2 == 0 else (True, False)):
+            result, cpu = paired_survey_load(enabled, frames)
+            if baseline is None:
+                baseline = result
+            assert result == baseline
+            times[enabled].append(cpu)
+    off, on = (statistics.median(times[mode]) for mode in (False, True))
+    print(f'Four receivers, median collector CPU seconds, off {off:.3f}, on {on:.3f}')
+    assert on <= 1.5 * off, times
+    print('PASS: four receivers preserve visits, Bluetooth records, coverage and sender counts')
 
 
 def paired_survey_samples(directory, offset_mhz, alignment):
@@ -317,7 +346,7 @@ def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure
         # One clean frame at each possible sample alignment within a chip.
         survey_fixtures = {centre: b''.join(paired_survey_samples(directory, offset, n)
                                            for n in range(8))
-                           for centre, offset in [(2411, 4), (2414, -4)]} if survey else {}
+                           for centre, offset in [(2411, 4), (2414, -4)]} if survey and not fallback else {}
         if not fallback:
             # One damaged GIAC recovered by the board across a block boundary.
             program = Path(directory) / 'classic'
@@ -328,6 +357,10 @@ def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure
             assert len(remote) == 76320
         config = Path(directory) / 'phase.toml'
         txt = (ROOT / 'airtrace.example.toml').read_text().split('[[receiver]]')[0]
+        windows = 4 if fallback and failed_singles < 2 else 76
+        if survey and fallback:
+            windows = 9  # End with the 2407/2415 pair, eligible on channel 13.
+        failed_pair = 2411 if survey else 2407
         config.write_text(txt.replace('8787', str(port)) + f"""
 [[receiver]]
 name = "Receiver A"
@@ -339,7 +372,7 @@ channels = [15,25]
 {'paired_survey = true' if survey else ''}
 {'survey_receivers = ["Receiver A"]' if survey else ''}
 zigbee_dwell_ms = 500
-bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
+bluetooth_windows = {windows}
 """)
 
         def connect():
@@ -395,6 +428,7 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                     visit(s, f, 500)
                 if survey:
                     visit(s, 2405, 500)
+                if survey and not fallback:
                     while not {2410, 2415} <= seen:
                         visit(s)
                     for _ in range(100):
@@ -423,9 +457,13 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                     print("PASS: paired survey counts stay separate from dedicated coverage and airtime")
                     return
                 if fallback:
+                    if survey:
+                        # Three unmatched pairs and one single precede channel 13.
+                        for _ in range(4):
+                            visit(s)
                     # Incomplete reused pair, then unsupported on a fresh connection.
-                    assert exact(s, 5) == struct.pack('>BI', 0xe9, 2407)
-                    s.sendall(b'AT-PAIR1' + struct.pack('>I', 2407) + bytes(20000))
+                    assert exact(s, 5) == struct.pack('>BI', 0xe9, failed_pair)
+                    s.sendall(b'AT-PAIR1' + struct.pack('>I', failed_pair) + bytes(20000))
                 elif not fixed_failure:
                     extras(s)
                     assert seen == set(range(2402, 2481))
@@ -443,7 +481,7 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                 assert seen == set(range(2402, 2481)) - {fixed_failure}
             if fallback:
                 with connect() as s:
-                    assert exact(s, 5) == struct.pack('>BI', 0xe9, 2407)
+                    assert exact(s, 5) == struct.pack('>BI', 0xe9, failed_pair)
                     s.sendall(bytes(32*1440 + 12))
                 if across_pairs:
                     with connect() as s:
@@ -467,8 +505,9 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                         visit(s, 2412)
                     print(f"PASS: next full round resumes after failures at {failures}")
                     return
+                singles = (2407, 2415) if survey else (2403, 2411, 2404, 2412)
                 with connect() as s:
-                    for f in (2403, 2411, 2404, 2412)[failed_singles:]:
+                    for f in singles[failed_singles:]:
                         visit(s, f)
             expected_error = f'{fixed_failure} MHz' if fixed_failure else '2403 MHz' if failed_singles else ''
             for _ in range(100):
@@ -478,6 +517,17 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                     break
                 time.sleep(.02)
             assert set(map(int, report['bluetooth'])) == seen
+            if survey and fallback:
+                with urlopen(f'http://127.0.0.1:{port}/api/status', timeout=2) as reply:
+                    stats = json.load(reply)['paired_survey']['0']
+                assert stats['channels'] == {} and stats['skipped'] == 0, stats
+                radio = report['radios'][0]
+                assert stats['unmatched_pairs'] == radio['phase_pairs'] == 3
+                assert radio['pair_fallbacks'] == radio['phase_retries'] == 1
+                assert report['sampled'] == {'0': 3600}
+                assert report['bluetooth']['2415']['ms'] == 100 and '2415' not in report['coverage']
+                print('PASS: failed eligible pair, retry and single fallbacks leave survey counters unchanged')
+                return
             assert report['sampled'] == {'0': 2900 - 100 * failed_singles if fallback else 6300 - 500 * bool(fixed_failure)}
             assert report['ble_ms'] == (1700 if fallback else 5200 - 500 * (fixed_failure == 2480))
             r = report['radios'][0]
@@ -1246,18 +1296,13 @@ def run():
 
 if __name__ == '__main__':
     inactive_paired_survey()
-    with tempfile.TemporaryDirectory() as directory:
-        build_phase_pair(directory)
-        frames = {offset: paired_survey_samples(directory, offset, 1) for offset in (-4, 4)}
-    baseline = paired_survey_load(False, frames)
-    enabled = paired_survey_load(True, frames)
-    assert baseline == enabled
-    print('PASS: four receivers preserve visits, Bluetooth records and coverage with paired survey')
+    compare_paired_surveys()
     phase_sessions(False)
     phase_sessions(False, survey=True)
     phase_sessions(False, fixed_failure=2480)
     phase_sessions(False, fixed_failure=2425)
     phase_sessions(True)
+    phase_sessions(True, survey=True)
     phase_sessions(True, failed_singles=1)
     phase_sessions(True, failed_singles=2)
     phase_sessions(True, failed_singles=2, across_pairs=True)
