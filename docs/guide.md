@@ -113,13 +113,15 @@ The Talkers view uses measured listening time for each channel, including quiet 
 
 ### Supplemental 802.15.4 observations
 
-Set `paired_survey = true` under `[talkers]` to check existing paired Bluetooth visits for 802.15.4 frames. This is off by default. Only receivers listed in `survey_receivers` with `phase_pairs = true` participate. Setting `bluetooth_windows = 0` disables the worker. A successful pair can cover one non-fixed channel from 11 to 25. Channel 26 already shares BLE 39. No tuning commands or listening time are added.
+Set `paired_survey = true` under `[talkers]` to check existing paired Bluetooth visits for 802.15.4 frames. This is off by default. Only receivers listed in `survey_receivers` with `phase_pairs = true` participate. A successful pair can cover one non-fixed channel from 11 to 25. The worker stays off if `bluetooth_windows = 0` or all channels from 11 to 25 are fixed. Omitting `channels` makes all 16 channels fixed. Channel 26 already shares BLE 39. No tuning commands or listening time are added.
 
 Paired samples have lower sensitivity than dedicated visits. These observations stay out of Airtime, Talkers, live events and the mesh. A background worker uses extra CPU and can process one lane while up to four more wait in the queue. If it falls behind, only supplemental work is skipped.
 
 In `GET /api/status`, `paired_survey` is null when the worker is inactive. Otherwise it lists participating receivers by zero-based index. Each reports `skipped` lanes and a `channels` map keyed by channel number. Failed pairs and single-frequency fallback visits add no observations or skips. The map stays empty until the worker processes its first eligible lane for that receiver.
 
-Each channel reports `windows` (completed 100 ms samples including quiet ones), `frames` (checksum-verified observations) and `us` (summed frame duration in microseconds). The channel identifies the tuned frequency. A strong nearby transmitter can appear on another channel. Airtrace checks for mirrored Bluetooth Classic access codes across the two lanes. That check does not apply to 802.15.4 frames. Multiple receivers can hear the same frame.
+Each channel reports `windows` (completed 100 ms samples including quiet ones), `frames` (checksum-verified frames with a readable sender address and PAN ID) and `us` (summed duration of those frames in microseconds). As in Talkers, acknowledgments are excluded.
+
+The channel identifies the tuned frequency. A strong nearby transmitter can appear on another channel. Airtrace checks for mirrored Bluetooth Classic access codes across the two lanes. That check does not apply to 802.15.4 frames. Multiple receivers can hear the same frame.
 
 Counters reset on restart. Remove the setting before downgrading to a collector that does not recognize it.
 
