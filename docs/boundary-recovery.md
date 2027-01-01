@@ -35,4 +35,4 @@ Apply these engineering thresholds to each repetition’s point estimate. Report
 
 Keep recovery if both thresholds repeat with no regression in ordinary collection and no unexplained losses or false matches. If either threshold is missed in both adequately sampled repetitions, propose removing the fallback in a separate change. Treat sparse or conflicting results as inconclusive. Off-channel gains alone cannot satisfy the controlled test.
 
-Review the evidence before the next release after the fallback first ships. If the controlled test is still unavailable then, propose removing the fallback for review. A field comparison alone cannot establish on-channel recovery.
+Review the evidence and record the decision in [issue #24](https://github.com/vpsman/airtrace/issues/24) before the next release after the fallback first ships. If the controlled test is still unavailable then, propose removing the fallback for review. A field comparison alone cannot establish on-channel recovery.
