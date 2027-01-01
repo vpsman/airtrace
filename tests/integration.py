@@ -173,6 +173,7 @@ def paired_collector(names, *, enabled=True, full_scan=False):
             port = sock.getsockname()[1]
         config = Path(directory) / 'load.toml'
         base = (ROOT / 'airtrace.example.toml').read_text().split('[[receiver]]')[0]
+        plan = 'bluetooth_windows = 76' if full_scan else f'rounds = {ROUNDS_PER_SWEEP}'
         if not full_scan:
             # Minimize unrelated spectrum traffic for the rotation test.
             # Keep the CPU comparison on the original full I/Q sweep.
@@ -189,12 +190,15 @@ channels = [15, 25]
 survey_receivers = {json.dumps(names)}
 paired_survey = {json.dumps(enabled)}
 zigbee_dwell_ms = 500
-{"bluetooth_windows = 76" if full_scan else "rounds = 2"}
+{plan}
 """)
 
         def fetch(endpoint):
             with urlopen(f'http://127.0.0.1:{port}/api/{endpoint}', timeout=2) as reply:
-                return json.load(reply)
+                result = json.load(reply)
+            if endpoint == 'status':
+                assert result['paired_survey_error'] is None, result
+            return result
 
         p = subprocess.Popen([APP, config], cwd=directory)
         try:
@@ -216,6 +220,7 @@ def check_solo_order(serve, *, full_scan=False):
 # Channels 15 and 25 are fixed. BLE 39 covers channel 26.
 SURVEY_MHZ = [f for f in range(2405, 2475, 5) if f != 2425]
 FIXED_MHZ = (2402, 2425, 2426, 2475, 2480)
+ROUNDS_PER_SWEEP = 4
 
 
 def paired_opportunities(visits):
@@ -238,10 +243,11 @@ def default_paired_survey():
         server.settimeout(8)
         rounds = []
         for n, survey in enumerate(SURVEY_MHZ * 2):
-            # Two packet rounds per sweep. Each hop has 4 ms of settling
+            # Four packet rounds per sweep. Each hop has 4 ms of settling
             # and two 512-sample complex transforms for the 4 ms dwell.
-            start = (n % 2) * 209
-            phase_sweep(server, range(start, start + 209), 2000 + 2 * 1024)
+            part = n % ROUNDS_PER_SWEEP
+            hops = range(part * 418 // ROUNDS_PER_SWEEP, (part + 1) * 418 // ROUNDS_PER_SWEEP)
+            phase_sweep(server, hops, 2000 + 2 * 1024)
             with server.accept()[0] as s:
                 s.settimeout(4)
                 s.sendall(b'RTL0' + bytes(8))
@@ -423,6 +429,9 @@ def compare_paired_surveys():
     check_solo_order(lambda server: serve_full_scan(server, 1, frames), full_scan=True)
     # Alternate order to reduce warm-up bias. Only flag large regressions on
     # shared runners, where a single round is too noisy to measure small costs.
+    # CI sets a per-lane CPU budget for this fixed 100 ms decode workload.
+    # Faster unrelated collector code must not tighten the worker limit.
+    max_us = int(os.environ['TEST_MAX_PAIRED_US']) if 'TEST_MAX_PAIRED_US' in os.environ else None
     times = {False: [], True: []}
     lane_times = []
     baseline = None
@@ -435,32 +444,28 @@ def compare_paired_surveys():
             times[enabled].append(cpu)
             if lane_cpu is not None:
                 lane_times.append(lane_cpu)
-            elif enabled and os.getenv('TEST_REQUIRE_SCHEDSTAT'):
+            elif enabled and max_us is not None:
                 raise AssertionError('Missing paired worker CPU sample')
         if trial + 1 not in (5, 9):
             continue
         off, on = (statistics.median(times[mode]) for mode in (False, True))
-        lanes = sum(paired_opportunities(row)[0] for row in baseline[0])
-        per_lane = statistics.median(lane_times) if len(lane_times) >= 3 else None
-        projected = lanes * per_lane if per_lane is not None else None
-        limit = 0.05 * off
-        if on <= 1.25 * off and (projected is None or projected <= limit):
+        worker_us = statistics.median(lane_times) * 1e6 if len(lane_times) >= 3 else None
+        if on <= 1.25 * off and (max_us is None or worker_us <= max_us):
             break
         if trial + 1 == 5:
             # Keep the first five pairs. Extra samples can resolve a noisy
             # median but never discard a mismatch or a missing CI reading.
-            print(f'Extending CPU comparison to nine pairs: {off=}, {on=}, {projected=}, {limit=}')
+            print(f'Extending CPU comparison to nine pairs: {off=}, {on=}, {worker_us=}, {max_us=}')
     print(f'Four receivers, median collector CPU seconds, off {off:.3f}, on {on:.3f}')
     assert on <= 1.25 * off, times
     print(f'Linux schedstat worker samples: {len(lane_times)}/{len(times[True])}')
-    if projected is not None:
-        # Project the worker cost onto all eligible lanes so skipped work
-        # cannot mask a slowdown. This fixture normally uses about 3–4%.
-        # The 5% guard scales with the host and catches large regressions.
-        # It cannot guarantee detection of a specific slowdown factor.
-        print(f'Median paired worker CPU per processed lane {per_lane * 1e6:.1f} us, '
-              f'projected cost for {lanes} lanes {projected:.4f} s, limit {limit:.4f} s')
-        assert projected <= limit, (lane_times, off)
+    if worker_us is not None:
+        lanes = sum(paired_opportunities(row)[0] for row in baseline[0])
+        budget = f' (limit {max_us} us)' if max_us is not None else ''
+        print(f'Median paired worker CPU per processed lane {worker_us:.1f} us{budget}, '
+              f'projected cost for {lanes} lanes {lanes * worker_us / 1000:.2f} ms')
+        if max_us is not None:
+            assert worker_us <= max_us, (worker_us, max_us, lane_times)
     else:
         print('Worker CPU comparison needs at least three per-thread schedstat samples')
     print('PASS: four receivers preserve visits, Bluetooth records, coverage, senders and SQLite airtime')
@@ -518,6 +523,16 @@ def paired_samples(directory):
                 q += 60 * math.sin(a)
         struct.pack_into('=I', data, 4*n, (round(i) & 1023) | ((round(q) & 1023) << 10))
     return subprocess.check_output([binary], input=data)
+
+
+def check_paired_senders(report):
+    assert report['bluetooth']['2404']['advertising'] == 1
+    assert report['bluetooth']['2412']['classic'] == 1
+    assert report['radios'][0]['passive_fhs'] == 1
+    ble, = (row for row in report['senders'] if row['meta'] == 'AB')
+    assert ble['id'] == '06:05:04:03:02:01' and ble['count'] == 1
+    classic, = (row for row in report['senders'] if row.get('band') == 'classic')
+    assert classic['id'] == '02:12:34:56:78:9A' and classic['count'] == 1
 
 
 def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure=None, survey=False):
@@ -634,6 +649,7 @@ bluetooth_windows = {windows}
                         assert report['bluetooth'][mhz]['ms'] == 100
                         assert mhz not in report['coverage']
                     assert report['coverage']['2405'] == 500
+                    check_paired_senders(report)
                     assert not any(row['id'] == 'ABCD/1234' for row in report['senders'])
                     with sqlite3.connect(Path(directory)/'airtrace.sqlite3') as db:
                         assert not db.execute("SELECT 1 FROM airtime WHERE band='zigbee' AND ch IN (12,13)").fetchone()
@@ -702,7 +718,9 @@ bluetooth_windows = {windows}
             assert set(map(int, report['bluetooth'])) == seen
             if survey and fallback:
                 with urlopen(f'http://127.0.0.1:{port}/api/status', timeout=2) as reply:
-                    stats = json.load(reply)['paired_survey']['0']
+                    status = json.load(reply)
+                    assert status['paired_survey_error'] is None
+                    stats = status['paired_survey']['0']
                 assert stats['channels'] == {} and stats['skipped'] == 0, stats
                 radio = report['radios'][0]
                 assert stats['unmatched_pairs'] == radio['phase_pairs'] == 3
@@ -726,14 +744,8 @@ bluetooth_windows = {windows}
                 assert day['radios'][0]['phase_pairs'] == 37
                 assert day['radios'][0]['error'] == r['error']
             if not fallback:
-                assert report['bluetooth']['2404']['advertising'] == 1
-                assert report['bluetooth']['2412']['classic'] == 1
+                check_paired_senders(report)
                 assert report['bluetooth']['2459']['ms'] == 200
-                assert r['passive_fhs'] == 1
-                assert any(row['meta'] == 'AB' for row in report['senders'])
-                devices = [row for row in report['senders'] if row.get('band') == 'classic']
-                assert len(devices) == 1 and devices[0]['count'] == 1
-                assert devices[0]['id'] == '02:12:34:56:78:9A'
             if fixed_failure == 2425:
                 # Two consecutive faults stop just the fixed group. Its next
                 # round must start with the first untried centre.

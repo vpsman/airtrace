@@ -146,11 +146,15 @@ impl PairedSurvey {
     pub fn status(&self) -> (Option<&BTreeMap<usize, Stats>>, Option<String>) {
         // The sender stays alive with this object. A finished worker cannot
         // recover, even if no eligible visit has tried the queue since.
-        if self.worker.is_finished() {
-            (None, Some("paired survey worker stopped".into()))
-        } else {
-            (Some(&self.stats), None)
+        if !self.worker.is_finished() {
+            return (Some(&self.stats), None);
         }
+        // Keep completed counts for diagnosis unless publication itself panicked.
+        let intact = self.stats.values().all(|s| !s.channels.is_poisoned());
+        (
+            intact.then_some(&self.stats),
+            Some("paired survey worker stopped".into()),
+        )
     }
 
     pub(super) fn offer(&self, rx: usize, low: u16, raw: [Vec<u8>; 2]) {
@@ -370,10 +374,11 @@ mod tests {
             std::thread::yield_now();
         }
         let (stats, error) = survey.status();
-        assert!(stats.is_none());
         assert_eq!(error.as_deref(), Some("paired survey worker stopped"));
+        let stats = &stats.unwrap()[&1];
+        assert_eq!(stats.skipped.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.unmatched_pairs.load(Ordering::Relaxed), 1);
         survey.offer(1, 2405, [vec![], vec![]]);
-        assert_eq!(survey.stats[&1].skipped.load(Ordering::Relaxed), 2);
-        assert_eq!(survey.stats[&1].unmatched_pairs.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.skipped.load(Ordering::Relaxed), 2);
     }
 }
