@@ -256,10 +256,10 @@ mod tests {
             cfg.talkers.as_mut().unwrap().bluetooth_windows = windows;
             let settings = cfg.talkers.as_ref().unwrap();
             let survey = PairedSurvey::start(&cfg).unwrap().unwrap();
-            for offset in 0..4 {
+            for offset in 0..8 {
                 let mut cursors = (0, 0);
                 let mut lanes = 0;
-                for round in 1..=ROUNDS {
+                for _ in 0..ROUNDS {
                     lanes += scheduled_lanes(
                         settings,
                         offset,
@@ -267,10 +267,6 @@ mod tests {
                         &survey.channels,
                         &mut cursors,
                     );
-                    if offset == 0 && windows.is_none() && round == 26 {
-                        // Same two survey rotations as default_paired_survey on the wire.
-                        assert_eq!(lanes, 10);
-                    }
                 }
                 let rate = lanes as f64 / ROUNDS as f64;
                 assert!(

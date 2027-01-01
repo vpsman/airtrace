@@ -1,6 +1,6 @@
 """Offline hardware substitute. Run after cargo build --release."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 import math
 import os
@@ -164,69 +164,96 @@ def phase_buffer(ms, paired):
     return bytearray((size + 1439) // 1440 * 1440)
 
 
-def default_paired_survey():
-    """Count opportunities on the wire over two rotations of the 13 survey channels."""
-    with tempfile.TemporaryDirectory() as directory, listen() as server:
-        server.settimeout(5)
+@contextmanager
+def paired_collector(names, *, enabled=True, full_scan=False):
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+        servers = [stack.enter_context(listen()) for _ in names]
         with listen() as sock:
             port = sock.getsockname()[1]
-        config = Path(directory) / 'default.toml'
+        config = Path(directory) / 'load.toml'
         base = (ROOT / 'airtrace.example.toml').read_text().split('[[receiver]]')[0]
-        config.write_text(base.replace('8787', str(port)) + f"""
+        config.write_text(base.replace('8787', str(port)) + ''.join(f"""
 [[receiver]]
-name = "A"
+name = "{name}"
 address = "127.0.0.1:{server.getsockname()[1]}"
 phase_batch = true
 phase_pairs = true
+""" for name, server in zip(names, servers)) + f"""
 [talkers]
 channels = [15, 25]
-survey_receivers = ["A"]
-paired_survey = true
+survey_receivers = {json.dumps(names)}
+paired_survey = {json.dumps(enabled)}
 zigbee_dwell_ms = 500
+{"bluetooth_windows = 76" if full_scan else ""}
 """)
-        rotating = [f for f in range(2405, 2475, 5) if f != 2425]
-        offered = pairs = 0
+
+        def fetch(endpoint):
+            with urlopen(f'http://127.0.0.1:{port}/api/{endpoint}', timeout=2) as reply:
+                return json.load(reply)
+
         p = subprocess.Popen([APP, config], cwd=directory)
         try:
-            for survey in rotating * 2:
-                phase_sweep(server)
-                with server.accept()[0] as s:
-                    s.settimeout(4)
-                    s.sendall(b'RTL0' + bytes(8))
-                    for mhz in (2402, 2425, 2426, 2475, 2480, survey):
-                        cmd = exact(s, 5)
-                        assert cmd == struct.pack('>BI', 0xe1, mhz)
-                        s.sendall(b'AT-PHS4!' + cmd[1:] + phase_buffer(500, False))
-                    remaining = 4
-                    while remaining:
-                        cmd = exact(s, 5)
-                        op, centre = struct.unpack('>BI', cmd)
-                        assert op in (0xe1, 0xe9)
-                        paired = op == 0xe9
-                        if paired:
-                            pairs += 1
-                            offered += sum(f in rotating for f in (centre-4, centre+4))
-                        remaining -= 2 if paired else 1
-                        assert remaining >= 0
-                        s.sendall((b'AT-PAIR1' if paired else b'AT-PHS4!') + cmd[1:]
-                                  + phase_buffer(100, paired))
-            print(f'Default rotation offered {offered} lanes in 26 rounds from {pairs} pairs')
-            # Compare this exact prefix with guide_estimates_match_scheduled_lanes_per_round.
-            # The Bluetooth and survey cursors have different periods.
-            assert offered == 10, offered
-            for _ in range(100):
-                with urlopen(f'http://127.0.0.1:{port}/api/status', timeout=2) as reply:
-                    stats = json.load(reply)['paired_survey']['0']
-                processed = sum(c['windows'] for c in stats['channels'].values())
-                if processed + stats['skipped'] == offered and stats['unmatched_pairs'] == pairs - offered:
-                    break
-                time.sleep(.02)
-            else:
-                raise AssertionError(stats)
-            print('PASS: default Bluetooth visits match the planner and survey counters')
+            yield servers, fetch, p.pid
         finally:
             p.terminate()
             p.wait(5)
+
+
+def default_paired_survey():
+    """Count actual paired visits over two survey rotations at every receiver offset."""
+    rotating = [f for f in range(2405, 2475, 5) if f != 2425]
+
+    def serve(server):
+        server.settimeout(8)
+        offered = pairs = 0
+        for survey in rotating * 2:
+            phase_sweep(server)
+            with server.accept()[0] as s:
+                s.settimeout(4)
+                s.sendall(b'RTL0' + bytes(8))
+                for mhz in (2402, 2425, 2426, 2475, 2480, survey):
+                    cmd = exact(s, 5)
+                    assert cmd == struct.pack('>BI', 0xe1, mhz)
+                    s.sendall(b'AT-PHS4!' + cmd[1:] + phase_buffer(500, False))
+                remaining = 4
+                while remaining:
+                    cmd = exact(s, 5)
+                    op, centre = struct.unpack('>BI', cmd)
+                    assert op in (0xe1, 0xe9)
+                    paired = op == 0xe9
+                    if paired:
+                        pairs += 1
+                        offered += sum(f in rotating for f in (centre-4, centre+4))
+                    remaining -= 2 if paired else 1
+                    assert remaining >= 0
+                    s.sendall((b'AT-PAIR1' if paired else b'AT-PHS4!') + cmd[1:]
+                              + phase_buffer(100, paired))
+        return offered, pairs
+
+    def accounted(stats):
+        processed = sum(c['windows'] for c in stats['channels'].values())
+        offered = processed + stats['skipped']
+        return offered, offered + stats['unmatched_pairs']
+
+    names = list('ABCDEFGH')
+    with paired_collector(names) as (servers, fetch, _pid):
+        with ThreadPoolExecutor(len(names)) as pool:
+            visits = list(pool.map(serve, servers))
+        # The first 26 rounds depend on the receiver offset. Keep this wire
+        # baseline separate from the 1,300-round average in the guide.
+        print(f'Default rotation (eligible lanes, pairs) by receiver: {visits}')
+        assert visits == [(10, 30), (16, 44), (9, 28), (14, 43),
+                          (18, 48), (13, 39), (18, 47), (16, 41)], visits
+        for _ in range(100):
+            stats = fetch('status')['paired_survey']
+            if [accounted(stats[str(i)]) for i in range(len(names))] == visits:
+                break
+            time.sleep(.02)
+        else:
+            raise AssertionError(stats)
+        assert all(r['channels'] for r in stats.values()), stats
+        print('Default rotation skipped lanes:', sum(r['skipped'] for r in stats.values()))
+        print('PASS: default Bluetooth visits match survey counters at all eight offsets')
 
 
 def paired_worker_seconds(pid):
@@ -275,77 +302,49 @@ def paired_survey_load(enabled, frames):
         # Overlap avoidance can reorder independent visits on each receiver.
         return sorted(extra)
 
-    with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
-        servers = [stack.enter_context(listen()) for _ in range(4)]
-        with listen() as sock:
-            port = sock.getsockname()[1]
-        config = Path(directory) / 'load.toml'
-        base = (ROOT / 'airtrace.example.toml').read_text().split('[[receiver]]')[0]
-        names = ['A', 'B', 'C', 'D']
-        config.write_text(base.replace('8787', str(port)) + ''.join(f"""
-[[receiver]]
-name = "{name}"
-address = "127.0.0.1:{server.getsockname()[1]}"
-phase_batch = true
-phase_pairs = true
-""" for name, server in zip(names, servers)) + f"""
-[talkers]
-channels = [15, 25]
-survey_receivers = {json.dumps(names)}
-paired_survey = {json.dumps(enabled)}
-zigbee_dwell_ms = 500
-bluetooth_windows = 76
-""")
-        def fetch(endpoint):
-            with urlopen(f'http://127.0.0.1:{port}/api/{endpoint}', timeout=2) as reply:
-                return json.load(reply)
-
-        lane_cpu = None
-        before = os.times()
-        p = subprocess.Popen([APP, config], cwd=directory)
-        try:
-            with ThreadPoolExecutor(4) as pool:
-                commands = list(pool.map(serve, servers, range(1, 5)))
-            # Each round has 6 dedicated dwells, 37 pairs and one single.
-            expected = {str(i): 6800 for i in range(4)}
-            for _ in range(100):
-                report = fetch('talkers?minutes=5')
-                stats = fetch('status')['paired_survey']
-                if report['sampled'] == expected and (not enabled or all(
-                        sum(c['windows'] for c in r['channels'].values()) + r['skipped'] == 12
-                        for r in stats.values())):
-                    break
-                time.sleep(.02)
-            else:
-                raise AssertionError((report['sampled'], stats))
-            assert all(r['phase_pairs'] == 37 and not r['pair_fallbacks'] for r in report['radios'])
-            if enabled:
-                assert [stats[str(i)]['name'] for i in range(4)] == names
-                assert all(r['unmatched_pairs'] == 25 for r in stats.values()), stats
-                skipped = sum(r['skipped'] for r in stats.values())
-                # The unpaced burst can fill the queue. Require at least its
-                # initial four slots and account for every other eligible lane.
-                assert 48 - skipped >= 4, stats
-                for i in range(4):
-                    r = stats[str(i)]
-                    assert 'schedule_warning' not in r
-                    for c in r['channels'].values():
-                        assert c == dict(windows=1, frames=i+1, us=608*(i+1)), stats
-                worker_cpu = paired_worker_seconds(p.pid)
-                if worker_cpu is not None:
-                    lane_cpu = worker_cpu / (48 - skipped)
-                print(f'Paired survey processed {48-skipped} lanes and skipped {skipped}')
-            else:
-                assert stats is None
-        finally:
-            p.terminate()
-            p.wait(5)
-        after = os.times()
-        cpu = after.children_user + after.children_system - before.children_user - before.children_system
-        sender, = report['senders']
-        assert sender['id'] == '06:05:04:03:02:01' and sender['count'] == sender['windows'] == 4
-        sender.pop('last')  # Wall-clock timestamps differ between processes.
-        return (commands, report['bluetooth'], report['coverage'], sender), cpu, lane_cpu
+    names = ['A', 'B', 'C', 'D']
+    lane_cpu = None
+    before = os.times()
+    with paired_collector(names, enabled=enabled, full_scan=True) as (servers, fetch, pid):
+        with ThreadPoolExecutor(4) as pool:
+            commands = list(pool.map(serve, servers, range(1, 5)))
+        # Each round has 6 dedicated dwells, 37 pairs and one single.
+        expected = {str(i): 6800 for i in range(4)}
+        for _ in range(100):
+            report = fetch('talkers?minutes=5')
+            stats = fetch('status')['paired_survey']
+            if report['sampled'] == expected and (not enabled or all(
+                    sum(c['windows'] for c in r['channels'].values()) + r['skipped'] == 12
+                    for r in stats.values())):
+                break
+            time.sleep(.02)
+        else:
+            raise AssertionError((report['sampled'], stats))
+        assert all(r['phase_pairs'] == 37 and not r['pair_fallbacks'] for r in report['radios'])
+        if enabled:
+            assert [stats[str(i)]['name'] for i in range(4)] == names
+            assert all(r['unmatched_pairs'] == 25 for r in stats.values()), stats
+            skipped = sum(r['skipped'] for r in stats.values())
+            # The unpaced burst can fill the queue. Require at least its
+            # initial four slots and account for every other eligible lane.
+            assert 48 - skipped >= 4, stats
+            for i in range(4):
+                r = stats[str(i)]
+                assert 'schedule_warning' not in r
+                for c in r['channels'].values():
+                    assert c == dict(windows=1, frames=i+1, us=608*(i+1)), stats
+            worker_cpu = paired_worker_seconds(pid)
+            if worker_cpu is not None:
+                lane_cpu = worker_cpu / (48 - skipped)
+            print(f'Paired survey processed {48-skipped} lanes and skipped {skipped}')
+        else:
+            assert stats is None
+    after = os.times()
+    cpu = after.children_user + after.children_system - before.children_user - before.children_system
+    sender, = report['senders']
+    assert sender['id'] == '06:05:04:03:02:01' and sender['count'] == sender['windows'] == 4
+    sender.pop('last')  # Wall-clock timestamps differ between processes.
+    return (commands, report['bluetooth'], report['coverage'], sender), cpu, lane_cpu
 
 
 def compare_paired_surveys():
@@ -375,9 +374,13 @@ def compare_paired_surveys():
     if len(lane_times) >= 3:
         # Project the worker cost onto all 48 eligible lanes so skipped work
         # cannot mask a slowdown. This fixture normally uses about 3–4%.
+        # The 6% guard scales with the host and catches large regressions.
+        # It cannot guarantee detection of a specific slowdown factor.
         per_lane = statistics.median(lane_times)
-        print(f'Median paired worker CPU per processed lane {per_lane * 1e6:.1f} us')
-        assert 48 * per_lane <= 0.06 * off, (lane_times, off)
+        projected, limit = 48 * per_lane, 0.06 * off
+        print(f'Median paired worker CPU per processed lane {per_lane * 1e6:.1f} us, '
+              f'projected cost for 48 lanes {projected:.4f} s, limit {limit:.4f} s')
+        assert projected <= limit, (lane_times, off)
     else:
         print('Worker CPU comparison needs at least three per-thread schedstat samples')
     print('PASS: four receivers preserve visits, Bluetooth records, coverage and sender counts')
