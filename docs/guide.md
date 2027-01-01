@@ -133,7 +133,7 @@ If the worker exits unexpectedly, the error reads `paired survey worker stopped`
 
 When active, `paired_survey` lists participating receivers by zero-based index. Each reports its `name` and a `by_listening_mhz` map keyed by the frequency the receiver sampled. A count at a frequency does not establish that a transmitter used it. If the map stays empty, check these counters.
 
-- `unmatched_pairs` counts successful paired visits where neither lane covered a rotating channel. This is normal when the lanes cover fixed channels, channel 26 or frequencies outside the 802.15.4 channel grid.
+- `unmatched_pairs` counts successful paired visits where neither lane matched the centre frequency of a rotating channel. This is normal when the lanes cover fixed channels, channel 26 or frequencies outside the 802.15.4 channel grid.
 - `skipped` counts eligible lanes the worker could not accept.
 - If both are zero, check `phase_pairs` and `pair_fallbacks` for that receiver under `radios` in `GET /api/talkers?minutes=5`. Failed pairs and single-frequency fallback visits leave the survey counters unchanged.
 
@@ -147,7 +147,7 @@ Airtrace compares the phase changes in each frame with the same 802.15.4 referen
 
 Neither polarity identifies the transmitter’s channel. In a synthetic replay through the firmware filter, the on-channel test signal decoded without inversion. Signals 5 or 15 MHz away could decode with inverted signs, while signals 10 MHz away could have the same polarity as the on-channel signal. With no added noise, the digital samples at a 15 MHz offset were indistinguishable from those of a signal just 1 MHz from the listening frequency. The replay omits the radio’s analog filtering.
 
-Field trials found observations of both polarities consistent with off-channel reception of fixed channels. Use these counts as observations only. They cannot establish channel occupancy or the number of distinct transmissions. Multiple receivers can hear the same frame, and the check for mirrored Bluetooth Classic access codes does not apply to 802.15.4 frames.
+Even if both polarities appear, off-channel reception of fixed channels could explain every observation in a survey. The counts cannot establish channel occupancy or the number of distinct transmissions. Multiple receivers can hear the same frame, and the check for mirrored Bluetooth Classic access codes does not apply to 802.15.4 frames.
 
 Remove the setting before downgrading to a collector that does not recognize it.
 

@@ -1,7 +1,10 @@
 //! Best-effort 802.15.4 counts from lower-rate paired Bluetooth lanes.
 //! Never pass these samples through Window, live state or the recorder.
 use super::*;
-use std::sync::{atomic::AtomicU64, mpsc};
+use std::{
+    collections::BTreeSet,
+    sync::{atomic::AtomicU64, mpsc},
+};
 
 #[derive(Default, Serialize)]
 struct Counts {
@@ -32,7 +35,7 @@ pub struct PairedSurvey {
     tx: mpsc::SyncSender<Job>,
     worker: std::thread::JoinHandle<()>,
     stats: Arc<BTreeMap<usize, Stats>>,
-    channels: BTreeMap<u16, u16>,
+    rotating_mhz: BTreeSet<u16>,
 }
 
 // Count eligible pairs in one normal round, before failures or queue pressure.
@@ -40,7 +43,7 @@ fn scheduled_lanes(
     settings: &Settings,
     i: usize,
     receiver: &Receiver,
-    channels: &BTreeMap<u16, u16>,
+    rotating_mhz: &BTreeSet<u16>,
     (channel, last_mhz): &mut (u16, u16),
 ) -> usize {
     let survey = settings.next_survey(receiver, channel).map(|w| w.0);
@@ -48,7 +51,7 @@ fn scheduled_lanes(
     phase::pairs(plan)
         .into_iter()
         .filter_map(|(f, two)| phase::pair_low(f, two, settings.full_bluetooth_scan()))
-        .filter(|&low| channels.contains_key(&low) || channels.contains_key(&(low + 8)))
+        .filter(|&low| rotating_mhz.contains(&low) || rotating_mhz.contains(&(low + 8)))
         .count()
 }
 
@@ -59,12 +62,12 @@ fn has_scheduled_lane(
     settings: &Settings,
     i: usize,
     receiver: &Receiver,
-    channels: &BTreeMap<u16, u16>,
+    rotating_mhz: &BTreeSet<u16>,
 ) -> bool {
     let mut cursors = (0, 0);
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     while seen.insert(cursors) {
-        if scheduled_lanes(settings, i, receiver, channels, &mut cursors) > 0 {
+        if scheduled_lanes(settings, i, receiver, rotating_mhz, &mut cursors) > 0 {
             return true;
         }
     }
@@ -85,29 +88,29 @@ impl PairedSurvey {
             "survey_receivers is empty"
         );
         // Channel 26 already shares the dedicated BLE 39 dwell.
-        let channels: BTreeMap<_, _> = (11..=25)
+        let rotating_mhz: BTreeSet<_> = (11..=25)
             .filter(|ch| !settings.fixed_channels().contains(ch))
-            .map(|ch| (2405 + (ch - 11) * 5, ch))
+            .map(|ch| 2405 + 5 * (ch - 11))
             .collect();
         let mut stats = BTreeMap::new();
         for (i, receiver) in cfg.receiver.iter().enumerate() {
             if !receiver.phase_pairs || !settings.survey_enabled(receiver) {
                 continue;
             }
-            let (_, channel) = channels
-                .first_key_value()
+            let first_mhz = rotating_mhz
+                .first()
                 .context("all channels from 11 to 25 are fixed")?;
             let mut entry = Stats {
                 name: receiver.name.clone(),
                 ..Default::default()
             };
-            if !has_scheduled_lane(settings, i, receiver, &channels) {
+            if !has_scheduled_lane(settings, i, receiver, &rotating_mhz) {
                 // All receivers reserve a sole rotating channel every round.
                 // Only a full scan can revisit it, and the set of full-scan
                 // pairs is the same for every receiver offset.
                 ensure!(
-                    channels.len() > 1,
-                    "no spare lane revisits the only rotating channel ({channel})"
+                    rotating_mhz.len() > 1,
+                    "no spare lane revisits the only rotating channel ({first_mhz} MHz)"
                 );
                 let warning = "startup plan has no paired lane on a rotating channel";
                 eprintln!(
@@ -143,7 +146,7 @@ impl PairedSurvey {
             tx,
             worker,
             stats,
-            channels,
+            rotating_mhz,
         }))
     }
 
@@ -164,7 +167,7 @@ impl PairedSurvey {
         };
         // Only one of two lanes 8 MHz apart can lie on the 5 MHz grid.
         for (mhz, data) in [low, low + 8].into_iter().zip(raw) {
-            if self.channels.contains_key(&mhz) {
+            if self.rotating_mhz.contains(&mhz) {
                 let job = Job {
                     rx,
                     listening_mhz: mhz,
@@ -213,10 +216,10 @@ mod tests {
         let survey = PairedSurvey::start(&cfg).unwrap().unwrap();
         assert!(survey.stats.keys().copied().eq([0]));
         assert!(survey
-            .channels
-            .values()
+            .rotating_mhz
+            .iter()
             .copied()
-            .eq((11..=24).filter(|ch| *ch != 15)));
+            .eq((2405..=2470).step_by(5).filter(|&mhz| mhz != 2425)));
         for windows in [0, 1] {
             cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(windows);
             assert_inactive(&cfg, "bluetooth_windows");
@@ -282,7 +285,7 @@ mod tests {
                         settings,
                         offset,
                         &cfg.receiver[0],
-                        &survey.channels,
+                        &survey.rotating_mhz,
                         &mut cursors,
                     );
                 }
@@ -315,8 +318,7 @@ mod tests {
             .schedule_warning
             .unwrap()
             .contains("startup"));
-        assert_eq!(survey.channels.get(&2405), Some(&11));
-        assert_eq!(survey.channels.get(&2475), Some(&25));
+        assert_eq!(survey.rotating_mhz, BTreeSet::from([2405, 2475]));
         cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(76);
         let full = PairedSurvey::start(&cfg).unwrap().unwrap();
         assert!(full.stats[&0].schedule_warning.is_none());
@@ -393,7 +395,7 @@ mod tests {
                 taken.send(rx.try_recv().unwrap()).unwrap();
             }),
             stats: Arc::new(BTreeMap::from([(1, Stats::default())])),
-            channels: BTreeMap::from([(2405, 11), (2410, 12)]),
+            rotating_mhz: BTreeSet::from([2405, 2410]),
         };
         survey.offer(0, 2405, [vec![], vec![]]);
         survey.offer(1, 2425, [vec![], vec![]]);

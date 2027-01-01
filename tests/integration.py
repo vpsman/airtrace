@@ -725,7 +725,8 @@ bluetooth_windows = {windows}
                     assert report['coverage']['2405'] == 500
                     check_paired_senders(report)
                     assert not any(row['id'] == 'ABCD/1234' for row in report['senders'])
-                    with sqlite3.connect(Path(directory)/'airtrace.sqlite3') as db:
+                    path = Path(directory) / 'airtrace.sqlite3'
+                    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
                         # Only dedicated visits, including channel 26 shared with BLE 39.
                         rows = db.execute("""
                             SELECT ch, sum(ms), sum(frames), sum(us) FROM airtime
