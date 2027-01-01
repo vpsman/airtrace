@@ -552,6 +552,22 @@ mod tests {
         let counts = bluetooth::Links::default().finish(survey);
         assert_eq!((counts.classic, counts.requests), (1, 1));
     }
+
+    fn check_paired_counts(bits: &[u8], expected: (u64, u64)) {
+        // The fixture starts with five padding ticks. Removing one aligns
+        // the duplicate samples exactly as in the paired reader.
+        for (samples, compact) in [(&bits[1..], true), (bits, false)] {
+            let mut data = bytes(samples);
+            assert_eq!(
+                packed::compact_pairs(&packed::words(&data)).is_some(),
+                compact
+            );
+            assert_eq!(survey_counts(&data), expected);
+            data.iter_mut().for_each(|b| *b = !*b);
+            assert_eq!(survey_counts(&data), expected);
+        }
+    }
+
     #[test]
     fn paired_boundary_symbols_require_stable_chips_and_valid_fcs() {
         for (i, a) in PAT.iter().enumerate() {
@@ -563,14 +579,8 @@ mod tests {
         let air = zigbee_air();
         let boundary: Vec<_> = air.windows(3).map(|w| w[0] & w[2]).collect();
         assert!(scan(2425, &bytes(&boundary)).is_empty());
-        let check = |bits: &[u8], expected| {
-            let mut data = bytes(bits);
-            assert_eq!(survey_counts(&data), expected);
-            data.iter_mut().for_each(|b| *b = !*b);
-            assert_eq!(survey_counts(&data), expected);
-        };
-        check(&boundary, (1, 608));
-        check(&boundary[..boundary.len() - 32], (0, 0));
+        check_paired_counts(&boundary, (1, 608));
+        check_paired_counts(&boundary[..boundary.len() - 32], (0, 0));
 
         // Flip a stable chip in the final symbol (1), then replace it
         // with an intact but incorrect FCS symbol (0).
@@ -579,9 +589,9 @@ mod tests {
         let bit = last + 2 * stable_chips(1).leading_zeros() as usize;
         corrupt[bit] ^= 1;
         corrupt[bit + 1] ^= 1;
-        check(&corrupt, (0, 0));
+        check_paired_counts(&corrupt, (0, 0));
         corrupt[last..last + 64].copy_from_slice(&boundary[5..69]);
-        check(&corrupt, (0, 0));
+        check_paired_counts(&corrupt, (0, 0));
     }
 
     #[test]
@@ -593,8 +603,8 @@ mod tests {
         for expected in [(1, 1152), (2, 1760)] {
             let air = zigbee_air_data(&packet);
             let boundary: Vec<_> = air.windows(3).map(|w| w[0] & w[2]).collect();
-            assert_eq!(survey_counts(&bytes(&air)), expected);
-            assert_eq!(survey_counts(&bytes(&boundary)), expected);
+            check_paired_counts(&air, expected);
+            check_paired_counts(&boundary, expected);
             packet.extend(ZIGBEE_FRAME);
         }
     }
@@ -609,18 +619,16 @@ mod tests {
         packet.extend(crc16(&packet[6..]).to_le_bytes());
         for expected in [(0, 0), (1, 608)] {
             let air = zigbee_air_data(&packet);
-            // Align the duplicated ticks as they arrive from the paired reader.
-            let air = &air[1..];
             let boundary: Vec<_> = air.windows(3).map(|w| w[0] & w[2]).collect();
-            assert_eq!(survey_counts(&bytes(air)), expected);
-            assert_eq!(survey_counts(&bytes(&boundary)), expected);
+            check_paired_counts(&air, expected);
+            check_paired_counts(&boundary, expected);
             packet.extend(ZIGBEE_FRAME);
         }
     }
 
     #[test]
     fn survey_totals_match_split_zigbee_reads() {
-        let packet = bytes(&zigbee_air());
+        let packet = bytes(&zigbee_air()[1..]);
         let mut data = vec![0; 50000];
         // Cross both the first batch's search boundary and the read boundary.
         for start in [500, 15900, 24900, 48000] {
@@ -645,12 +653,12 @@ mod tests {
         assert_eq!(good[0].address.0, "ABCD/1234");
         assert_eq!(good[0].address.2, Some(0));
         assert_eq!(good[0].us, 608);
-        assert_eq!(survey_counts(&bytes(&air)), (1, 608));
+        check_paired_counts(&air, (1, 608));
         assert!(scan(2425, &bytes(&air[..air.len() - 32])).is_empty());
         let start = air.len() - 8 - 64;
         air[start..start + 64].fill(0);
         assert!(scan(2425, &bytes(&air)).is_empty());
-        assert_eq!(survey_counts(&bytes(&air)), (0, 0));
+        check_paired_counts(&air, (0, 0));
         assert_eq!(crc16(b"123456789"), 0x2189);
     }
 }

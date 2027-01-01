@@ -396,7 +396,7 @@ def child_cpu_seconds():
 def paired_survey_load(enabled, frames, *, measure=False):
     """Replay the same full round on four radios without hardware dwell delays."""
     names = ['A', 'B', 'C', 'D']
-    lane_cpu = None
+    lane_cpu = worst_skip_fraction = None
     before = child_cpu_seconds() if measure else None
     with paired_collector(names, enabled=enabled, full_scan=True) as (servers, fetch, pid, path):
         with ThreadPoolExecutor(len(names)) as pool:
@@ -436,6 +436,8 @@ def paired_survey_load(enabled, frames, *, measure=False):
                 worker_cpu = paired_worker_seconds(pid)
                 assert worker_cpu is not None, 'Missing paired worker CPU sample'
                 lane_cpu = worker_cpu / processed
+                worst_skip_fraction = max(stats[str(i)]['skipped'] / sum(ch.values())
+                                          for i, (ch, _) in enumerate(visits))
             print(f'Paired survey processed {processed} lanes and skipped {skipped}')
         else:
             assert stats is None
@@ -461,7 +463,7 @@ def paired_survey_load(enabled, frames, *, measure=False):
         assert row['count'] == row['windows'] == len(names), row
         row.pop('last')  # Wall-clock timestamps differ between processes.
     assert senders[1]['channel'] == 11 and senders[1]['ms'] == 500 * len(names)
-    return (commands, report['bluetooth'], report['coverage'], senders, airtime), cpu, lane_cpu
+    return (commands, report['bluetooth'], report['coverage'], senders, airtime), cpu, lane_cpu, worst_skip_fraction
 
 
 def compare_paired_surveys():
@@ -473,8 +475,8 @@ def compare_paired_surveys():
     if budget is None:
         # Run the complete parity check once on any host. Repeated timing
         # checks need a budget calibrated for the Linux runner.
-        baseline, _, _ = paired_survey_load(False, frames)
-        enabled, _, _ = paired_survey_load(True, frames)
+        baseline, *_ = paired_survey_load(False, frames)
+        enabled, *_ = paired_survey_load(True, frames)
         assert enabled == baseline
     else:
         check_paired_cpu(frames, int(budget))
@@ -486,36 +488,43 @@ def check_paired_cpu(frames, max_us):
     # shared runners, where a single round is too noisy to measure small costs.
     times = {False: [], True: []}
     lane_times = []
+    skip_fractions = []
     baseline = None
     for trial in range(5):
         for enabled in ((False, True) if trial % 2 == 0 else (True, False)):
-            result, cpu, lane_cpu = paired_survey_load(enabled, frames, measure=True)
+            result, cpu, lane_cpu, worst_skip = paired_survey_load(enabled, frames, measure=True)
             if baseline is None:
                 baseline = result
             assert result == baseline
             times[enabled].append(cpu)
             if enabled:
                 lane_times.append(lane_cpu)
+                skip_fractions.append(worst_skip)
         if trial + 1 not in (3, 5):
             continue
         off, on = (statistics.median(times[mode]) for mode in (False, True))
         worker_us = statistics.median(lane_times) * 1e6
-        if on <= 1.15 * off and worker_us <= max_us:
+        # Allow an isolated overload. In most runs the worker must process
+        # more eligible lanes than it skips for every receiver.
+        median_skip = statistics.median(skip_fractions)
+        if median_skip < 0.5 and on <= 1.15 * off and worker_us <= max_us:
             break
         if trial + 1 == 3:
             # Keep the first three pairs. Extra samples can resolve a noisy
             # median but never discard a mismatch or a missing CI reading.
-            print(f'Extending CPU comparison to five pairs: {off=}, {on=}, {worker_us=}, {max_us=}')
-    print(f'Four receivers, median collector CPU seconds, off {off:.3f}, on {on:.3f}')
+            print(f'Extending CPU comparison to five pairs: {median_skip=}, {off=}, {on=}, {worker_us=}, {max_us=}')
+    print(f'Four receivers, median collector CPU seconds, off {off:.3f}, on {on:.3f}, '
+          f'median worst receiver skip rate {median_skip:.1%}')
     print(f'Linux schedstat worker samples: {len(lane_times)}/{len(times[True])}')
     lanes = sum(sum(paired_opportunities(row)[0].values()) for row in baseline[0])
     print(f'Median paired worker CPU per processed lane {worker_us:.1f} us (limit {max_us} us), '
           f'projected cost for {lanes} lanes {lanes * worker_us / 1000:.2f} ms')
+    assert median_skip < 0.5, skip_fractions
     assert on <= 1.15 * off, times
     assert worker_us <= max_us, (worker_us, max_us, lane_times)
 
 
-def paired_survey_samples(directory, offset_mhz, alignment, noise=0):
+def paired_survey_samples(directory, offset_mhz, alignment, noise=0, polarity=1):
     # Half-sine O-QPSK as continuous phase, 8 samples per chip at 16 MHz.
     # Inverted Q reverses the carrier offset for the known MAC/FCS vector.
     data = bytearray(144 * 256 * 4)
@@ -527,7 +536,7 @@ def paired_survey_samples(directory, offset_mhz, alignment, noise=0):
             direction = 1 - 2 * (chip ^ previous ^ (k & 1))
             previous = chip
             for _ in range(8):
-                phase += direction * math.tau / 32
+                phase += polarity * direction * math.tau / 32
                 a = phase - math.tau * n * offset_mhz / 16
                 i, q = 80*math.cos(a), 80*math.sin(a)
                 if noise:
@@ -585,9 +594,9 @@ def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure
         server.settimeout(5)
         fixture = paired_samples(directory) if not fallback else b''
         # Channel 13 on the high lane at 2411, channel 12 on the low lane at 2414.
-        # One frame at each possible sample alignment within a chip.
-        survey_fixtures = {centre: b''.join(paired_survey_samples(directory, offset, n, noise)
-                                           for n in range(8))
+        # Reverse the modulation without changing the carrier or the lane.
+        survey_fixtures = {centre: b''.join(paired_survey_samples(directory, offset, n, noise, sign)
+                                           for sign in (1, -1) for n in range(8))
                            for centre, offset in [(2411, 4), (2414, -4)]} if survey and not fallback else {}
         if not fallback:
             # One damaged GIAC recovered by the board across a block boundary.
@@ -686,7 +695,7 @@ bluetooth_windows = {windows}
                     assert stats['unmatched_pairs'] > 0 and stats['skipped'] == 0
                     for channel, mhz in [('12', '2410'), ('13', '2415')]:
                         sample = stats['channels'][channel]
-                        assert sample['windows'] == 1 and sample['frames'] == 8, stats
+                        assert sample['windows'] == 1 and sample['frames'] == 16, stats
                         assert sample['us'] == 608 * sample['frames']
                         assert report['bluetooth'][mhz]['ms'] == 100
                         assert mhz not in report['coverage']
