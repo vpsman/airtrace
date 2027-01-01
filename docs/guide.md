@@ -117,7 +117,11 @@ Set `paired_survey = true` under `[talkers]` to check existing paired Bluetooth 
 
 Paired samples have lower sensitivity than dedicated visits. These observations stay out of Airtime, Talkers, live events and the mesh. A background worker uses extra CPU and can process one lane while up to four more wait in the queue. If it falls behind, only supplemental work is skipped.
 
-In `GET /api/status`, `paired_survey` is keyed by zero-based receiver index. Each receiver reports `skipped` lanes and a `channels` map keyed by channel number. The channel identifies the tuned frequency. A strong transmitter on a nearby channel can also be heard there. Each observed channel reports `windows` (completed 100 ms samples including quiet ones), `frames` (checksum-verified observations) and `us` (summed frame duration in microseconds). Multiple receivers can hear the same frame. Counters reset on restart. The field is null when the worker is inactive. Remove the setting before downgrading to a collector that does not recognize it.
+In `GET /api/status`, `paired_survey` is null when the worker is inactive. Otherwise it lists participating receivers by zero-based index. Each reports `skipped` lanes and a `channels` map keyed by channel number. Failed pairs and single-frequency fallback visits add no observations or skips. The map stays empty until the worker processes its first eligible lane for that receiver.
+
+Each channel reports `windows` (completed 100 ms samples including quiet ones), `frames` (checksum-verified observations) and `us` (summed frame duration in microseconds). The channel identifies the tuned frequency. A strong nearby transmitter can appear on another channel. Airtrace checks for mirrored Bluetooth Classic access codes across the two lanes. That check does not apply to 802.15.4 frames. Multiple receivers can hear the same frame.
+
+Counters reset on restart. Remove the setting before downgrading to a collector that does not recognize it.
 
 ### Round timing
 
