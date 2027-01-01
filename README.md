@@ -121,6 +121,8 @@ The four-receiver replay compares ordinary recordings with the paired survey off
 
 The replay sends visits without waiting for radio dwells. For each run with the survey on, the test takes the highest fraction of eligible lanes skipped by any receiver. The median of those fractions must stay below 25%. If this check or either CPU check fails after three pairs of runs, the test adds two pairs and checks all five together. A mismatch in ordinary recordings fails immediately. When changing runner hardware, measure a known-good build on both hosts before adjusting the budget.
 
+The Airtime checks summary names each failed limit. For a suspected runner incident, compare the same replay on the base revision and rerun the failed job on the same commit after the incident clears. Keep the limits enabled. See [Evaluating boundary recovery](docs/boundary-recovery.md) for the separate field test.
+
 The integration tests start simulated receivers on loopback and use temporary databases. To test MQTT, run `TEST_MQTT=1 python3 tests/integration.py` with a disposable broker on `127.0.0.1:18884` that accepts anonymous local connections. This mode publishes test data and skips the restart checks. For the optional [browser tests](tests/), run the example instance in another terminal. Use a disposable checkout with Node.js and npm (tested with Node.js 24 and Playwright 1.66.1). Install Chromium's system dependencies first if your system lacks them.
 
 ```sh

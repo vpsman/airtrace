@@ -35,7 +35,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Test receiver counters and the collector
-        id: collector
         shell: bash
         run: |
           python3 -m unittest discover -s firmware/tests
@@ -88,8 +87,12 @@ jobs:
             exit 1
           fi
       - name: Report paired survey CPU measurements
-        if: ${{ !cancelled() && steps.collector.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
-          awk '/^(Four receivers,|Linux schedstat worker samples|Median paired worker CPU)/ { print "- " $0 }' \
-            "$RUNNER_TEMP/airtrace-integration.log" | tee -a "$GITHUB_STEP_SUMMARY"
+          log="$RUNNER_TEMP/airtrace-integration.log"
+          # The build or an earlier test can fail before the replay starts.
+          if [[ -f "$log" ]]; then
+            awk '/^(Four receivers,|Linux schedstat worker samples|Median paired worker CPU|Paired survey check failed)/ { print "- " $0 }' \
+              "$log" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

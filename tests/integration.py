@@ -150,7 +150,7 @@ phase_pairs = true
 paired_survey = {enabled}
 survey_receivers = ["Receiver A"]
 """)
-            p = subprocess.Popen([APP, config], cwd=directory)
+            p = subprocess.Popen([APP, config], cwd=directory, stderr=subprocess.PIPE, text=True)
             try:
                 # The normal sweep starts even when every Zigbee channel is fixed.
                 with server.accept()[0], urlopen(f'http://127.0.0.1:{port}/api/status', timeout=2) as reply:
@@ -162,7 +162,13 @@ survey_receivers = ["Receiver A"]
                     assert status['paired_survey_error'] is None
             finally:
                 p.terminate()
-                p.wait(5)
+                errors = p.communicate(timeout=5)[1]
+            warnings = [line for line in errors.splitlines() if 'paired_survey' in line]
+            if enabled == 'true':
+                assert len(warnings) == 1 and warnings[0].startswith('WARNING [talkers] paired_survey')
+                assert status['paired_survey_error'] in warnings[0], warnings
+            else:
+                assert not warnings, warnings
         print("PASS: status distinguishes a disabled paired survey from an unavailable one")
 
 
@@ -434,7 +440,9 @@ def paired_survey_load(enabled, frames, *, measure=False):
                                      inverted_frames=0, inverted_us=0), stats
             if measure:
                 worker_cpu = paired_worker_seconds(pid)
-                assert worker_cpu is not None, 'Missing paired worker CPU sample'
+                if worker_cpu is None:
+                    print('Paired survey check failed — missing Linux schedstat worker CPU sample')
+                    raise AssertionError('Missing paired worker CPU sample')
                 lane_cpu = worker_cpu / processed
                 worst_skip_fraction = max(stats[str(i)]['skipped'] / sum(ch.values())
                                           for i, (ch, _) in enumerate(visits))
@@ -508,7 +516,14 @@ def check_paired_cpu(frames, max_us):
         # Allow an isolated overload. In most runs each receiver must
         # process more than three quarters of its eligible lanes.
         median_skip = statistics.median(skip_fractions)
-        if median_skip < skip_limit and on <= 1.15 * off and worker_us <= max_us:
+        failures = []
+        if median_skip >= skip_limit:
+            failures.append(f'worst receiver skip rate must be below {skip_limit:.0%}')
+        if on > 1.15 * off:
+            failures.append('collector CPU increase exceeded 15%')
+        if worker_us > max_us:
+            failures.append(f'worker CPU exceeded {max_us} us per processed lane')
+        if not failures:
             break
         if trial + 1 == 3:
             # Keep the first three pairs. Extra samples can resolve a noisy
@@ -520,9 +535,10 @@ def check_paired_cpu(frames, max_us):
     lanes = sum(sum(paired_opportunities(row)[0].values()) for row in baseline[0])
     print(f'Median paired worker CPU per processed lane {worker_us:.1f} us (limit {max_us} us), '
           f'projected cost for {lanes} lanes {lanes * worker_us / 1000:.2f} ms')
-    assert median_skip < skip_limit, skip_fractions
-    assert on <= 1.15 * off, times
-    assert worker_us <= max_us, (worker_us, max_us, lane_times)
+    if failures:
+        for reason in failures:
+            print(f'Paired survey check failed — {reason}')
+        raise AssertionError((failures, times, lane_times, skip_fractions))
 
 
 def paired_survey_samples(directory, offset_mhz, alignment, noise=0, polarity=1):

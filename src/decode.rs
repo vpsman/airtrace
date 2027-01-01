@@ -223,6 +223,7 @@ fn zigbee<'a, const PAIRED: bool>(
                 if !PAIRED {
                     return None;
                 }
+                // See docs/boundary-recovery.md for the paired comparison and retention criteria.
                 // The delimiter fixes the polarity for the entire frame.
                 let inv = [0, u32::MAX]
                     .into_iter()

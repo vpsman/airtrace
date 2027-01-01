@@ -730,8 +730,11 @@ async fn main() -> Result<()> {
     let a = Arc::new(App {
         airtime: Default::default(),
         day_listens: Default::default(),
-        paired_survey: talkers::PairedSurvey::start(&cfg)
-            .inspect_err(|e| eprintln!("Paired survey unavailable: {e}")),
+        paired_survey: talkers::PairedSurvey::start(&cfg).inspect_err(|e| {
+            eprintln!(
+                "WARNING [talkers] paired_survey unavailable — {e}. Ordinary collection continues."
+            );
+        }),
         db: Mutex::new(db),
         radios: cfg.receiver.iter().map(|_| Mutex::default()).collect(),
         cfg,
