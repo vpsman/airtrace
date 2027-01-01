@@ -11,7 +11,7 @@ struct Counts {
 }
 
 #[derive(Default, Serialize)]
-pub struct Stats {
+struct Stats {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     schedule_warning: Option<&'static str>,
@@ -143,17 +143,14 @@ impl PairedSurvey {
         }))
     }
 
-    pub fn status(&self) -> (Option<&BTreeMap<usize, Stats>>, Option<String>) {
-        // The sender stays alive with this object. A finished worker cannot
-        // recover, even if no eligible visit has tried the queue since.
-        if !self.worker.is_finished() {
-            return (Some(&self.stats), None);
-        }
-        // Keep completed counts for diagnosis unless publication itself panicked.
-        let intact = self.stats.values().all(|s| !s.channels.is_poisoned());
+    pub fn status(&self) -> (Option<Value>, Option<String>) {
+        // A worker panic can poison a counter lock before the thread exits.
+        // Snapshot here so the HTTP response never serializes a poisoned lock.
+        let stats = serde_json::to_value(self.stats.as_ref()).ok();
+        let stopped = stats.is_none() || self.worker.is_finished();
         (
-            intact.then_some(&self.stats),
-            Some("paired survey worker stopped".into()),
+            stats,
+            stopped.then(|| "paired survey worker stopped".into()),
         )
     }
 
@@ -205,7 +202,7 @@ mod tests {
         assert_inactive(&cfg, "phase_pairs");
         cfg.receiver[0].phase_pairs = true;
         let survey = PairedSurvey::start(&cfg).unwrap().unwrap();
-        assert!(survey.status().0.unwrap().keys().copied().eq([0]));
+        assert!(survey.stats.keys().copied().eq([0]));
         assert!(survey
             .channels
             .values()
@@ -313,8 +310,7 @@ mod tests {
         assert!(full.stats[&0].schedule_warning.is_none());
     }
 
-    #[test]
-    fn busy_worker_limits_the_queue_across_receivers() {
+    fn two_receiver_survey() -> PairedSurvey {
         let mut cfg = crate::example();
         for r in &mut cfg.receiver {
             r.phase_pairs = true;
@@ -329,19 +325,46 @@ mod tests {
             )
             .unwrap(),
         );
-        let survey = PairedSurvey::start(&cfg).unwrap().unwrap();
+        PairedSurvey::start(&cfg).unwrap().unwrap()
+    }
+
+    #[test]
+    fn busy_worker_limits_the_queue_across_receivers() {
+        let survey = two_receiver_survey();
         // Hold the first result at publication. The worker can take at most
         // one job off the four-slot queue, irrespective of thread timing.
-        let _busy = survey.stats[&0].channels.lock().unwrap();
+        let busy = survey.stats[&0].channels.lock().unwrap();
         for _ in 0..8 {
             for i in 0..2 {
                 survey.offer(i, 2410, [vec![0; 50000], vec![0; 50000]]);
             }
         }
+        drop(busy);
         assert!(survey.status().1.is_none());
         let skips = |i| survey.stats[&i].skipped.load(Ordering::Relaxed);
         assert!((11..=12).contains(&(skips(0) + skips(1))));
         assert!(skips(0) <= 6 && skips(1) <= 6);
+    }
+
+    #[test]
+    fn status_survives_interrupted_counter_publication() {
+        let survey = two_receiver_survey();
+        let (snapshot, error) = survey.status();
+        assert!(error.is_none());
+
+        // Reproduce the interval after a panic releases the lock but before
+        // the worker thread finishes. The HTTP response is still being built.
+        let channels = &survey.stats[&0].channels;
+        assert!(std::panic::catch_unwind(|| {
+            let _guard = channels.lock().unwrap();
+            panic!("interrupted publication");
+        })
+        .is_err());
+        assert!(!survey.worker.is_finished());
+        assert_eq!(json!(snapshot)["0"]["name"], "Receiver A");
+        let (stats, error) = survey.status();
+        assert!(stats.is_none());
+        assert_eq!(error.as_deref(), Some("paired survey worker stopped"));
     }
 
     #[test]
@@ -375,10 +398,10 @@ mod tests {
         }
         let (stats, error) = survey.status();
         assert_eq!(error.as_deref(), Some("paired survey worker stopped"));
-        let stats = &stats.unwrap()[&1];
-        assert_eq!(stats.skipped.load(Ordering::Relaxed), 1);
-        assert_eq!(stats.unmatched_pairs.load(Ordering::Relaxed), 1);
+        let stats = stats.unwrap();
+        assert_eq!(stats["1"]["skipped"], 1);
+        assert_eq!(stats["1"]["unmatched_pairs"], 1);
         survey.offer(1, 2405, [vec![], vec![]]);
-        assert_eq!(stats.skipped.load(Ordering::Relaxed), 2);
+        assert_eq!(survey.status().0.unwrap()["1"]["skipped"], 2);
     }
 }

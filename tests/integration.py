@@ -358,7 +358,7 @@ def serve_full_scan(server, count, frames):
     return extra
 
 
-def paired_survey_load(enabled, frames):
+def paired_survey_load(enabled, frames, *, measure=False):
     """Replay the same full round on four radios without hardware dwell delays."""
     names = ['A', 'B', 'C', 'D']
     lane_cpu = None
@@ -398,8 +398,9 @@ def paired_survey_load(enabled, frames):
                 assert 'schedule_warning' not in r
                 for c in r['channels'].values():
                     assert c == dict(windows=1, frames=i+1, us=608*(i+1)), stats
-            worker_cpu = paired_worker_seconds(pid)
-            if worker_cpu is not None:
+            if measure:
+                worker_cpu = paired_worker_seconds(pid)
+                assert worker_cpu is not None, 'Missing paired worker CPU sample'
                 lane_cpu = worker_cpu / processed
             print(f'Paired survey processed {processed} lanes and skipped {skipped}')
         else:
@@ -427,48 +428,50 @@ def compare_paired_surveys():
         build_phase_pair(directory)
         frames = {offset: paired_survey_samples(directory, offset, 1) for offset in (-4, 4)}
     check_solo_order(lambda server: serve_full_scan(server, 1, frames), full_scan=True)
+    budget = os.getenv('TEST_MAX_PAIRED_US')
+    if budget is None:
+        # Run the complete parity check once on any host. Repeated timing
+        # checks need a budget calibrated for the Linux runner.
+        baseline, _, _ = paired_survey_load(False, frames)
+        enabled, _, _ = paired_survey_load(True, frames)
+        assert enabled == baseline
+    else:
+        check_paired_cpu(frames, int(budget))
+    print('PASS: four receivers preserve visits, Bluetooth records, coverage, senders and SQLite airtime')
+
+
+def check_paired_cpu(frames, max_us):
     # Alternate order to reduce warm-up bias. Only flag large regressions on
     # shared runners, where a single round is too noisy to measure small costs.
-    # CI sets a per-lane CPU budget for this fixed 100 ms decode workload.
-    # Faster unrelated collector code must not tighten the worker limit.
-    max_us = int(os.environ['TEST_MAX_PAIRED_US']) if 'TEST_MAX_PAIRED_US' in os.environ else None
     times = {False: [], True: []}
     lane_times = []
     baseline = None
     for trial in range(9):
         for enabled in ((False, True) if trial % 2 == 0 else (True, False)):
-            result, cpu, lane_cpu = paired_survey_load(enabled, frames)
+            result, cpu, lane_cpu = paired_survey_load(enabled, frames, measure=True)
             if baseline is None:
                 baseline = result
             assert result == baseline
             times[enabled].append(cpu)
-            if lane_cpu is not None:
+            if enabled:
                 lane_times.append(lane_cpu)
-            elif enabled and max_us is not None:
-                raise AssertionError('Missing paired worker CPU sample')
         if trial + 1 not in (5, 9):
             continue
         off, on = (statistics.median(times[mode]) for mode in (False, True))
-        worker_us = statistics.median(lane_times) * 1e6 if len(lane_times) >= 3 else None
-        if on <= 1.25 * off and (max_us is None or worker_us <= max_us):
+        worker_us = statistics.median(lane_times) * 1e6
+        if on <= 1.25 * off and worker_us <= max_us:
             break
         if trial + 1 == 5:
             # Keep the first five pairs. Extra samples can resolve a noisy
             # median but never discard a mismatch or a missing CI reading.
             print(f'Extending CPU comparison to nine pairs: {off=}, {on=}, {worker_us=}, {max_us=}')
     print(f'Four receivers, median collector CPU seconds, off {off:.3f}, on {on:.3f}')
-    assert on <= 1.25 * off, times
     print(f'Linux schedstat worker samples: {len(lane_times)}/{len(times[True])}')
-    if worker_us is not None:
-        lanes = sum(paired_opportunities(row)[0] for row in baseline[0])
-        budget = f' (limit {max_us} us)' if max_us is not None else ''
-        print(f'Median paired worker CPU per processed lane {worker_us:.1f} us{budget}, '
-              f'projected cost for {lanes} lanes {lanes * worker_us / 1000:.2f} ms')
-        if max_us is not None:
-            assert worker_us <= max_us, (worker_us, max_us, lane_times)
-    else:
-        print('Worker CPU comparison needs at least three per-thread schedstat samples')
-    print('PASS: four receivers preserve visits, Bluetooth records, coverage, senders and SQLite airtime')
+    lanes = sum(paired_opportunities(row)[0] for row in baseline[0])
+    print(f'Median paired worker CPU per processed lane {worker_us:.1f} us (limit {max_us} us), '
+          f'projected cost for {lanes} lanes {lanes * worker_us / 1000:.2f} ms')
+    assert on <= 1.25 * off, times
+    assert worker_us <= max_us, (worker_us, max_us, lane_times)
 
 
 def paired_survey_samples(directory, offset_mhz, alignment):
