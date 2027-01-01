@@ -112,14 +112,26 @@ fn distance<const PATTERN: u32, const STEP: usize>(a: &[u64; 6]) -> [u64; 5] {
 #[inline(always)]
 fn zig_mask<const PAIRED: bool>(a: &[u64; 6]) -> u64 {
     let [_, v1, v2, v3, v4] = distance::<{ PAT[10] }, 2>(a);
-    // Boundary averaging on a paired lane leaves the delimiter at
-    // distance 6 or 7. The decoder checks these candidates exactly.
-    let normal = if PAIRED {
-        !v4 & !v3
-    } else {
-        !v4 & !v3 & !(v2 & v1)
-    };
-    normal | (v4 & v3 & (v2 | v1))
+    let normal = (!v4 & !v3 & !(v2 & v1)) | (v4 & v3 & (v2 | v1));
+    if !PAIRED {
+        return normal;
+    }
+    // Match the 17 stable signs of symbol 10 at two ticks per chip.
+    // Keep shifts constant for SIMD. The scalar test checks this expansion
+    // against boundary_match for every candidate position.
+    let ones = at(a, 32) & at(a, 34) & at(a, 36) & at(a, 38) & at(a, 40) & at(a, 50);
+    let zeros = at(a, 4)
+        | at(a, 6)
+        | at(a, 16)
+        | at(a, 18)
+        | at(a, 20)
+        | at(a, 26)
+        | at(a, 28)
+        | at(a, 44)
+        | at(a, 46)
+        | at(a, 54)
+        | at(a, 60);
+    normal | (ones & !zeros)
 }
 
 #[inline(always)]
@@ -337,7 +349,10 @@ mod tests {
             assert_eq!(alternate(run(&words, j + 5, i)), fast[i % 2]);
             let d = super::super::dist(chip[i % 2], 10);
             assert_eq!(zig[j] & m != 0, !(6..=25).contains(&d));
-            assert_eq!(paired[j] & m != 0, !(8..=25).contains(&d));
+            assert_eq!(
+                paired[j] & m != 0,
+                zig[j] & m != 0 || super::super::boundary_match(chip[i % 2], 10)
+            );
             let code = slow[i % 4];
             if i >= 268
                 && matches!(code >> 57, 0x58 | 0x27)

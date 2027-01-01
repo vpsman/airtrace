@@ -484,10 +484,11 @@ def check_paired_cpu(frames, max_us):
     assert worker_us <= max_us, (worker_us, max_us, lane_times)
 
 
-def paired_survey_samples(directory, offset_mhz, alignment):
+def paired_survey_samples(directory, offset_mhz, alignment, noise=0):
     # Half-sine O-QPSK as continuous phase, 8 samples per chip at 16 MHz.
     # Inverted Q reverses the carrier offset for the known MAC/FCS vector.
     data = bytearray(144 * 256 * 4)
+    rng = random.Random(8 * offset_mhz + alignment)
     n, phase, previous = 2048 + alignment, 0, 0
     for byte in bytes.fromhex('00000000a70d618817cdab0000341201029c14'):
         for symbol in (byte & 15, byte >> 4):
@@ -502,8 +503,11 @@ def paired_survey_samples(directory, offset_mhz, alignment):
                 for _ in range(8):
                     phase += direction * math.tau / 32
                     a = phase - math.tau * n * offset_mhz / 16
-                    i, q = round(80*math.cos(a)), round(80*math.sin(a))
-                    struct.pack_into('=I', data, 4*n, (i & 1023) | ((q & 1023) << 10))
+                    i, q = 80*math.cos(a), 80*math.sin(a)
+                    if noise:
+                        i += rng.gauss(0, noise)
+                        q += rng.gauss(0, noise)
+                    struct.pack_into('=I', data, 4*n, (round(i) & 1023) | ((round(q) & 1023) << 10))
                     n += 1
     return subprocess.check_output([Path(directory) / 'phase_pair'], input=data)
 
@@ -548,15 +552,15 @@ def check_paired_senders(report):
     assert classic['id'] == '02:12:34:56:78:9A' and classic['count'] == 1
 
 
-def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure=None, survey=False):
+def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure=None, survey=False, noise=0):
     with tempfile.TemporaryDirectory() as directory, listen() as server:
         with listen() as sock:
             port = sock.getsockname()[1]
         server.settimeout(5)
         fixture = paired_samples(directory) if not fallback else b''
         # Channel 13 on the high lane at 2411, channel 12 on the low lane at 2414.
-        # One clean frame at each possible sample alignment within a chip.
-        survey_fixtures = {centre: b''.join(paired_survey_samples(directory, offset, n)
+        # One frame at each possible sample alignment within a chip.
+        survey_fixtures = {centre: b''.join(paired_survey_samples(directory, offset, n, noise)
                                            for n in range(8))
                            for centre, offset in [(2411, 4), (2414, -4)]} if survey and not fallback else {}
         if not fallback:
@@ -665,7 +669,7 @@ bluetooth_windows = {windows}
                     assert not any(row['id'] == 'ABCD/1234' for row in report['senders'])
                     with sqlite3.connect(Path(directory)/'airtrace.sqlite3') as db:
                         assert not db.execute("SELECT 1 FROM airtime WHERE band='zigbee' AND ch IN (12,13)").fetchone()
-                    print("PASS: paired survey counts stay separate from dedicated coverage and airtime")
+                    print(f"PASS: paired survey counts stay separate from dedicated coverage and airtime (noise SD {noise})")
                     return
                 if fallback:
                     if survey:
@@ -1507,6 +1511,7 @@ if __name__ == '__main__':
     compare_paired_surveys()
     phase_sessions(False)
     phase_sessions(False, survey=True)
+    phase_sessions(False, survey=True, noise=8)
     phase_sessions(False, fixed_failure=2480)
     phase_sessions(False, fixed_failure=2425)
     phase_sessions(True)

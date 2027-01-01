@@ -156,13 +156,16 @@ fn frame(
     None
 }
 
-// At a chip boundary the paired filter can average two opposite phase
-// changes to zero. The firmware emits 1 only for a negative result, so
-// the decision becomes the AND of adjacent signs. Ignore both symbol
-// edges, which depend on neighbouring symbols. All 16 interiors differ.
-const INTERIOR: u32 = 0x7fff_fffe;
-const fn boundary_pattern(index: usize) -> u32 {
-    PAT[index] & (PAT[index] << 1) & INTERIOR
+// At a chip boundary opposite phase changes can cancel. Noise then
+// determines their sign. Require exact agreement where adjacent signs
+// agree, excluding the two edges that depend on neighbouring symbols.
+const fn stable_chips(index: usize) -> u32 {
+    let p = PAT[index];
+    !(p ^ (p << 1)) & 0x7fff_fffe
+}
+
+fn boundary_match(word: u32, index: usize) -> bool {
+    (word ^ PAT[index]) & stable_chips(index) == 0
 }
 
 fn zigbee<'a, const PAIRED: bool>(
@@ -185,40 +188,49 @@ fn zigbee<'a, const PAIRED: bool>(
             let chip = |back: usize| packed::fast_word(words, i - 64 * back).reverse_bits();
             let v = chip(0);
             let d = dist(v, 10);
-            let decoded = if (6..=25).contains(&d) {
-                // Require an exact match for the preamble, delimiter and
-                // every symbol, then use the same length, FCS and MAC checks.
-                if !PAIRED
-                    || v & INTERIOR != boundary_pattern(10)
-                    || chip(1) & INTERIOR != boundary_pattern(7)
-                    || chip(2) & INTERIOR != boundary_pattern(0)
-                    || chip(3) & INTERIOR != boundary_pattern(0)
-                {
-                    continue;
+            let normal = || {
+                if (6..=25).contains(&d) {
+                    return None;
                 }
-                frame(bits(), i + 2, |w| {
-                    (0..16).find(|&k| w & INTERIOR == boundary_pattern(k))
-                })
-            } else {
                 let inv = if d > 15 { u32::MAX } else { 0 };
                 if dist(chip(1) ^ inv, 7) > 6
                     || dist(chip(2) ^ inv, 0) > 7
                     || dist(chip(3) ^ inv, 0) > 7
                 {
-                    continue;
+                    return None;
                 }
                 frame(bits(), i + 2, |w| {
                     let k = (0..16).min_by_key(|&i| dist(w ^ inv, i))?;
                     (dist(w ^ inv, k) <= 8).then_some(k)
                 })
             };
+            // A boundary delimiter can also pass the normal prefilter.
+            // Prefer a valid ordinary decode and never count both.
+            let decoded = normal().or_else(|| {
+                if !PAIRED
+                    || !boundary_match(v, 10)
+                    || !boundary_match(chip(1), 7)
+                    || !boundary_match(chip(2), 0)
+                    || !boundary_match(chip(3), 0)
+                {
+                    return None;
+                }
+                frame(bits(), i + 2, |w| (0..16).find(|&k| boundary_match(w, k)))
+            });
             if let Some((address, us)) = decoded {
                 out.push(Hit {
                     offset: i,
                     address,
                     us,
                 });
-                ignore = i + 128
+                // A complete paired lane can skip delimiters embedded in the
+                // accepted payload. The length byte starts at i + 2, after
+                // five on-air bytes. Each microsecond spans four ticks.
+                ignore = if PAIRED {
+                    i + 2 + (us as usize - 5 * 32) * 4
+                } else {
+                    i + 128
+                };
             }
         }
     }
@@ -467,19 +479,23 @@ mod tests {
         assert_eq!(frame(1, 7, 0xbeef), None);
         assert_eq!(frame(3, 7, 0xabcd), None);
     }
-    fn zigbee_air() -> Vec<u8> {
+    const ZIGBEE_FRAME: [u8; 19] = [
+        0, 0, 0, 0, 0xa7, 13, 0x61, 0x88, 0x17, 0xcd, 0xab, 0, 0, 0x34, 0x12, 1, 2, 0x9c, 0x14,
+    ];
+    fn zigbee_air_data(data: &[u8]) -> Vec<u8> {
         let mut air = vec![0; 5];
-        for b in [
-            0, 0, 0, 0, 0xa7, 13, 0x61, 0x88, 0x17, 0xcd, 0xab, 0, 0, 0x34, 0x12, 1, 2, 0x9c, 0x14,
-        ] {
+        for &b in data {
             for s in [b & 15, b >> 4] {
                 for k in (0..32).rev() {
-                    air.extend([((PAT[s] >> k) & 1) as u8; 2])
+                    air.extend([((PAT[usize::from(s)] >> k) & 1) as u8; 2])
                 }
             }
         }
         air.extend([0; 8]);
         air
+    }
+    fn zigbee_air() -> Vec<u8> {
+        zigbee_air_data(&ZIGBEE_FRAME)
     }
     #[test]
     fn zigbee_classic_and_le_share_a_single_2480_capture() {
@@ -508,10 +524,11 @@ mod tests {
         assert_eq!((counts.classic, counts.requests), (1, 1));
     }
     #[test]
-    fn paired_boundary_symbols_require_exact_interiors_and_valid_fcs() {
-        for i in 0..16 {
-            for j in 0..i {
-                assert_ne!(boundary_pattern(i), boundary_pattern(j));
+    fn paired_boundary_symbols_require_stable_chips_and_valid_fcs() {
+        for (i, a) in PAT.iter().enumerate() {
+            for (j, b) in PAT[..i].iter().enumerate() {
+                // No assignment of the uncertain signs can match two symbols.
+                assert_ne!((a ^ b) & stable_chips(i) & stable_chips(j), 0);
             }
         }
         let air = zigbee_air();
@@ -523,14 +540,31 @@ mod tests {
             (0, 0)
         );
 
-        // A wrong chip, then an intact but incorrect final FCS symbol.
+        // Flip a stable chip in the final symbol (1), then replace it
+        // with an intact but incorrect FCS symbol (0).
         let mut corrupt = boundary.clone();
         let last = air.len() - 8 - 64;
-        corrupt[last + 6] ^= 1;
-        corrupt[last + 7] ^= 1;
+        let bit = last + 2 * stable_chips(1).leading_zeros() as usize;
+        corrupt[bit] ^= 1;
+        corrupt[bit + 1] ^= 1;
         assert_eq!(survey_counts(&bytes(&corrupt)), (0, 0));
         corrupt[last..last + 64].copy_from_slice(&boundary[5..69]);
         assert_eq!(survey_counts(&bytes(&corrupt)), (0, 0));
+    }
+
+    #[test]
+    fn survey_skips_embedded_frames_but_counts_the_next_transmission() {
+        let mut packet = ZIGBEE_FRAME[..15].to_vec();
+        packet[5] = 30; // 9-byte MAC header, 19-byte payload, 2-byte FCS.
+        packet.extend(ZIGBEE_FRAME);
+        packet.extend(crc16(&packet[6..]).to_le_bytes());
+        for expected in [(1, 1152), (2, 1760)] {
+            let air = zigbee_air_data(&packet);
+            let boundary: Vec<_> = air.windows(3).map(|w| w[0] & w[2]).collect();
+            assert_eq!(survey_counts(&bytes(&air)), expected);
+            assert_eq!(survey_counts(&bytes(&boundary)), expected);
+            packet.extend(ZIGBEE_FRAME);
+        }
     }
 
     #[test]
