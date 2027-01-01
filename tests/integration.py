@@ -498,7 +498,10 @@ def compare_paired_surveys():
         enabled, *_ = paired_survey_load(True, frames)
         require_paired_check(enabled == baseline, 'ordinary recordings or visit commands changed')
     else:
-        check_paired_cpu(frames, int(budget))
+        baseline = check_paired_cpu(frames, int(budget))
+    # Keep the dwell-paced check separate from the burst CPU measurements.
+    paced, *_ = paired_survey_load(True, frames, paced=True)
+    require_paired_check(paced == baseline, 'paced replay changed ordinary recordings or visit commands')
     print('PASS: four receivers preserve visits, Bluetooth records, coverage, senders and SQLite airtime')
 
 
@@ -554,9 +557,7 @@ def check_paired_cpu(frames, max_us):
             print(f'Paired survey check failed — {reason}')
         raise AssertionError((failures, times, lane_times, skip_fractions))
 
-    # Keep the dwell-paced check separate from the burst CPU measurements.
-    paced, *_ = paired_survey_load(True, frames, paced=True)
-    require_paired_check(paced == baseline, 'paced replay changed ordinary recordings or visit commands')
+    return baseline
 
 
 def paired_survey_samples(directory, offset_mhz, alignment, noise=0, polarity=1):

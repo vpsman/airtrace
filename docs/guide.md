@@ -127,7 +127,7 @@ Paired visits sample at a lower rate than dedicated visits and can miss even a s
 
 These observations stay out of Airtime, Talkers, live events and the mesh. A background worker uses extra CPU and can process one lane while up to four more wait in the queue. If it falls behind, only supplemental work is skipped.
 
-In `GET /api/status`, check `paired_survey_error` alongside `paired_survey`. Both are null when disabled. If the worker could not start, `paired_survey` is null and the error gives the reason shown in the startup log.
+`--check` validates the configuration and exits before the paired survey checks its schedule or starts its worker. After startup, check `paired_survey_error` alongside `paired_survey` in `GET /api/status`. Both are null when disabled. If the worker could not start, `paired_survey` is null and the error gives the reason shown in the startup log.
 
 If the worker exits unexpectedly, the error reads `paired survey worker stopped`. Normally the completed lane counts stay visible and stop advancing, while `skipped` and `unmatched_pairs` can still increase. If the failure interrupted a counter update, `paired_survey` is null and no receiver's survey counters are available. Ordinary collection continues in both cases. Check the log before restarting the collector to resume the survey. Temporary queue pressure leaves the error null and increments `skipped`.
 
