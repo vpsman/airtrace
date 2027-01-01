@@ -1,4 +1,5 @@
 """Offline hardware substitute. Run after cargo build --release."""
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 import json
@@ -226,14 +227,23 @@ ROUNDS_PER_SWEEP = 4
 def paired_opportunities(visits):
     # Lanes 8 MHz apart cannot both lie on the 5 MHz survey grid.
     pairs = [centre for op, centre in visits if op == 0xe9]
-    offered = sum(f in SURVEY_MHZ for centre in pairs for f in (centre-4, centre+4))
-    return offered, len(pairs)
+    channels = Counter(str(11 + (f - 2405) // 5)
+                       for centre in pairs for f in (centre-4, centre+4) if f in SURVEY_MHZ)
+    return channels, len(pairs)
 
 
-def paired_counts(stats):
-    processed = sum(c['windows'] for c in stats['channels'].values())
-    offered = processed + stats['skipped']
-    return offered, offered + stats['unmatched_pairs']
+def paired_complete(stats, visits):
+    for i, (channels, pairs) in enumerate(visits):
+        radio = stats[str(i)]
+        actual = {ch: c['windows'] for ch, c in radio['channels'].items()}
+        # Only skipped lanes may be absent. Never accept a window on an
+        # unvisited channel, even when its receiver's total is correct.
+        assert all(0 < n <= channels[ch] for ch, n in actual.items()), (actual, channels)
+        offered = sum(channels.values())
+        if (sum(actual.values()) + radio['skipped'] != offered
+                or radio['unmatched_pairs'] != pairs - offered):
+            return False
+    return True
 
 
 def default_paired_survey():
@@ -283,11 +293,12 @@ def default_paired_survey():
         commands = replay(servers)
         assert commands == baseline
         visits = [paired_opportunities(cmd for row in rounds for cmd in row) for rounds in commands]
-        print(f'Default rotation (eligible lanes, pairs) by receiver: {visits}')
-        assert all(offered > 0 for offered, _ in visits), visits
+        print('Default rotation (eligible lanes, pairs) by receiver:',
+              [(sum(ch.values()), pairs) for ch, pairs in visits])
+        assert all(ch for ch, _ in visits), visits
         for _ in range(100):
             stats = fetch('status')['paired_survey']
-            if [paired_counts(stats[str(i)]) for i in range(len(names))] == visits:
+            if paired_complete(stats, visits):
                 break
             time.sleep(.02)
         else:
@@ -374,12 +385,11 @@ def paired_survey_load(enabled, frames, *, measure=False):
         dedicated_ms = (len(FIXED_MHZ) + 1) * 500
         expected = {str(i): dedicated_ms + 100 * len(row) for i, row in enumerate(commands)}
         visits = [paired_opportunities(row) for row in commands]
-        assert all(offered > 0 for offered, _ in visits), visits
+        assert all(ch for ch, _ in visits), visits
         for _ in range(100):
             report = fetch('talkers?minutes=5')
             stats = fetch('status')['paired_survey']
-            if report['sampled'] == expected and (not enabled or
-                    [paired_counts(stats[str(i)]) for i in range(len(names))] == visits):
+            if report['sampled'] == expected and (not enabled or paired_complete(stats, visits)):
                 break
             time.sleep(.02)
         else:
@@ -389,7 +399,7 @@ def paired_survey_load(enabled, frames, *, measure=False):
         if enabled:
             assert [stats[str(i)]['name'] for i in range(len(names))] == names
             skipped = sum(r['skipped'] for r in stats.values())
-            processed = sum(offered for offered, _ in visits) - skipped
+            processed = sum(sum(ch.values()) for ch, _ in visits) - skipped
             # The unpaced burst can fill the queue. Require at least its
             # initial four slots and account for every other eligible lane.
             assert processed >= 4, stats
@@ -446,7 +456,7 @@ def check_paired_cpu(frames, max_us):
     times = {False: [], True: []}
     lane_times = []
     baseline = None
-    for trial in range(9):
+    for trial in range(5):
         for enabled in ((False, True) if trial % 2 == 0 else (True, False)):
             result, cpu, lane_cpu = paired_survey_load(enabled, frames, measure=True)
             if baseline is None:
@@ -455,22 +465,22 @@ def check_paired_cpu(frames, max_us):
             times[enabled].append(cpu)
             if enabled:
                 lane_times.append(lane_cpu)
-        if trial + 1 not in (5, 9):
+        if trial + 1 not in (3, 5):
             continue
         off, on = (statistics.median(times[mode]) for mode in (False, True))
         worker_us = statistics.median(lane_times) * 1e6
-        if on <= 1.25 * off and worker_us <= max_us:
+        if on <= 1.15 * off and worker_us <= max_us:
             break
-        if trial + 1 == 5:
-            # Keep the first five pairs. Extra samples can resolve a noisy
+        if trial + 1 == 3:
+            # Keep the first three pairs. Extra samples can resolve a noisy
             # median but never discard a mismatch or a missing CI reading.
-            print(f'Extending CPU comparison to nine pairs: {off=}, {on=}, {worker_us=}, {max_us=}')
+            print(f'Extending CPU comparison to five pairs: {off=}, {on=}, {worker_us=}, {max_us=}')
     print(f'Four receivers, median collector CPU seconds, off {off:.3f}, on {on:.3f}')
     print(f'Linux schedstat worker samples: {len(lane_times)}/{len(times[True])}')
-    lanes = sum(paired_opportunities(row)[0] for row in baseline[0])
+    lanes = sum(sum(paired_opportunities(row)[0].values()) for row in baseline[0])
     print(f'Median paired worker CPU per processed lane {worker_us:.1f} us (limit {max_us} us), '
           f'projected cost for {lanes} lanes {lanes * worker_us / 1000:.2f} ms')
-    assert on <= 1.25 * off, times
+    assert on <= 1.15 * off, times
     assert worker_us <= max_us, (worker_us, max_us, lane_times)
 
 
@@ -645,9 +655,8 @@ bluetooth_windows = {windows}
                     assert stats['name'] == 'Receiver A'
                     assert stats['unmatched_pairs'] > 0 and stats['skipped'] == 0
                     for channel, mhz in [('12', '2410'), ('13', '2415')]:
-                        # The paired filter currently misses alignment zero on both lanes.
                         sample = stats['channels'][channel]
-                        assert sample['windows'] == 1 and 7 <= sample['frames'] <= 8, stats
+                        assert sample['windows'] == 1 and sample['frames'] == 8, stats
                         assert sample['us'] == 608 * sample['frames']
                         assert report['bluetooth'][mhz]['ms'] == 100
                         assert mhz not in report['coverage']

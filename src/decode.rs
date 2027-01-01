@@ -136,14 +136,14 @@ fn symbol(bits: &[u8], idx: usize) -> Option<u32> {
             .fold(0u32, |w, &b| (w << 1) | b as u32),
     )
 }
-fn frame(bits: &[u8], start: usize, inv: u32) -> Option<(Address, u64)> {
+fn frame(
+    bits: &[u8],
+    start: usize,
+    decode: impl Fn(u32) -> Option<usize>,
+) -> Option<(Address, u64)> {
     let mut data = [0u8; 128];
     for n in 0..256 {
-        let w = symbol(bits, start + n * 64)? ^ inv;
-        let k = (0..16).min_by_key(|&i| dist(w, i))?;
-        if dist(w, k) > 8 {
-            return None;
-        }
+        let k = decode(symbol(bits, start + n * 64)?)?;
         data[n / 2] |= (k as u8) << (4 * (n % 2));
         if n == 1 && !(7..=127).contains(&data[0]) {
             return None;
@@ -156,12 +156,28 @@ fn frame(bits: &[u8], start: usize, inv: u32) -> Option<(Address, u64)> {
     None
 }
 
-fn zigbee<'a>(bits: impl Fn() -> &'a [u8], len: usize, words: &[u64], out: &mut Vec<Hit>) {
+// At a chip boundary the paired filter can average two opposite phase
+// changes to zero. The firmware emits 1 only for a negative result, so
+// the decision becomes the AND of adjacent signs. Ignore both symbol
+// edges, which depend on neighbouring symbols. All 16 interiors differ.
+const INTERIOR: u32 = 0x7fff_fffe;
+const fn boundary_pattern(index: usize) -> u32 {
+    PAT[index] & (PAT[index] << 1) & INTERIOR
+}
+
+fn zigbee<'a, const PAIRED: bool>(
+    bits: impl Fn() -> &'a [u8],
+    len: usize,
+    words: &[u64],
+    out: &mut Vec<Hit>,
+) {
     let mut ignore = 254;
-    for (j, mask) in packed::masks(words, len, Filter::Zigbee)
-        .into_iter()
-        .enumerate()
-    {
+    let filter = if PAIRED {
+        Filter::PairedZigbee
+    } else {
+        Filter::Zigbee
+    };
+    for (j, mask) in packed::masks(words, len, filter).into_iter().enumerate() {
         for i in packed::indices(mask, j * 64, len) {
             if i < ignore {
                 continue;
@@ -169,17 +185,34 @@ fn zigbee<'a>(bits: impl Fn() -> &'a [u8], len: usize, words: &[u64], out: &mut 
             let chip = |back: usize| packed::fast_word(words, i - 64 * back).reverse_bits();
             let v = chip(0);
             let d = dist(v, 10);
-            if (6..=25).contains(&d) {
-                continue;
-            }
-            let inv = if d > 15 { u32::MAX } else { 0 };
-            if dist(chip(1) ^ inv, 7) > 6
-                || dist(chip(2) ^ inv, 0) > 7
-                || dist(chip(3) ^ inv, 0) > 7
-            {
-                continue;
-            }
-            if let Some((address, us)) = frame(bits(), i + 2, inv) {
+            let decoded = if (6..=25).contains(&d) {
+                // Require an exact match for the preamble, delimiter and
+                // every symbol, then use the same length, FCS and MAC checks.
+                if !PAIRED
+                    || v & INTERIOR != boundary_pattern(10)
+                    || chip(1) & INTERIOR != boundary_pattern(7)
+                    || chip(2) & INTERIOR != boundary_pattern(0)
+                    || chip(3) & INTERIOR != boundary_pattern(0)
+                {
+                    continue;
+                }
+                frame(bits(), i + 2, |w| {
+                    (0..16).find(|&k| w & INTERIOR == boundary_pattern(k))
+                })
+            } else {
+                let inv = if d > 15 { u32::MAX } else { 0 };
+                if dist(chip(1) ^ inv, 7) > 6
+                    || dist(chip(2) ^ inv, 0) > 7
+                    || dist(chip(3) ^ inv, 0) > 7
+                {
+                    continue;
+                }
+                frame(bits(), i + 2, |w| {
+                    let k = (0..16).min_by_key(|&i| dist(w ^ inv, i))?;
+                    (dist(w ^ inv, k) <= 8).then_some(k)
+                })
+            };
+            if let Some((address, us)) = decoded {
                 out.push(Hit {
                     offset: i,
                     address,
@@ -267,7 +300,7 @@ pub fn survey_counts(data: &[u8]) -> (u64, u64) {
     let expanded = std::cell::OnceCell::new();
     let bits = || expanded.get_or_init(|| unpack(data)).as_slice();
     let mut hits = Vec::new();
-    zigbee(bits, data.len() * 8, &packed::words(data), &mut hits);
+    zigbee::<true>(bits, data.len() * 8, &packed::words(data), &mut hits);
     (hits.len() as u64, hits.iter().map(|hit| hit.us).sum())
 }
 
@@ -295,7 +328,7 @@ pub fn batch(
     let words = packed::words(&data[base..hi]);
     let mut out = Vec::new();
     if !bluetooth_only && (2405..=2480).contains(&mhz) && mhz.is_multiple_of(5) {
-        zigbee(bits, (hi - base) * 8, &words, &mut out);
+        zigbee::<false>(bits, (hi - base) * 8, &words, &mut out);
     }
     bluetooth::packed_scan(
         &words,
@@ -474,6 +507,32 @@ mod tests {
         let counts = bluetooth::Links::default().finish(survey);
         assert_eq!((counts.classic, counts.requests), (1, 1));
     }
+    #[test]
+    fn paired_boundary_symbols_require_exact_interiors_and_valid_fcs() {
+        for i in 0..16 {
+            for j in 0..i {
+                assert_ne!(boundary_pattern(i), boundary_pattern(j));
+            }
+        }
+        let air = zigbee_air();
+        let boundary: Vec<_> = air.windows(3).map(|w| w[0] & w[2]).collect();
+        assert!(scan(2425, &bytes(&boundary)).is_empty());
+        assert_eq!(survey_counts(&bytes(&boundary)), (1, 608));
+        assert_eq!(
+            survey_counts(&bytes(&boundary[..boundary.len() - 32])),
+            (0, 0)
+        );
+
+        // A wrong chip, then an intact but incorrect final FCS symbol.
+        let mut corrupt = boundary.clone();
+        let last = air.len() - 8 - 64;
+        corrupt[last + 6] ^= 1;
+        corrupt[last + 7] ^= 1;
+        assert_eq!(survey_counts(&bytes(&corrupt)), (0, 0));
+        corrupt[last..last + 64].copy_from_slice(&boundary[5..69]);
+        assert_eq!(survey_counts(&bytes(&corrupt)), (0, 0));
+    }
+
     #[test]
     fn survey_totals_match_split_zigbee_reads() {
         let packet = bytes(&zigbee_air());

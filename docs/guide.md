@@ -123,11 +123,13 @@ At startup the collector checks each participating receiver’s normal rotation.
 
 When only one channel rotates, its dedicated visit takes it out of the Bluetooth plan every round. The worker stays off unless a full scan (`bluetooth_windows = 76`) revisits that channel on a spare lane. With the current pairing rules, only channel 13 or 23 qualifies as the sole rotating channel.
 
-Paired samples have lower sensitivity than dedicated visits. In a clean synthetic test, each lane decoded the same frame at seven of eight start offsets within a chip. Even a strong signal can be missed. Field detection rates will vary. These observations stay out of Airtime, Talkers, live events and the mesh. A background worker uses extra CPU and can process one lane while up to four more wait in the queue. If it falls behind, only supplemental work is skipped.
+Paired visits sample at a lower rate than dedicated visits and can miss even a strong signal. In a clean synthetic test, each lane decoded the same frame at all eight start offsets within a chip. At the chip boundary the worker checks for the specific pattern produced by averaging adjacent signals. Noise can disrupt that pattern. This test does not measure field sensitivity.
 
-In `GET /api/status`, `paired_survey` is null when disabled or unable to start. If you enabled the survey and the worker could not start, `paired_survey_error` gives the reason shown in the startup log.
+These observations stay out of Airtime, Talkers, live events and the mesh. A background worker uses extra CPU and can process one lane while up to four more wait in the queue. If it falls behind, only supplemental work is skipped.
 
-If the worker exits unexpectedly, `paired_survey_error` reads `paired survey worker stopped`. Completed channel counts remain visible unless the failure interrupted a counter update. They stop advancing, but `skipped` and `unmatched_pairs` can still increase. Ordinary collection continues. Check the log before restarting the collector to resume the survey. Temporary queue pressure leaves the error null and increments `skipped`.
+In `GET /api/status`, check `paired_survey_error` alongside `paired_survey`. Both are null when disabled. If the worker could not start, `paired_survey` is null and the error gives the reason shown in the startup log.
+
+If the worker exits unexpectedly, the error reads `paired survey worker stopped`. Normally the completed channel counts stay visible and stop advancing, while `skipped` and `unmatched_pairs` can still increase. If the failure interrupted a counter update, `paired_survey` is null and no receiver's survey counters are available. Ordinary collection continues in both cases. Check the log before restarting the collector to resume the survey. Temporary queue pressure leaves the error null and increments `skipped`.
 
 When active, `paired_survey` lists participating receivers by zero-based index. Each reports its `name` and a `channels` map keyed by channel number. If the map stays empty, check these counters.
 

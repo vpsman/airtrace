@@ -9,6 +9,7 @@ pub(super) enum Filter {
     Primary,
     Data,
     Zigbee,
+    PairedZigbee,
 }
 
 // The wire sends the earliest sample first, MSB first. Put it in bit 0.
@@ -109,9 +110,16 @@ fn distance<const PATTERN: u32, const STEP: usize>(a: &[u64; 6]) -> [u64; 5] {
 
 // The delimiter accepts a distance of 0–5 or 26–31 (inverted).
 #[inline(always)]
-fn zig_mask(a: &[u64; 6]) -> u64 {
+fn zig_mask<const PAIRED: bool>(a: &[u64; 6]) -> u64 {
     let [_, v1, v2, v3, v4] = distance::<{ PAT[10] }, 2>(a);
-    (!v4 & !v3 & !(v2 & v1)) | (v4 & v3 & (v2 | v1))
+    // Boundary averaging on a paired lane leaves the delimiter at
+    // distance 6 or 7. The decoder checks these candidates exactly.
+    let normal = if PAIRED {
+        !v4 & !v3
+    } else {
+        !v4 & !v3 & !(v2 & v1)
+    };
+    normal | (v4 & v3 & (v2 | v1))
 }
 
 #[inline(always)]
@@ -200,7 +208,8 @@ fn masks_inner(words: &[u64], out: &mut [u64], kind: Filter) {
                 *v |= le::<2>(a.try_into().unwrap());
             }
         }
-        Filter::Zigbee => each!(zig_mask),
+        Filter::Zigbee => each!(zig_mask::<false>),
+        Filter::PairedZigbee => each!(zig_mask::<true>),
     }
 }
 
@@ -302,11 +311,12 @@ mod tests {
             .collect();
         let bits = super::super::unpack(&raw);
         let words = words(&raw);
-        let [classic, one, two, zig] = [
+        let [classic, one, two, zig, paired] = [
             Filter::Classic,
             Filter::Primary,
             Filter::Data,
             Filter::Zigbee,
+            Filter::PairedZigbee,
         ]
         .map(|kind| {
             let masks = masks(&words, bits.len(), kind);
@@ -325,10 +335,9 @@ mod tests {
             chip[i % 2] = chip[i % 2] << 1 | u32::from(bit);
             assert_eq!(slow_word(&words, i), slow[i % 4]);
             assert_eq!(alternate(run(&words, j + 5, i)), fast[i % 2]);
-            assert_eq!(
-                zig[j] & m != 0,
-                !(6..=25).contains(&super::super::dist(chip[i % 2], 10))
-            );
+            let d = super::super::dist(chip[i % 2], 10);
+            assert_eq!(zig[j] & m != 0, !(6..=25).contains(&d));
+            assert_eq!(paired[j] & m != 0, !(8..=25).contains(&d));
             let code = slow[i % 4];
             if i >= 268
                 && matches!(code >> 57, 0x58 | 0x27)
