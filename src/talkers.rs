@@ -10,7 +10,7 @@ use std::{
     io::{Read, Write},
     net::TcpStream,
 };
-pub use supplement::Survey;
+pub use supplement::PairedSurvey;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -117,6 +117,8 @@ Set `paired_survey = true` under `[talkers]` to check existing paired Bluetooth 
 
 The Bluetooth schedule determines which channels appear. With two Bluetooth windows, for example, the two frequencies form a pair only when they are 8 MHz apart. Some rotating channels may never appear, and the entire map can stay empty. A missing channel means no supplemental sample was processed there. Dedicated visits continue as usual.
 
+At startup the collector checks each participating receiver’s normal rotation. If several channels rotate and no pair can sample any of them, the collector logs a warning and includes `schedule_warning` in that receiver’s status. The worker stays active because recovery after a failed visit can shift the rotation. The warning describes the startup plan and remains visible until restart.
+
 When only one channel rotates, its dedicated visit takes it out of the Bluetooth plan every round. The worker stays off unless a full scan (`bluetooth_windows = 76`) revisits that channel on a spare lane. With the current pairing rules, only channel 13 or 23 qualifies as the sole rotating channel.
 
 Paired samples have lower sensitivity than dedicated visits. In a clean synthetic test, each lane decoded the same frame at seven of eight start offsets within a chip. Even a strong signal can be missed. Field detection rates will vary. These observations stay out of Airtime, Talkers, live events and the mesh. A background worker uses extra CPU and can process one lane while up to four more wait in the queue. If it falls behind, only supplemental work is skipped.

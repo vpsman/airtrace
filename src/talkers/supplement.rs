@@ -13,6 +13,8 @@ struct Counts {
 #[derive(Default, Serialize)]
 pub struct Stats {
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schedule_warning: Option<&'static str>,
     unmatched_pairs: AtomicU64,
     skipped: AtomicU64,
     channels: Mutex<BTreeMap<u16, Counts>>,
@@ -24,13 +26,38 @@ struct Job {
     data: Vec<u8>,
 }
 
-pub struct Survey {
+pub struct PairedSurvey {
     tx: mpsc::SyncSender<Job>,
     stats: Arc<BTreeMap<usize, Stats>>,
     channels: BTreeMap<u16, u16>,
 }
 
-impl Survey {
+// Follow the normal rotation once at startup. The two cursors determine the
+// next round (at most 15 channels × 76 frequencies plus the initial state).
+// Peer overlap avoidance only reorders visits. Recovery can move the cursor.
+fn has_scheduled_lane(
+    settings: &Settings,
+    i: usize,
+    receiver: &Receiver,
+    channels: &BTreeMap<u16, u16>,
+) -> bool {
+    let (mut channel, mut last_mhz) = (0, 0);
+    let mut seen = std::collections::BTreeSet::new();
+    while seen.insert((channel, last_mhz)) {
+        let survey = settings.next_survey(receiver, &mut channel).map(|w| w.0);
+        let plan = settings.bluetooth_plan(i, &mut last_mhz, survey, true);
+        if phase::pairs(plan)
+            .into_iter()
+            .filter_map(|(f, two)| phase::pair_low(f, two, settings.full_bluetooth_scan()))
+            .any(|low| channels.contains_key(&low) || channels.contains_key(&(low + 8)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+impl PairedSurvey {
     pub fn start(cfg: &Config) -> Result<Option<Self>> {
         let Some(settings) = cfg.talkers.as_ref().filter(|s| s.paired_survey) else {
             return Ok(None);
@@ -43,46 +70,40 @@ impl Survey {
             !settings.survey_receivers.is_empty(),
             "survey_receivers is empty"
         );
-        let stats: BTreeMap<_, _> = cfg
-            .receiver
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.phase_pairs && settings.survey_enabled(r))
-            .map(|(i, r)| {
-                (
-                    i,
-                    Stats {
-                        name: r.name.clone(),
-                        ..Default::default()
-                    },
-                )
-            })
-            .collect();
-        ensure!(
-            !stats.is_empty(),
-            "no receiver in survey_receivers has phase_pairs enabled"
-        );
         // Channel 26 already shares the dedicated BLE 39 dwell.
         let channels: BTreeMap<_, _> = (11..=25)
             .filter(|ch| !settings.fixed_channels().contains(ch))
             .map(|ch| (2405 + (ch - 11) * 5, ch))
             .collect();
-        let (&mhz, &channel) = channels
-            .first_key_value()
-            .context("all channels from 11 to 25 are fixed")?;
-        if channels.len() == 1 {
-            // Every round reserves the only rotating channel for its dedicated
-            // dwell. Only a full scan can revisit it on a spare Classic lane.
-            // Full scans pair the same set regardless of the receiver offset.
-            ensure!(
-                settings.full_bluetooth_scan()
-                    && phase::pairs(settings.bluetooth_plan(0, &mut 0, Some(mhz), true))
-                        .into_iter()
-                        .filter_map(|(f, two)| phase::pair_low(f, two, true))
-                        .any(|low| low == mhz || low + 8 == mhz),
-                "no spare lane revisits the only rotating channel ({channel})"
-            );
+        let mut stats = BTreeMap::new();
+        for (i, receiver) in cfg.receiver.iter().enumerate() {
+            if !receiver.phase_pairs || !settings.survey_enabled(receiver) {
+                continue;
+            }
+            let (_, channel) = channels
+                .first_key_value()
+                .context("all channels from 11 to 25 are fixed")?;
+            let mut entry = Stats {
+                name: receiver.name.clone(),
+                ..Default::default()
+            };
+            if !has_scheduled_lane(settings, i, receiver, &channels) {
+                // A sole rotating channel is reserved every round, even after
+                // recovery. Only a spare lane in a full scan can revisit it.
+                ensure!(
+                    channels.len() > 1,
+                    "no spare lane revisits the only rotating channel ({channel})"
+                );
+                let warning = "no paired lane covers a rotating channel in the normal rotation";
+                eprintln!("Paired survey receiver {i}: {warning}");
+                entry.schedule_warning = Some(warning);
+            }
+            stats.insert(i, entry);
         }
+        ensure!(
+            !stats.is_empty(),
+            "no receiver in survey_receivers has phase_pairs enabled"
+        );
         let stats = Arc::new(stats);
         let totals = stats.clone();
         let (tx, rx) = mpsc::sync_channel::<Job>(4);
@@ -131,7 +152,7 @@ mod tests {
     use super::*;
 
     fn assert_inactive(cfg: &Config, reason: &str) {
-        let err = Survey::start(cfg)
+        let err = PairedSurvey::start(cfg)
             .err()
             .expect("expected an inactive paired survey");
         assert!(err.to_string().contains(reason), "{err}");
@@ -148,7 +169,7 @@ mod tests {
             .unwrap(),
         );
         cfg.receiver[0].phase_pairs = true;
-        assert!(Survey::start(&cfg).unwrap().is_none());
+        assert!(PairedSurvey::start(&cfg).unwrap().is_none());
         cfg.talkers.as_mut().unwrap().paired_survey = true;
         let receivers = std::mem::take(&mut cfg.talkers.as_mut().unwrap().survey_receivers);
         assert_inactive(&cfg, "survey_receivers is empty");
@@ -156,7 +177,7 @@ mod tests {
         cfg.receiver[0].phase_pairs = false;
         assert_inactive(&cfg, "phase_pairs");
         cfg.receiver[0].phase_pairs = true;
-        let survey = Survey::start(&cfg).unwrap().unwrap();
+        let survey = PairedSurvey::start(&cfg).unwrap().unwrap();
         assert!(survey.stats().keys().copied().eq([0]));
         assert!(survey
             .channels
@@ -168,7 +189,7 @@ mod tests {
             assert_inactive(&cfg, "bluetooth_windows");
         }
         cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(2);
-        assert!(Survey::start(&cfg).unwrap().is_some());
+        assert!(PairedSurvey::start(&cfg).unwrap().is_some());
         cfg.talkers.as_mut().unwrap().bluetooth_windows = None;
         for fixed in [None, Some((11..=25).collect()), Some((11..=26).collect())] {
             cfg.talkers.as_mut().unwrap().channels = fixed;
@@ -194,7 +215,7 @@ mod tests {
             assert_inactive(&cfg, "spare lane");
             cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(76);
             if matches!(ch, 13 | 23) {
-                assert!(Survey::start(&cfg).unwrap().is_some(), "channel {ch}");
+                assert!(PairedSurvey::start(&cfg).unwrap().is_some(), "channel {ch}");
             } else {
                 assert_inactive(&cfg, "spare lane");
             }
@@ -202,9 +223,63 @@ mod tests {
     }
 
     #[test]
+    fn sparse_rotation_warns_without_excluding_either_channel() {
+        let mut cfg = crate::example();
+        cfg.receiver[0].phase_pairs = true;
+        cfg.talkers = Some(
+            toml::from_str(
+                r#"
+            paired_survey = true
+            survey_receivers = ["Receiver A"]
+            channels = [12,13,14,15,16,17,18,19,20,21,22,23,24]
+            bluetooth_windows = 2
+        "#,
+            )
+            .unwrap(),
+        );
+        let survey = PairedSurvey::start(&cfg).unwrap().unwrap();
+        assert!(survey.stats()[&0].schedule_warning.is_some());
+        assert_eq!(survey.channels.get(&2405), Some(&11));
+        assert_eq!(survey.channels.get(&2475), Some(&25));
+        cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(76);
+        let full = PairedSurvey::start(&cfg).unwrap().unwrap();
+        assert!(full.stats()[&0].schedule_warning.is_none());
+    }
+
+    #[test]
+    fn busy_worker_limits_the_queue_across_receivers() {
+        let mut cfg = crate::example();
+        for r in &mut cfg.receiver {
+            r.phase_pairs = true;
+        }
+        cfg.talkers = Some(
+            toml::from_str(
+                r#"
+            paired_survey = true
+            survey_receivers = ["Receiver A", "Receiver B"]
+            channels = [15,25]
+        "#,
+            )
+            .unwrap(),
+        );
+        let survey = PairedSurvey::start(&cfg).unwrap().unwrap();
+        // Hold the first result at publication. The worker can take at most
+        // one job off the four-slot queue, irrespective of thread timing.
+        let _busy = survey.stats()[&0].channels.lock().unwrap();
+        for _ in 0..8 {
+            for i in 0..2 {
+                survey.offer(i, 2410, [vec![0; 50000], vec![0; 50000]]);
+            }
+        }
+        let skips = |i| survey.stats()[&i].skipped.load(Ordering::Relaxed);
+        assert!((11..=12).contains(&(skips(0) + skips(1))));
+        assert!(skips(0) <= 6 && skips(1) <= 6);
+    }
+
+    #[test]
     fn full_or_disconnected_queue_skips_only_eligible_lanes() {
         let (tx, rx) = mpsc::sync_channel(1);
-        let survey = Survey {
+        let survey = PairedSurvey {
             tx,
             stats: Arc::new(BTreeMap::from([(1, Stats::default())])),
             channels: BTreeMap::from([(2405, 11), (2410, 12)]),

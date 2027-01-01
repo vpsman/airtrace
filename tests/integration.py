@@ -1,4 +1,6 @@
 """Offline hardware substitute. Run after cargo build --release."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import json
 import math
 import os
@@ -141,6 +143,116 @@ survey_receivers = ["Receiver A"]
         print("PASS: status distinguishes a disabled paired survey from an unavailable one")
 
 
+def phase_sweep(server):
+    with server.accept()[0] as s:
+        s.settimeout(4)
+        s.sendall(b'RTL0' + bytes(8))
+        assert exact(s, 5) == struct.pack('>BI', 2, 250000)
+        for i in range(418):
+            assert exact(s, 5) == struct.pack('>BI', 1, 2400100000 + 200000*i)
+            s.sendall(bytes([128])*18192)
+
+
+def paired_survey_load(enabled, frames):
+    """Replay the same full round on four radios without hardware dwell delays."""
+    def serve(server, count):
+        server.settimeout(8)
+        phase_sweep(server)
+        fixed = (2402, 2425, 2426, 2475, 2480, 2405)
+        extra = []
+        with server.accept()[0] as s:
+            s.settimeout(4)
+            s.sendall(b'RTL0' + bytes(8))
+            for i in range(len(fixed) + 38):
+                cmd = exact(s, 5)
+                op, mhz = struct.unpack('>BI', cmd)
+                if i < len(fixed):
+                    assert (op, mhz) == (0xe1, fixed[i])
+                else:
+                    assert op in (0xe1, 0xe9)
+                    extra.append((op, mhz))
+                paired = op == 0xe9
+                size = (520 if i < len(fixed) else 120) * (625 if paired else 500)
+                data = bytearray((size+1439)//1440 * 1440)
+                if paired:
+                    # Inject only on the rotating channel. A strong synthetic
+                    # signal can also be decoded on the opposite lane.
+                    for offset, frame in frames.items():
+                        if mhz + offset in range(2410, 2475, 5) and mhz + offset != 2425:
+                            payload = frame * count
+                            data[12500:12500+len(payload)] = payload
+                s.sendall((b'AT-PAIR1' if paired else b'AT-PHS4!') + cmd[1:] + data)
+        # Overlap avoidance can reorder independent visits on each receiver.
+        return sorted(extra)
+
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+        servers = [stack.enter_context(listen()) for _ in range(4)]
+        with listen() as sock:
+            port = sock.getsockname()[1]
+        config = Path(directory) / 'load.toml'
+        base = (ROOT / 'airtrace.example.toml').read_text().split('[[receiver]]')[0]
+        names = ['A', 'B', 'C', 'D']
+        config.write_text(base.replace('8787', str(port)) + ''.join(f"""
+[[receiver]]
+name = "{name}"
+address = "127.0.0.1:{server.getsockname()[1]}"
+phase_batch = true
+phase_pairs = true
+""" for name, server in zip(names, servers)) + f"""
+[talkers]
+channels = [15, 25]
+survey_receivers = {json.dumps(names)}
+paired_survey = {json.dumps(enabled)}
+zigbee_dwell_ms = 500
+bluetooth_windows = 76
+""")
+        def fetch(endpoint):
+            with urlopen(f'http://127.0.0.1:{port}/api/{endpoint}', timeout=2) as reply:
+                return json.load(reply)
+
+        before = os.times()
+        p = subprocess.Popen([APP, config], cwd=directory)
+        try:
+            with ThreadPoolExecutor(4) as pool:
+                commands = list(pool.map(serve, servers, range(1, 5)))
+            # Each round has 6 dedicated dwells, 37 pairs and one single.
+            expected = {str(i): 6800 for i in range(4)}
+            for _ in range(100):
+                report = fetch('talkers?minutes=5')
+                stats = fetch('status')['paired_survey']
+                if report['sampled'] == expected and (not enabled or all(
+                        sum(c['windows'] for c in r['channels'].values()) + r['skipped'] == 12
+                        for r in stats.values())):
+                    break
+                time.sleep(.02)
+            else:
+                raise AssertionError((report['sampled'], stats))
+            assert all(r['phase_pairs'] == 37 and not r['pair_fallbacks'] for r in report['radios'])
+            if enabled:
+                assert [stats[str(i)]['name'] for i in range(4)] == names
+                assert all(r['unmatched_pairs'] == 25 for r in stats.values()), stats
+                skipped = sum(r['skipped'] for r in stats.values())
+                # The unpaced burst can fill the queue. Require at least its
+                # initial four slots and account for every other eligible lane.
+                assert 48 - skipped >= 4, stats
+                for i in range(4):
+                    r = stats[str(i)]
+                    assert 'schedule_warning' not in r
+                    for c in r['channels'].values():
+                        assert c == dict(windows=1, frames=i+1, us=608*(i+1)), stats
+                print(f'Paired survey processed {48-skipped} lanes and skipped {skipped}')
+            else:
+                assert stats is None
+        finally:
+            p.terminate()
+            p.wait(5)
+        after = os.times()
+        # Record CPU for comparison without imposing a timing gate on shared CI.
+        cpu = after.children_user + after.children_system - before.children_user - before.children_system
+        print(f'Four receivers, paired_survey={enabled}, collector CPU {cpu:.3f}s')
+        return commands, report['bluetooth'], report['coverage'], report['senders']
+
+
 def paired_survey_samples(directory, offset_mhz, alignment):
     # Half-sine O-QPSK as continuous phase, 8 samples per chip at 16 MHz.
     # Inverted Q reverses the carrier offset for the known MAC/FCS vector.
@@ -165,13 +277,18 @@ def paired_survey_samples(directory, offset_mhz, alignment):
     return subprocess.check_output([Path(directory) / 'phase_pair'], input=data)
 
 
-def paired_samples(directory):
-    # Feed the real firmware filter two overlapping carriers, LE channel 0
-    # and Classic GIAC, centred 4 MHz either side of 2408 MHz. Inverted Q.
+def build_phase_pair(directory):
     binary = Path(directory) / 'phase_pair'
     subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Werror', '-fsanitize=undefined',
                     '-fno-sanitize-recover=all', '-I', ROOT / 'firmware/main/poe',
                     ROOT / 'firmware/tests/phase_pair.c', '-o', binary], check=True)
+    return binary
+
+
+def paired_samples(directory):
+    # Feed the real firmware filter two overlapping carriers, LE channel 0
+    # and Classic GIAC, centred 4 MHz either side of 2408 MHz. Inverted Q.
+    binary = build_phase_pair(directory)
     le = [(b >> k) & 1 for b in bytes.fromhex('aad6be898e47bebbc21e35495b80f09f938094655ea9')
           for k in range(8)]
     br = [0, 1, 0, 1] + [(0x4e7a2cce331a3ae2 >> k) & 1 for k in range(64)]
@@ -261,13 +378,6 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
             s.sendall(bytes(1440) + (b'AT-PAIR1' if paired else b'AT-PHS4!'))
             s.sendall(cmd[1:] + data)
 
-        def sweep():
-            with connect() as s:
-                assert exact(s, 5) == struct.pack('>BI', 2, 250000)
-                for i in range(418):
-                    assert exact(s, 5) == struct.pack('>BI', 1, 2400100000 + 200000*i)
-                    s.sendall(bytes([128])*18192)
-
         fixed = (2402, 2425, 2426, 2475, 2480)
 
         def extras(s):
@@ -276,7 +386,7 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
 
         p = subprocess.Popen([APP, config], cwd=directory)
         try:
-            sweep()
+            phase_sweep(server)
             with connect() as s:
                 for f in fixed:
                     if f == fixed_failure:
@@ -347,7 +457,7 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                 if failed_singles == 2:
                     # The cutoff bounds downtime. A full plan must then resume
                     # beyond the failed pair instead of retrying it forever.
-                    sweep()
+                    phase_sweep(server)
                     seen.clear()
                     with connect() as s:
                         for f in (2402, 2425, 2426, 2475, 2480):
@@ -394,7 +504,7 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
             if fixed_failure == 2425:
                 # Two consecutive faults stop just the fixed group. Its next
                 # round must start with the first untried centre.
-                sweep()
+                phase_sweep(server)
                 seen.clear()
                 with connect() as s:
                     visit(s, 2402, 500)
@@ -404,7 +514,7 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                         assert exact(s, 5) == struct.pack('>BI', 0xe1, f)
                 with connect() as s:
                     extras(s)
-                sweep()
+                phase_sweep(server)
                 with connect() as s:
                     visit(s, 2475, 500)
                     visit(s, 2480, 500)
@@ -1136,6 +1246,13 @@ def run():
 
 if __name__ == '__main__':
     inactive_paired_survey()
+    with tempfile.TemporaryDirectory() as directory:
+        build_phase_pair(directory)
+        frames = {offset: paired_survey_samples(directory, offset, 1) for offset in (-4, 4)}
+    baseline = paired_survey_load(False, frames)
+    enabled = paired_survey_load(True, frames)
+    assert baseline == enabled
+    print('PASS: four receivers preserve visits, Bluetooth records and coverage with paired survey')
     phase_sessions(False)
     phase_sessions(False, survey=True)
     phase_sessions(False, fixed_failure=2480)
