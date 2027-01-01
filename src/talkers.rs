@@ -3,12 +3,14 @@
 use super::*;
 use decode::bluetooth;
 mod phase;
+mod supplement;
 use phase::EXTRA_MS;
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
     net::TcpStream,
 };
+pub use supplement::PairedSurvey;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +21,8 @@ pub struct Settings {
     channels: Option<Vec<u16>>,
     #[serde(default)]
     pub survey_receivers: Vec<String>,
+    #[serde(default)]
+    paired_survey: bool,
     #[serde(default = "one_round")]
     pub rounds: usize,
     zigbee_dwell_ms: Option<u64>,
@@ -44,6 +48,9 @@ impl Settings {
     }
     fn survey_enabled(&self, r: &Receiver) -> bool {
         self.survey_receivers.contains(&r.name)
+    }
+    fn full_bluetooth_scan(&self) -> bool {
+        self.bluetooth_windows == Some(76)
     }
     fn next_survey(&self, r: &Receiver, last: &mut u16) -> Option<(u16, u64)> {
         if !self.survey_enabled(r) {
@@ -301,7 +308,7 @@ impl Listener<'_> {
         Ok(vec![win])
     }
 
-    fn pair(&mut self, low: u16) -> Result<Vec<Window>> {
+    fn pair(&mut self, low: u16) -> Result<(Vec<Window>, [Vec<u8>; 2])> {
         let a = self.app;
         let receiver = &a.cfg.receiver[self.i];
         let (
@@ -335,7 +342,7 @@ impl Listener<'_> {
         left.1.reject_mirrors(&mut right.1, &power);
         left.2.retain(|hit| left.1.keep(hit));
         right.2.retain(|hit| right.1.keep(hit));
-        Ok([left, right]
+        let windows = [left, right]
             .into_iter()
             .map(|(mhz, survey, hits)| {
                 let mut w = Window {
@@ -354,7 +361,8 @@ impl Listener<'_> {
                 }
                 w
             })
-            .collect())
+            .collect();
+        Ok((windows, raw))
     }
 
     fn visit(&mut self, mhz: u16, ms: u64, bluetooth_only: bool, paired: bool) -> Result<()> {
@@ -366,9 +374,10 @@ impl Listener<'_> {
             r.bluetooth_only = bluetooth_only;
         }
         let result = if paired {
-            self.pair(mhz)
+            self.pair(mhz).map(|(windows, raw)| (windows, Some(raw)))
         } else {
             self.single(mhz, ms, bluetooth_only)
+                .map(|windows| (windows, None))
         };
         {
             let mut r = state.lock().unwrap();
@@ -383,8 +392,11 @@ impl Listener<'_> {
             }
             r.finish_window(result.is_ok());
         }
-        let windows = result.map_err(|e| anyhow::anyhow!("{mhz} MHz · {e}"))?;
+        let (windows, raw) = result.map_err(|e| anyhow::anyhow!("{mhz} MHz · {e}"))?;
         submit(self.tx, Recording::Listen(windows));
+        if let (Ok(Some(survey)), Some(raw)) = (&self.app.paired_survey, raw) {
+            survey.offer(self.i, mhz, raw);
+        }
         Ok(())
     }
 
@@ -409,7 +421,7 @@ impl Listener<'_> {
         };
         let mut result = Ok(());
         let mut failed_last = false;
-        let full = cfg.bluetooth_windows == Some(76);
+        let full = cfg.full_bluetooth_scan();
         for n in 0..visits.len() {
             if paired && self.app.radios.len() > 1 {
                 let mut busy = Vec::new();

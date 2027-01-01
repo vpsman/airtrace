@@ -46,8 +46,9 @@ fn crc16(data: &[u8]) -> u16 {
     }
     reg
 }
-fn mac(d: &[u8]) -> Option<Address> {
-    if d.len() < 7 || crc16(d) != 0 {
+// Sender eligibility is separate from the frame checksum.
+fn mac_address(d: &[u8]) -> Option<Address> {
+    if d.len() < 7 {
         return None;
     }
     let f = u16::from_le_bytes([d[0], d[1]]);
@@ -136,56 +137,130 @@ fn symbol(bits: &[u8], idx: usize) -> Option<u32> {
             .fold(0u32, |w, &b| (w << 1) | b as u32),
     )
 }
-fn frame(bits: &[u8], start: usize, inv: u32) -> Option<(Address, u64)> {
+struct Frame {
+    address: Option<Address>,
+    psdu_len: u8,
+}
+
+fn frame(bits: &[u8], start: usize, decode: impl Fn(u32) -> Option<usize>) -> Option<Frame> {
     let mut data = [0u8; 128];
     for n in 0..256 {
-        let w = symbol(bits, start + n * 64)? ^ inv;
-        let k = (0..16).min_by_key(|&i| dist(w, i))?;
-        if dist(w, k) > 8 {
-            return None;
-        }
+        let k = decode(symbol(bits, start + n * 64)?)?;
         data[n / 2] |= (k as u8) << (4 * (n % 2));
         if n == 1 && !(7..=127).contains(&data[0]) {
             return None;
         }
         if n % 2 == 1 && n / 2 == data[0] as usize {
-            // 250 kb/s. Four preamble octets, SFD and PHR precede the PSDU (with FCS).
-            return Some((mac(&data[1..=n / 2])?, (6 + u64::from(data[0])) * 32));
+            let packet = &data[1..=n / 2];
+            if crc16(packet) != 0 {
+                return None;
+            }
+            return Some(Frame {
+                address: mac_address(packet),
+                psdu_len: data[0],
+            });
         }
     }
     None
 }
 
-fn zigbee<'a>(bits: impl Fn() -> &'a [u8], len: usize, words: &[u64], out: &mut Vec<Hit>) {
+// At a chip boundary opposite phase changes can cancel. Noise then
+// determines their sign. Require exact agreement where adjacent signs
+// agree, excluding the two edges that depend on neighbouring symbols.
+const fn stable_chips(index: usize) -> u32 {
+    let p = PAT[index];
+    !(p ^ (p << 1)) & 0x7fff_fffe
+}
+
+fn boundary_match(word: u32, index: usize) -> bool {
+    (word ^ PAT[index]) & stable_chips(index) == 0
+}
+
+fn zigbee<'a, const PAIRED: bool>(
+    bits: impl Fn() -> &'a [u8],
+    len: usize,
+    words: &[u64],
+    mut emit: impl FnMut(Hit, bool),
+) {
     let mut ignore = 254;
-    for (j, mask) in packed::masks(words, len, Filter::Zigbee)
-        .into_iter()
-        .enumerate()
-    {
-        for i in packed::indices(mask, j * 64, len) {
+    let compact;
+    let (input, size, filter, step) = if PAIRED {
+        compact = packed::compact_pairs(words);
+        (compact.as_slice(), len / 2, Filter::CompactZigbee, 2)
+    } else {
+        (words, len, Filter::Zigbee, 1)
+    };
+    for (j, mask) in packed::masks(input, size, filter).into_iter().enumerate() {
+        for pos in packed::indices(mask, j * 64, size) {
+            // Frame decoding and offsets always use the original 250 ns ticks.
+            let i = pos * step;
             if i < ignore {
                 continue;
             }
             let chip = |back: usize| packed::fast_word(words, i - 64 * back).reverse_bits();
             let v = chip(0);
             let d = dist(v, 10);
-            if (6..=25).contains(&d) {
-                continue;
-            }
-            let inv = if d > 15 { u32::MAX } else { 0 };
-            if dist(chip(1) ^ inv, 7) > 6
-                || dist(chip(2) ^ inv, 0) > 7
-                || dist(chip(3) ^ inv, 0) > 7
-            {
-                continue;
-            }
-            if let Some((address, us)) = frame(bits(), i + 2, inv) {
-                out.push(Hit {
-                    offset: i,
-                    address,
-                    us,
-                });
-                ignore = i + 128
+            let normal = || {
+                if (6..=25).contains(&d) {
+                    return None;
+                }
+                let inv = if d > 15 { u32::MAX } else { 0 };
+                if dist(chip(1) ^ inv, 7) > 6
+                    || dist(chip(2) ^ inv, 0) > 7
+                    || dist(chip(3) ^ inv, 0) > 7
+                {
+                    return None;
+                }
+                frame(bits(), i + 2, |w| {
+                    let k = (0..16).min_by_key(|&i| dist(w ^ inv, i))?;
+                    (dist(w ^ inv, k) <= 8).then_some(k)
+                })
+                .map(|frame| (frame, inv != 0))
+            };
+            // A boundary delimiter can also pass the normal prefilter.
+            // Prefer a valid ordinary decode and never count both.
+            let decoded = normal().or_else(|| {
+                if !PAIRED {
+                    return None;
+                }
+                // See docs/boundary-recovery.md for the paired comparison and retention criteria.
+                // The delimiter fixes the polarity for the entire frame.
+                let inv = [0, u32::MAX]
+                    .into_iter()
+                    .find(|&inv| boundary_match(v ^ inv, 10))?;
+                if !boundary_match(chip(1) ^ inv, 7)
+                    || !boundary_match(chip(2) ^ inv, 0)
+                    || !boundary_match(chip(3) ^ inv, 0)
+                {
+                    return None;
+                }
+                frame(bits(), i + 2, |w| {
+                    (0..16).find(|&k| boundary_match(w ^ inv, k))
+                })
+                .map(|frame| (frame, inv != 0))
+            });
+            if let Some((Frame { address, psdu_len }, inverted)) = decoded {
+                if let Some(address) = address {
+                    emit(
+                        Hit {
+                            offset: i,
+                            address,
+                            // Four preamble bytes, SFD, PHR, then the PSDU including FCS.
+                            us: (6 + u64::from(psdu_len)) * 32,
+                        },
+                        inverted,
+                    );
+                } else if !PAIRED {
+                    continue;
+                }
+                // Skip the entire checksum-valid payload on paired lanes,
+                // even if its sender is unknown. The length byte begins at
+                // i + 2 and each byte spans 128 ticks.
+                ignore = if PAIRED {
+                    i + 2 + (1 + usize::from(psdu_len)) * 128
+                } else {
+                    i + 128
+                };
             }
         }
     }
@@ -262,6 +337,37 @@ fn local_name(data: &[u8]) -> Option<String> {
     short
 }
 
+// Inverted observations are a subset of the totals. Polarity alone cannot
+// distinguish an on-channel frame from an off-channel image.
+#[derive(Default, Debug, PartialEq)]
+pub struct SurveyCounts {
+    pub frames: u64,
+    pub us: u64,
+    pub inverted_frames: u64,
+    pub inverted_us: u64,
+}
+
+// Input is one complete lane from read_pair, with each decision duplicated.
+pub fn survey_counts(data: &[u8]) -> SurveyCounts {
+    let expanded = std::cell::OnceCell::new();
+    let bits = || expanded.get_or_init(|| unpack(data)).as_slice();
+    let mut counts = SurveyCounts::default();
+    zigbee::<true>(
+        bits,
+        data.len() * 8,
+        &packed::words(data),
+        |hit, inverted| {
+            counts.frames += 1;
+            counts.us += hit.us;
+            if inverted {
+                counts.inverted_frames += 1;
+                counts.inverted_us += hit.us;
+            }
+        },
+    );
+    counts
+}
+
 // A complete frame can span two reads. Re-decode a bounded overlap and
 // commit each delimiter only once, after enough lookahead for a max PSDU.
 pub fn batch(
@@ -286,7 +392,7 @@ pub fn batch(
     let words = packed::words(&data[base..hi]);
     let mut out = Vec::new();
     if !bluetooth_only && (2405..=2480).contains(&mhz) && mhz.is_multiple_of(5) {
-        zigbee(bits, (hi - base) * 8, &words, &mut out);
+        zigbee::<false>(bits, (hi - base) * 8, &words, |hit, _| out.push(hit));
     }
     bluetooth::packed_scan(
         &words,
@@ -384,7 +490,7 @@ mod tests {
             // Security control, counter, key index, opaque data and MIC.
             frame.extend([0x0d, 1, 0, 0, 0, 1, 0x42, 1, 2, 3, 4]);
             frame.extend(crc16(&frame).to_le_bytes());
-            mac(&frame)
+            mac_address(&frame)
         };
         let fields = [17, 0xcd, 0xab, 7, 0, 0x34, 0x12];
         for fcf in [0x9869, 0xa869] {
@@ -416,7 +522,7 @@ mod tests {
             bytes.extend(pan.to_le_bytes());
             bytes.extend([0x34, 0x12, 1, 2]);
             bytes.extend(crc16(&bytes).to_le_bytes());
-            mac(&bytes).unwrap().2
+            mac_address(&bytes).unwrap().2
         };
         assert_eq!(frame(1, 7, 0xabcd), Some(7));
         for dst in [0xffff, 0xfffe, 0x1234] {
@@ -425,19 +531,23 @@ mod tests {
         assert_eq!(frame(1, 7, 0xbeef), None);
         assert_eq!(frame(3, 7, 0xabcd), None);
     }
-    fn zigbee_air() -> Vec<u8> {
+    const ZIGBEE_FRAME: [u8; 19] = [
+        0, 0, 0, 0, 0xa7, 13, 0x61, 0x88, 0x17, 0xcd, 0xab, 0, 0, 0x34, 0x12, 1, 2, 0x9c, 0x14,
+    ];
+    fn zigbee_air_data(data: &[u8]) -> Vec<u8> {
         let mut air = vec![0; 5];
-        for b in [
-            0, 0, 0, 0, 0xa7, 13, 0x61, 0x88, 0x17, 0xcd, 0xab, 0, 0, 0x34, 0x12, 1, 2, 0x9c, 0x14,
-        ] {
+        for &b in data {
             for s in [b & 15, b >> 4] {
                 for k in (0..32).rev() {
-                    air.extend([((PAT[s] >> k) & 1) as u8; 2])
+                    air.extend([((PAT[usize::from(s)] >> k) & 1) as u8; 2])
                 }
             }
         }
         air.extend([0; 8]);
         air
+    }
+    fn zigbee_air() -> Vec<u8> {
+        zigbee_air_data(&ZIGBEE_FRAME)
     }
     #[test]
     fn zigbee_classic_and_le_share_a_single_2480_capture() {
@@ -465,6 +575,128 @@ mod tests {
         let counts = bluetooth::Links::default().finish(survey);
         assert_eq!((counts.classic, counts.requests), (1, 1));
     }
+
+    fn check_paired_counts(bits: &[u8], expected: (u64, u64)) {
+        // The fixture starts with five padding ticks. Removing one aligns
+        // the duplicate samples exactly as in the paired reader.
+        let mut data = bytes(&bits[1..]);
+        assert!(data.iter().all(|b| (b ^ (b >> 1)) & 0x55 == 0));
+        let (frames, us) = expected;
+        assert_eq!(
+            survey_counts(&data),
+            SurveyCounts {
+                frames,
+                us,
+                ..Default::default()
+            }
+        );
+        data.iter_mut().for_each(|b| *b = !*b);
+        assert_eq!(
+            survey_counts(&data),
+            SurveyCounts {
+                frames,
+                us,
+                inverted_frames: frames,
+                inverted_us: us
+            }
+        );
+    }
+
+    #[test]
+    fn paired_boundary_symbols_require_stable_chips_and_valid_fcs() {
+        for (i, a) in PAT.iter().enumerate() {
+            for (j, b) in PAT[..i].iter().enumerate() {
+                // No assignment of the uncertain signs can match two symbols.
+                assert_ne!((a ^ b) & stable_chips(i) & stable_chips(j), 0);
+            }
+        }
+        let air = zigbee_air();
+        let boundary: Vec<_> = air.windows(3).map(|w| w[0] & w[2]).collect();
+        assert!(scan(2425, &bytes(&boundary)).is_empty());
+        check_paired_counts(&boundary, (1, 608));
+        check_paired_counts(&boundary[..boundary.len() - 32], (0, 0));
+
+        // Flip a stable chip in the final symbol (1), then replace it
+        // with an intact but incorrect FCS symbol (0).
+        let mut corrupt = boundary.clone();
+        let last = air.len() - 8 - 64;
+        let bit = last + 2 * stable_chips(1).leading_zeros() as usize;
+        corrupt[bit] ^= 1;
+        corrupt[bit + 1] ^= 1;
+        check_paired_counts(&corrupt, (0, 0));
+        corrupt[last..last + 64].copy_from_slice(&boundary[5..69]);
+        check_paired_counts(&corrupt, (0, 0));
+    }
+
+    #[test]
+    fn survey_skips_embedded_frames_but_counts_the_next_transmission() {
+        let mut packet = ZIGBEE_FRAME[..15].to_vec();
+        packet[5] = 30; // 9-byte MAC header, 19-byte payload, 2-byte FCS.
+        packet.extend(ZIGBEE_FRAME);
+        packet.extend(crc16(&packet[6..]).to_le_bytes());
+        // An inverted outer frame followed by a shorter ordinary frame.
+        // Only the first duration belongs in the inverted subtotal.
+        let mut mixed = bytes(&zigbee_air_data(&packet)[1..]);
+        mixed.iter_mut().for_each(|b| *b = !*b);
+        mixed.extend(bytes(&zigbee_air()[1..]));
+        assert_eq!(
+            survey_counts(&mixed),
+            SurveyCounts {
+                frames: 2,
+                us: 1760,
+                inverted_frames: 1,
+                inverted_us: 1152,
+            }
+        );
+        for expected in [(1, 1152), (2, 1760)] {
+            let air = zigbee_air_data(&packet);
+            let boundary: Vec<_> = air.windows(3).map(|w| w[0] & w[2]).collect();
+            check_paired_counts(&air, expected);
+            check_paired_counts(&boundary, expected);
+            packet.extend(ZIGBEE_FRAME);
+        }
+    }
+
+    #[test]
+    fn survey_skips_payload_even_when_outer_frame_has_no_pan() {
+        // 2015 data frame with two extended addresses and no PAN ID.
+        let mut packet = vec![0, 0, 0, 0, 0xa7, 40, 0x41, 0xec, 0x17];
+        packet.extend(0x1122334455667788u64.to_le_bytes());
+        packet.extend(0xfedcba9876543210u64.to_le_bytes());
+        packet.extend(ZIGBEE_FRAME);
+        packet.extend(crc16(&packet[6..]).to_le_bytes());
+        for expected in [(0, 0), (1, 608)] {
+            let air = zigbee_air_data(&packet);
+            let boundary: Vec<_> = air.windows(3).map(|w| w[0] & w[2]).collect();
+            check_paired_counts(&air, expected);
+            check_paired_counts(&boundary, expected);
+            packet.extend(ZIGBEE_FRAME);
+        }
+    }
+
+    #[test]
+    fn survey_totals_match_split_zigbee_reads() {
+        let packet = bytes(&zigbee_air()[1..]);
+        let mut data = vec![0; 50000];
+        // Cross both the first batch's search boundary and the read boundary.
+        for start in [500, 15900, 24900, 48000] {
+            data[start..start + packet.len()].copy_from_slice(&packet);
+        }
+        data[49900..].copy_from_slice(&packet[..100]); // Incomplete final frame.
+        let mut survey = bluetooth::Survey::default();
+        let mut hits = batch(2425, &data[..25000], 0, false, false, &mut survey);
+        hits.extend(batch(2425, &data, 25000, true, false, &mut survey));
+        assert_eq!(hits.len(), 4);
+        assert_eq!(
+            survey_counts(&data),
+            SurveyCounts {
+                frames: hits.len() as u64,
+                us: hits.iter().map(|hit| hit.us).sum(),
+                ..Default::default()
+            }
+        );
+    }
+
     #[test]
     fn dsss_source_and_fcs() {
         let mut air = zigbee_air();
@@ -473,10 +705,12 @@ mod tests {
         assert_eq!(good[0].address.0, "ABCD/1234");
         assert_eq!(good[0].address.2, Some(0));
         assert_eq!(good[0].us, 608);
+        check_paired_counts(&air, (1, 608));
         assert!(scan(2425, &bytes(&air[..air.len() - 32])).is_empty());
         let start = air.len() - 8 - 64;
         air[start..start + 64].fill(0);
         assert!(scan(2425, &bytes(&air)).is_empty());
+        check_paired_counts(&air, (0, 0));
         assert_eq!(crc16(b"123456789"), 0x2189);
     }
 }

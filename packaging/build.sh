@@ -24,8 +24,8 @@ mkdir -p "$out" "$tmp/$name"
 # Ship the public template and source files only. Do not copy local configs,
 # browser profiles, diagnostic exports, Cargo credentials or build outputs.
 files=(Cargo.lock Cargo.toml .cargo/config.toml .gitignore README.md LICENSE
-       docs/guide.md airtrace.example.toml src/{activity,airtime,audio,decode,inventory,live,main,mqtt,radio,store,talkers,wideband,wifi}.rs
-       src/decode/{bluetooth,packed}.rs src/decode/bluetooth/{fhs,paired}.rs src/talkers/phase.rs src/wifi/roaming.rs
+       docs/{guide,boundary-recovery}.md airtrace.example.toml src/{activity,airtime,audio,decode,inventory,live,main,mqtt,radio,store,talkers,wideband,wifi}.rs
+       src/decode/{bluetooth,packed}.rs src/decode/bluetooth/{fhs,paired}.rs src/talkers/{phase,supplement}.rs src/wifi/roaming.rs
        web/app.css web/app.js web/airtime.js web/demo.js web/index.html web/profile.js web/topology.js
        tests/{airtime,associations,audio,demo,monitor,profile,topology,unifi,wifi-links}.mjs tests/{integration,scan_cpu}.py
        packaging/{airtrace.conf,airtrace.service,build.sh,demo.py,postinst,postrm,prerm}
@@ -48,12 +48,19 @@ for file in "${files[@]}"; do
     [[ -f "$file" && "$(realpath -- "$file")" == "$PWD/$file" ]] || { echo "Expected regular file: $file" >&2; exit 1; }
 done
 cp --parents "${files[@]}" "$tmp/$name/"
+# Check the allowlisted sources before publishing the archive. Keep all build
+# outputs outside the tree that goes into the tarball.
+target_dir=$(realpath -- "${CARGO_TARGET_DIR:-target}")
+(
+    cd "$tmp/$name"
+    cargo check --locked --offline --release --target-dir "$target_dir"
+)
 tar --owner=0 --group=0 -C "$tmp" -czf "$out/$name-source.tar.gz" "$name"
 bin="${CARGO_TARGET_DIR:-target}/release/airtrace"
 install -Dm755 "$bin" "$tmp/deb/usr/bin/airtrace"
 install -Dm644 LICENSE "$tmp/deb/usr/share/doc/airtrace/copyright"
 ln -s copyright "$tmp/deb/usr/share/doc/airtrace/LICENSE"
-install -Dm644 docs/guide.md "$tmp/deb/usr/share/doc/airtrace/docs/guide.md"
+install -Dm644 -t "$tmp/deb/usr/share/doc/airtrace/docs" docs/{guide,boundary-recovery}.md
 install -Dm644 README.md "$tmp/deb/usr/share/doc/airtrace/README.md"
 install -Dm644 packaging/airtrace.service "$tmp/deb/usr/lib/systemd/system/airtrace.service"
 install -Dm644 packaging/airtrace.conf "$tmp/deb/usr/lib/sysusers.d/airtrace.conf"

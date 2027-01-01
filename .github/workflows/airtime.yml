@@ -1,25 +1,8 @@
 name: Airtime checks
 
-on:
-  pull_request:
-    paths:
-      - .github/workflows/airtime.yml
-      - Cargo.*
-      - src/**
-      - firmware/main/poe/wifi*
-      - firmware/tests/**
-      - web/**
-      - tests/airtime.mjs
-      - tests/associations.mjs
-      - tests/audio.mjs
-      - tests/demo.mjs
-      - tests/monitor.mjs
-      - tests/profile.mjs
-      - tests/topology.mjs
-      - tests/unifi.mjs
-      - tests/wifi-links.mjs
-      - tests/integration.py
-      - airtrace.example.toml
+# The source package includes nearly the entire tree. Check every PR so
+# removing or renaming any file required by packaging/build.sh fails here.
+on: pull_request
 
 permissions:
   contents: read
@@ -32,14 +15,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test receiver counters and the collector
+      - name: Test receiver counters and build the distribution
+        shell: bash
         run: |
           python3 -m unittest discover -s firmware/tests
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
-          cargo test --release --locked
-          cargo build --release --locked
-          TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 python3 tests/integration.py
+          # The package build runs the locked release tests and builds the collector.
+          bash packaging/build.sh
+          (cd dist && sha256sum -c SHA256SUMS)
+          archive=$(mktemp -d "$RUNNER_TEMP/airtrace-source.XXXXXXXX")
+          tar -xzf dist/airtrace-*-source.tar.gz -C "$archive" --strip-components=1
+          diff -r src "$archive/src"
+          cmp docs/guide.md "$archive/docs/guide.md"
+          cmp docs/boundary-recovery.md "$archive/docs/boundary-recovery.md"
+      - name: Replay receiver traffic
+        shell: bash
+        run: |
+          # Require Linux worker CPU samples. Budget 12.48 ms of worker CPU
+          # for 48 processed lanes across four receivers, plus a separate
+          # 15% limit on the median increase in total collector CPU.
+          TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 TEST_MAX_PAIRED_US=260 python3 tests/integration.py \
+            | tee "$RUNNER_TEMP/airtrace-integration.log"
       - name: Get the 0.25.0 dashboard for the mixed-version tab test
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,4 +75,17 @@ jobs:
           if (( ${#failed[@]} )); then
             echo "::error::Failed browser suites: ${failed[*]}"
             exit 1
+          fi
+      - name: Report paired survey CPU measurements
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/airtrace-integration.log"
+          # The build or an earlier test can fail before the replay starts.
+          if [[ -f "$log" ]]; then
+            model=$(awk -F ': ' '/^model name/ {print $2; exit}' /proc/cpuinfo)
+            {
+              echo "- Runner CPU: ${model:-unknown}, $(nproc) logical CPUs available"
+              awk '/^(Paired survey trial |Four receivers,|Linux schedstat worker samples|Median paired worker CPU|Paced replay|Paired survey check failed)/ { print "- " $0 }' "$log"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
           fi

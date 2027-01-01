@@ -9,6 +9,9 @@ pub(super) enum Filter {
     Primary,
     Data,
     Zigbee,
+    #[cfg(test)]
+    FullPairedZigbee,
+    CompactZigbee,
 }
 
 // The wire sends the earliest sample first, MSB first. Put it in bit 0.
@@ -109,9 +112,32 @@ fn distance<const PATTERN: u32, const STEP: usize>(a: &[u64; 6]) -> [u64; 5] {
 
 // The delimiter accepts a distance of 0–5 or 26–31 (inverted).
 #[inline(always)]
-fn zig_mask(a: &[u64; 6]) -> u64 {
-    let [_, v1, v2, v3, v4] = distance::<{ PAT[10] }, 2>(a);
-    (!v4 & !v3 & !(v2 & v1)) | (v4 & v3 & (v2 | v1))
+fn zig_mask<const PAIRED: bool, const STEP: usize>(a: &[u64; 6]) -> u64 {
+    let [_, v1, v2, v3, v4] = distance::<{ PAT[10] }, STEP>(a);
+    let normal = (!v4 & !v3 & !(v2 & v1)) | (v4 & v3 & (v2 | v1));
+    if !PAIRED {
+        return normal;
+    }
+    // Match the 17 stable signs of symbol 10 at the chosen sample spacing.
+    // Keep shifts constant for SIMD. The scalar test checks this expansion
+    // against boundary_match for every candidate position.
+    let boundary = |inv: u64| {
+        let chip = |n: usize| at(a, n * STEP) ^ inv;
+        let ones = chip(16) & chip(17) & chip(18) & chip(19) & chip(20) & chip(25);
+        let zeros = chip(2)
+            | chip(3)
+            | chip(8)
+            | chip(9)
+            | chip(10)
+            | chip(13)
+            | chip(14)
+            | chip(22)
+            | chip(23)
+            | chip(27)
+            | chip(30);
+        ones & !zeros
+    };
+    normal | boundary(0) | boundary(u64::MAX)
 }
 
 #[inline(always)]
@@ -200,7 +226,10 @@ fn masks_inner(words: &[u64], out: &mut [u64], kind: Filter) {
                 *v |= le::<2>(a.try_into().unwrap());
             }
         }
-        Filter::Zigbee => each!(zig_mask),
+        Filter::Zigbee => each!(zig_mask::<false, 2>),
+        #[cfg(test)]
+        Filter::FullPairedZigbee => each!(zig_mask::<true, 2>),
+        Filter::CompactZigbee => each!(zig_mask::<true, 1>),
     }
 }
 
@@ -238,6 +267,23 @@ fn alternate(x: u64) -> u32 {
     let x = (x | (x >> 4)) & 0x00ff00ff00ff00ff;
     let x = (x | (x >> 8)) & 0x0000ffff0000ffff;
     (x | (x >> 16)) as u32
+}
+
+// The paired reader holds each decision for two ticks. Both ticks give
+// identical candidate masks and symbols, so filter just one of each pair.
+pub(super) fn compact_pairs(words: &[u64]) -> Vec<u64> {
+    let raw = &words[5..];
+    debug_assert!(raw
+        .iter()
+        .all(|&w| (w ^ (w >> 1)) & 0x5555555555555555 == 0));
+    let mut result = Vec::with_capacity(5 + raw.len().div_ceil(2));
+    result.resize(5, 0);
+    for pair in raw.chunks(2) {
+        let lo = alternate(pair[0]);
+        let hi = pair.get(1).map_or(0, |&w| alternate(w));
+        result.push(u64::from(lo) | (u64::from(hi) << 32));
+    }
+    result
 }
 
 pub(super) fn fast_word(words: &[u64], i: usize) -> u32 {
@@ -302,11 +348,12 @@ mod tests {
             .collect();
         let bits = super::super::unpack(&raw);
         let words = words(&raw);
-        let [classic, one, two, zig] = [
+        let [classic, one, two, zig, paired] = [
             Filter::Classic,
             Filter::Primary,
             Filter::Data,
             Filter::Zigbee,
+            Filter::FullPairedZigbee,
         ]
         .map(|kind| {
             let masks = masks(&words, bits.len(), kind);
@@ -325,9 +372,13 @@ mod tests {
             chip[i % 2] = chip[i % 2] << 1 | u32::from(bit);
             assert_eq!(slow_word(&words, i), slow[i % 4]);
             assert_eq!(alternate(run(&words, j + 5, i)), fast[i % 2]);
+            let d = super::super::dist(chip[i % 2], 10);
+            assert_eq!(zig[j] & m != 0, !(6..=25).contains(&d));
             assert_eq!(
-                zig[j] & m != 0,
-                !(6..=25).contains(&super::super::dist(chip[i % 2], 10))
+                paired[j] & m != 0,
+                zig[j] & m != 0
+                    || super::super::boundary_match(chip[i % 2], 10)
+                    || super::super::boundary_match(!chip[i % 2], 10)
             );
             let code = slow[i % 4];
             if i >= 268
@@ -340,6 +391,32 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn compact_filter_matches_both_ticks_including_a_partial_word() {
+        let mut seed = 78321u32;
+        let raw: Vec<u8> = (0..50003)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let v = seed as u8 & 0x55;
+                v | (v << 1)
+            })
+            .collect();
+        let expanded = words(&raw);
+        let compact = compact_pairs(&expanded);
+        let full = masks(&expanded, raw.len() * 8, Filter::FullPairedZigbee);
+        let short = masks(&compact, raw.len() * 4, Filter::CompactZigbee);
+        assert!(short.iter().any(|&m| m != 0));
+        for i in 0..raw.len() * 8 {
+            let j = i / 2;
+            assert_eq!(
+                (full[i / 64] >> (i % 64)) & 1,
+                (short[j / 64] >> (j % 64)) & 1
+            );
+        }
+    }
+
     #[test]
     fn all_advertising_bit_pairs_and_polarities_survive_filter() {
         for step in [2, 4] {

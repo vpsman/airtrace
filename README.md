@@ -92,7 +92,7 @@ sudo systemctl restart airtrace
 
 The service runs as the `airtrace` user. Its default database is `/var/lib/airtrace/airtrace.sqlite3`. Check `systemctl status airtrace` and `journalctl -u airtrace` if a receiver stays offline. The Ethernet receiver accepts one client at a time.
 
-The installed documentation under `/usr/share/doc/airtrace/` includes the README, user guide and project licence. Links to the firmware, its Apache notice, example configuration, source directories and tests refer to the source tree. To follow them, open the README in the checkout or the extracted `dist/airtrace-0.27.0-source.tar.gz` archive.
+The installed documentation under `/usr/share/doc/airtrace/` includes the README, user guide, boundary recovery test plan and project licence. Links to the firmware, its Apache notice, example configuration, source directories and tests refer to the source tree. To follow them, open the README in the checkout or the extracted `dist/airtrace-0.27.0-source.tar.gz` archive.
 
 Removing or purging the Debian package leaves the database in place. When retiring a server, review the configured database path, SQLite side files and backups for saved device and network data.
 
@@ -116,6 +116,16 @@ TEST_DISCOVERY=1 python3 tests/integration.py
 TEST_WIFI_AIRTIME=1 python3 tests/integration.py
 TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 python3 tests/integration.py
 ```
+
+The four-receiver replay compares ordinary recordings with the paired survey off and on. On Linux, set `TEST_MAX_PAIRED_US=260` to add CI’s repeated CPU and burst checks. This requires per-thread `/proc` schedstat data. The Ubuntu runner allows up to 260 µs of median worker CPU time per processed 100 ms lane and a 15% increase in median collector CPU time.
+
+Worker CPU time can vary across runners even when the collector and replay code are identical. The Airtime checks summary shows the CPU model, available logical CPUs, and each trial’s timings and skip rate. [Issue #24](https://github.com/vpsman/airtrace/issues/24) records earlier measurements by revision. Before adjusting the CPU budget, run the replay with the same known-good build on the old and new hardware. If the old runner is unavailable, use the last known-good build to establish a fresh baseline on the new runner.
+
+The CPU stress test sends visits without waiting for radio dwells. For each run with the survey on, the test takes the highest fraction of eligible lanes skipped by any receiver. The median of those fractions must stay below 25%. If this check or either CPU check fails after three pairs of runs, the test adds two pairs and checks all five together. A mismatch in ordinary recordings fails immediately.
+
+Both the default suite and CI finish the comparison with one paced round with the survey on. Simulated packet replies wait for the 100 or 500 ms dwell plus 20 ms of settling. The initial I/Q sweep still runs at full speed. This round must process all 48 eligible lanes without skips and match the ordinary results from the survey-disabled baseline. Its timings stay out of the CPU measurements.
+
+The Airtime checks summary names each failed limit. For a suspected runner incident, compare the same replay on the base revision and rerun the failed job on the same commit after the incident clears. Keep the limits enabled. See [Evaluating boundary recovery](docs/boundary-recovery.md) for the separate field test.
 
 The integration tests start simulated receivers on loopback and use temporary databases. To test MQTT, run `TEST_MQTT=1 python3 tests/integration.py` with a disposable broker on `127.0.0.1:18884` that accepts anonymous local connections. This mode publishes test data and skips the restart checks. For the optional [browser tests](tests/), run the example instance in another terminal. Use a disposable checkout with Node.js and npm (tested with Node.js 24 and Playwright 1.66.1). Install Chromium's system dependencies first if your system lacks them.
 

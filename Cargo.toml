@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 description = "Self-hosted 2.4 GHz spectrum monitor for networked receivers"
 license = "GPL-3.0-or-later"
-include = ["/src/**", "/web/**", "/README.md", "/LICENSE", "/Cargo.lock", "/airtrace.example.toml", "/docs/guide.md"]
+include = ["/src/**", "/web/**", "/README.md", "/LICENSE", "/Cargo.lock", "/airtrace.example.toml", "/docs/guide.md", "/docs/boundary-recovery.md"]
 readme = "README.md"
 rust-version = "1.89"
 
