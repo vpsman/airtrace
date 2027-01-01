@@ -113,7 +113,7 @@ The Talkers view uses measured listening time for each channel, including quiet 
 
 ### Supplemental 802.15.4 observations
 
-Set `paired_survey = true` under `[talkers]` to check existing paired Bluetooth visits for 802.15.4 frames. This is off by default. Only receivers listed in `survey_receivers` with `phase_pairs = true` participate. A successful pair can cover one non-fixed channel from 11 to 25. The worker stays off if `bluetooth_windows = 0` or all channels from 11 to 25 are fixed. Omitting `channels` makes all 16 channels fixed. Channel 26 already shares BLE 39. No tuning commands or listening time are added.
+Set `paired_survey = true` under `[talkers]` to check existing paired Bluetooth visits for 802.15.4 frames. This is off by default. Only receivers listed in `survey_receivers` with `phase_pairs = true` participate. A successful pair can cover one non-fixed channel from 11 to 25. The worker stays off if `bluetooth_windows` is 0 or 1 (too few frequencies to form a pair), or if all channels from 11 to 25 are fixed. Omitting `channels` makes all 16 channels fixed. Channel 26 already shares BLE 39. No tuning commands or listening time are added.
 
 Paired samples have lower sensitivity than dedicated visits. These observations stay out of Airtime, Talkers, live events and the mesh. A background worker uses extra CPU and can process one lane while up to four more wait in the queue. If it falls behind, only supplemental work is skipped.
 

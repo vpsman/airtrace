@@ -31,7 +31,7 @@ pub struct Survey {
 impl Survey {
     pub fn start(cfg: &Config) -> Option<Self> {
         let settings = cfg.talkers.as_ref()?;
-        if !settings.paired_survey || settings.bluetooth_windows == Some(0) {
+        if !settings.paired_survey || matches!(settings.bluetooth_windows, Some(0 | 1)) {
             return None;
         }
         let stats: BTreeMap<_, _> = cfg
@@ -101,7 +101,6 @@ mod tests {
     #[test]
     fn only_opted_in_pairs_and_rotating_channels_participate() {
         let mut cfg = crate::example();
-        cfg.receiver[0].phase_pairs = true;
         cfg.talkers = Some(
             toml::from_str(
                 r#"channels = [15,25]
@@ -109,8 +108,12 @@ mod tests {
             )
             .unwrap(),
         );
+        cfg.receiver[0].phase_pairs = true;
         assert!(Survey::start(&cfg).is_none());
         cfg.talkers.as_mut().unwrap().paired_survey = true;
+        cfg.receiver[0].phase_pairs = false;
+        assert!(Survey::start(&cfg).is_none());
+        cfg.receiver[0].phase_pairs = true;
         let survey = Survey::start(&cfg).unwrap();
         assert!(survey.stats().keys().copied().eq([0]));
         assert!(survey
@@ -118,8 +121,19 @@ mod tests {
             .values()
             .copied()
             .eq((11..=24).filter(|ch| *ch != 15)));
-        cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(0);
-        assert!(Survey::start(&cfg).is_none());
+        for windows in [0, 1, 2] {
+            cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(windows);
+            assert_eq!(
+                Survey::start(&cfg).is_some(),
+                windows >= 2,
+                "windows={windows}"
+            );
+        }
+        cfg.talkers.as_mut().unwrap().bluetooth_windows = None;
+        for fixed in [None, Some((11..=25).collect()), Some((11..=26).collect())] {
+            cfg.talkers.as_mut().unwrap().channels = fixed;
+            assert!(Survey::start(&cfg).is_none());
+        }
     }
 
     #[test]
