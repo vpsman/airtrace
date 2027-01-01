@@ -10,6 +10,7 @@ pub(super) enum Filter {
     Data,
     Zigbee,
     PairedZigbee,
+    CompactZigbee,
 }
 
 // The wire sends the earliest sample first, MSB first. Put it in bit 0.
@@ -110,27 +111,28 @@ fn distance<const PATTERN: u32, const STEP: usize>(a: &[u64; 6]) -> [u64; 5] {
 
 // The delimiter accepts a distance of 0–5 or 26–31 (inverted).
 #[inline(always)]
-fn zig_mask<const PAIRED: bool>(a: &[u64; 6]) -> u64 {
-    let [_, v1, v2, v3, v4] = distance::<{ PAT[10] }, 2>(a);
+fn zig_mask<const PAIRED: bool, const STEP: usize>(a: &[u64; 6]) -> u64 {
+    let [_, v1, v2, v3, v4] = distance::<{ PAT[10] }, STEP>(a);
     let normal = (!v4 & !v3 & !(v2 & v1)) | (v4 & v3 & (v2 | v1));
     if !PAIRED {
         return normal;
     }
-    // Match the 17 stable signs of symbol 10 at two ticks per chip.
+    // Match the 17 stable signs of symbol 10 at the chosen sample spacing.
     // Keep shifts constant for SIMD. The scalar test checks this expansion
     // against boundary_match for every candidate position.
-    let ones = at(a, 32) & at(a, 34) & at(a, 36) & at(a, 38) & at(a, 40) & at(a, 50);
-    let zeros = at(a, 4)
-        | at(a, 6)
-        | at(a, 16)
-        | at(a, 18)
-        | at(a, 20)
-        | at(a, 26)
-        | at(a, 28)
-        | at(a, 44)
-        | at(a, 46)
-        | at(a, 54)
-        | at(a, 60);
+    let chip = |n: usize| at(a, n * STEP);
+    let ones = chip(16) & chip(17) & chip(18) & chip(19) & chip(20) & chip(25);
+    let zeros = chip(2)
+        | chip(3)
+        | chip(8)
+        | chip(9)
+        | chip(10)
+        | chip(13)
+        | chip(14)
+        | chip(22)
+        | chip(23)
+        | chip(27)
+        | chip(30);
     normal | (ones & !zeros)
 }
 
@@ -220,8 +222,9 @@ fn masks_inner(words: &[u64], out: &mut [u64], kind: Filter) {
                 *v |= le::<2>(a.try_into().unwrap());
             }
         }
-        Filter::Zigbee => each!(zig_mask::<false>),
-        Filter::PairedZigbee => each!(zig_mask::<true>),
+        Filter::Zigbee => each!(zig_mask::<false, 2>),
+        Filter::PairedZigbee => each!(zig_mask::<true, 2>),
+        Filter::CompactZigbee => each!(zig_mask::<true, 1>),
     }
 }
 
@@ -259,6 +262,27 @@ fn alternate(x: u64) -> u32 {
     let x = (x | (x >> 4)) & 0x00ff00ff00ff00ff;
     let x = (x | (x >> 8)) & 0x0000ffff0000ffff;
     (x | (x >> 16)) as u32
+}
+
+// The paired reader holds each decision for two ticks. Both ticks give
+// identical candidate masks and symbols, so filter just one of each pair.
+// Fall back to both phases if any sample lacks its duplicate.
+pub(super) fn compact_pairs(words: &[u64]) -> Option<Vec<u64>> {
+    let raw = &words[5..];
+    if raw
+        .iter()
+        .any(|&w| (w ^ (w >> 1)) & 0x5555555555555555 != 0)
+    {
+        return None;
+    }
+    let mut result = Vec::with_capacity(5 + raw.len().div_ceil(2));
+    result.resize(5, 0);
+    for pair in raw.chunks(2) {
+        let lo = alternate(pair[0]);
+        let hi = pair.get(1).map_or(0, |&w| alternate(w));
+        result.push(u64::from(lo) | (u64::from(hi) << 32));
+    }
+    Some(result)
 }
 
 pub(super) fn fast_word(words: &[u64], i: usize) -> u32 {
@@ -364,6 +388,34 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn compact_filter_matches_both_ticks_including_a_partial_word() {
+        let mut seed = 78321u32;
+        let mut raw: Vec<u8> = (0..50003)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let v = seed as u8 & 0x55;
+                v | (v << 1)
+            })
+            .collect();
+        let expanded = words(&raw);
+        let compact = compact_pairs(&expanded).unwrap();
+        let full = masks(&expanded, raw.len() * 8, Filter::PairedZigbee);
+        let short = masks(&compact, raw.len() * 4, Filter::CompactZigbee);
+        assert!(short.iter().any(|&m| m != 0));
+        for i in 0..raw.len() * 8 {
+            let j = i / 2;
+            assert_eq!(
+                (full[i / 64] >> (i % 64)) & 1,
+                (short[j / 64] >> (j % 64)) & 1
+            );
+        }
+        *raw.last_mut().unwrap() ^= 1;
+        assert!(compact_pairs(&words(&raw)).is_none());
+    }
+
     #[test]
     fn all_advertising_bit_pairs_and_polarities_survive_filter() {
         for step in [2, 4] {

@@ -123,7 +123,7 @@ At startup the collector checks each participating receiver’s normal rotation.
 
 When only one channel rotates, its dedicated visit takes it out of the Bluetooth plan every round. The worker stays off unless a full scan (`bluetooth_windows = 76`) revisits that channel on a spare lane. With the current pairing rules, only channel 13 or 23 qualifies as the sole rotating channel.
 
-Paired visits sample at a lower rate than dedicated visits and can miss even a strong signal. At a chip boundary, opposite phase changes can cancel. If ordinary decoding fails, the worker checks the positions where adjacent phase changes agree and still requires a valid checksum and sender. In synthetic tests with and without added noise, each lane decoded the same frame at all eight start offsets within a chip. These tests do not measure field sensitivity.
+Paired visits sample at a lower rate than dedicated visits and can miss even a strong signal. At a chip boundary, opposite phase changes can cancel. If ordinary decoding fails, the worker checks the positions where adjacent phase changes agree. A single error at one of these positions can prevent recovery, especially on long frames. A valid checksum and a readable sender are still required. In synthetic tests with and without added noise, each lane decoded the same frame at all eight start offsets within a chip. These tests do not measure field sensitivity.
 
 These observations stay out of Airtime, Talkers, live events and the mesh. A background worker uses extra CPU and can process one lane while up to four more wait in the queue. If it falls behind, only supplemental work is skipped.
 

@@ -41,8 +41,9 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --release --locked
           cargo build --release --locked
-          # Ubuntu medians were 131–202 µs per 100 ms paired lane. Require
-          # Linux worker CPU samples and allow headroom for runner variation.
+          # Require Linux worker CPU samples. Budget 12.48 ms of worker CPU
+          # for 48 processed lanes across four receivers, plus a separate
+          # 15% limit on the median increase in total collector CPU.
           TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 TEST_MAX_PAIRED_US=260 python3 tests/integration.py \
             | tee "$RUNNER_TEMP/airtrace-integration.log"
       - name: Get the 0.25.0 dashboard for the mixed-version tab test
