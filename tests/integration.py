@@ -244,21 +244,18 @@ ROUNDS_PER_SWEEP = 4
 def paired_opportunities(visits):
     # Lanes 8 MHz apart cannot both lie on the 5 MHz survey grid.
     pairs = [centre for op, centre in visits if op == 0xe9]
-    channels = Counter(str(11 + (f - 2405) // 5)
-                       for centre in pairs for f in (centre-4, centre+4) if f in SURVEY_MHZ)
-    return channels, len(pairs)
+    lanes = Counter(str(f) for centre in pairs for f in (centre-4, centre+4) if f in SURVEY_MHZ)
+    return lanes, len(pairs)
 
 
 def paired_complete(stats, visits):
-    for i, (channels, pairs) in enumerate(visits):
+    for i, (lanes, pairs) in enumerate(visits):
         radio = stats[str(i)]
-        actual = {ch: c['windows'] for ch, c in radio['channels'].items()}
-        for ch, counts in radio['channels'].items():
-            assert counts['listening_mhz'] == 2405 + 5 * (int(ch) - 11), (ch, counts)
+        actual = {mhz: c['windows'] for mhz, c in radio['by_listening_mhz'].items()}
         # Only skipped lanes may be absent. Never accept a window on an
         # unvisited channel, even when its receiver's total is correct.
-        assert all(0 < n <= channels[ch] for ch, n in actual.items()), (actual, channels)
-        offered = sum(channels.values())
+        assert all(0 < n <= lanes[mhz] for mhz, n in actual.items()), (actual, lanes)
+        offered = sum(lanes.values())
         if (sum(actual.values()) + radio['skipped'] != offered
                 or radio['unmatched_pairs'] != pairs - offered):
             return False
@@ -332,7 +329,7 @@ def default_paired_survey():
         else:
             raise AssertionError(stats)
         # A full shared queue can skip every eligible lane of one receiver.
-        assert any(r['channels'] for r in stats.values()), stats
+        assert any(r['by_listening_mhz'] for r in stats.values()), stats
         print('Default rotation skipped lanes:', sum(r['skipped'] for r in stats.values()))
         print('PASS: default Bluetooth visits match survey counters at all eight offsets')
 
@@ -432,9 +429,8 @@ def paired_survey_load(enabled, frames, *, measure=False):
             for i in range(len(names)):
                 r = stats[str(i)]
                 assert 'schedule_warning' not in r
-                for ch, c in r['channels'].items():
-                    assert c == dict(listening_mhz=2405 + 5 * (int(ch) - 11),
-                                     windows=1, frames=i+1, us=608*(i+1),
+                for c in r['by_listening_mhz'].values():
+                    assert c == dict(windows=1, frames=i+1, us=608*(i+1),
                                      inverted_frames=0, inverted_us=0), stats
             if measure:
                 worker_cpu = paired_worker_seconds(pid)
@@ -592,23 +588,38 @@ def check_paired_senders(report):
     assert classic['id'] == '02:12:34:56:78:9A' and classic['count'] == 1
 
 
+def survey_replay(directory, noise):
+    def samples(offset, signs=(1,)):
+        return b''.join(paired_survey_samples(directory, offset, n, noise, sign)
+                        for sign in signs for n in range(8))
+
+    # Fixtures are keyed by pair centre. Expected (frames, inverted) counts
+    # are keyed by listening MHz. Reverse modulation on both on-channel lanes.
+    fixtures = {2411: samples(4, (1, -1)), 2414: samples(-4, (1, -1))}
+    expected = {2415: (16, 8), 2410: (16, 8)}
+    if not noise:
+        # Fixed 2425 MHz, 5 MHz from either lane. Fixed 2475 MHz, 10 MHz
+        # above 2465. Only five of the eight alignments decode at 10 MHz.
+        fixtures.update({2424: samples(1), 2426: samples(-1), 2469: samples(6)})
+        expected.update({2420: (8, 8), 2430: (8, 8), 2465: (5, 0)})
+        # At 16 Msamples/s, offsets of ±11 MHz from the pair centre (15
+        # from the lane) alias to ∓5 MHz. There is no analog front end here.
+        fixtures[2439] = samples(11)
+        fixtures[2456] = samples(-11)
+        assert fixtures[2439] == samples(-5) and fixtures[2456] == samples(5)
+        expected.update({2435: (8, 8), 2460: (8, 8)})
+    return fixtures, expected
+
+
 def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure=None, survey=False, noise=0):
     with tempfile.TemporaryDirectory() as directory, listen() as server:
         with listen() as sock:
             port = sock.getsockname()[1]
         server.settimeout(5)
         fixture = paired_samples(directory) if not fallback else b''
-        # Channel 13 on the high lane at 2411, channel 12 on the low lane at 2414.
-        # Reverse the modulation without changing the carrier or the lane.
-        survey_fixtures = {centre: b''.join(paired_survey_samples(directory, offset, n, noise, sign)
-                                           for sign in (1, -1) for n in range(8))
-                           for centre, offset in [(2411, 4), (2414, -4)]} if survey and not fallback else {}
-        # The clean replay also sends a normal channel 15 signal into
-        # pairs listening 5 MHz away. Both images have inverted polarity.
-        if survey_fixtures and not noise:
-            for centre in (2424, 2426):
-                survey_fixtures[centre] = b''.join(
-                    paired_survey_samples(directory, 2425 - centre, n) for n in range(8))
+        survey_fixtures = {}
+        if survey and not fallback:
+            survey_fixtures, expected = survey_replay(directory, noise)
         if not fallback:
             # One damaged GIAC recovered by the board across a block boundary.
             program = Path(directory) / 'classic'
@@ -690,37 +701,37 @@ bluetooth_windows = {windows}
                 if survey:
                     visit(s, 2405, 500)
                 if survey and not fallback:
-                    expected = {'12': 2410, '13': 2415}
-                    if not noise:
-                        expected.update({'14': 2420, '16': 2430})
-                    while not set(expected.values()) <= seen:
+                    while not expected.keys() <= seen:
                         visit(s)
+                    keys = set(map(str, expected))
                     for _ in range(100):
                         with urlopen(f'http://127.0.0.1:{port}/api/status', timeout=2) as reply:
                             status = json.load(reply)
                             assert status['paired_survey_error'] is None
                             stats = status['paired_survey']['0']
                         report = talkers(5)
-                        if (stats['channels'].keys() >= expected.keys()
-                                and report['bluetooth'].keys() >= set(map(str, expected.values()))):
+                        if (stats['by_listening_mhz'].keys() >= keys
+                                and report['bluetooth'].keys() >= keys):
                             break
                         time.sleep(.02)
                     assert stats['name'] == 'Receiver A'
                     assert stats['unmatched_pairs'] > 0 and stats['skipped'] == 0
-                    for channel, mhz in expected.items():
-                        sample = stats['channels'][channel]
-                        assert sample['listening_mhz'] == mhz, sample
-                        frames = 16 if channel in ('12', '13') else 8
-                        assert sample['windows'] == 1 and sample['frames'] == frames, stats
-                        assert sample['inverted_frames'] == 8 and sample['inverted_us'] == 8 * 608, sample
-                        assert sample['us'] == 608 * sample['frames']
+                    for mhz, (frames, inverted) in expected.items():
+                        sample = stats['by_listening_mhz'][str(mhz)]
+                        assert sample == dict(windows=1, frames=frames, us=608*frames,
+                                              inverted_frames=inverted, inverted_us=608*inverted), (mhz, sample)
                         assert report['bluetooth'][str(mhz)]['ms'] == 100
                         assert str(mhz) not in report['coverage']
                     assert report['coverage']['2405'] == 500
                     check_paired_senders(report)
                     assert not any(row['id'] == 'ABCD/1234' for row in report['senders'])
                     with sqlite3.connect(Path(directory)/'airtrace.sqlite3') as db:
-                        assert not db.execute("SELECT 1 FROM airtime WHERE band='zigbee' AND ch IN (12,13,14,16)").fetchone()
+                        # Only dedicated visits, including channel 26 shared with BLE 39.
+                        rows = db.execute("""
+                            SELECT ch, sum(ms), sum(frames), sum(us) FROM airtime
+                            WHERE band='zigbee' GROUP BY ch ORDER BY ch
+                        """).fetchall()
+                        assert rows == [(ch, 500, 0, 0) for ch in (11, 15, 25, 26)], rows
                     print(f"PASS: paired survey counts stay separate from dedicated coverage and airtime (noise SD {noise})")
                     return
                 if fallback:
@@ -789,7 +800,7 @@ bluetooth_windows = {windows}
                     status = json.load(reply)
                     assert status['paired_survey_error'] is None
                     stats = status['paired_survey']['0']
-                assert stats['channels'] == {} and stats['skipped'] == 0, stats
+                assert stats['by_listening_mhz'] == {} and stats['skipped'] == 0, stats
                 radio = report['radios'][0]
                 assert stats['unmatched_pairs'] == radio['phase_pairs'] == 3
                 assert radio['pair_fallbacks'] == radio['phase_retries'] == 1

@@ -115,7 +115,7 @@ The Talkers view uses measured listening time for each channel, including quiet 
 
 Set `paired_survey = true` under `[talkers]` to check existing paired Bluetooth visits for 802.15.4 frames. This is off by default. Only receivers listed in `survey_receivers` with `phase_pairs = true` participate. A successful pair can cover one non-fixed channel from 11 to 25. The worker stays off if `bluetooth_windows` is 0 or 1 (too few frequencies to form a pair), or if all channels from 11 to 25 are fixed. Omitting `channels` makes all 16 channels fixed. Channel 26 already shares BLE 39. No tuning commands or listening time are added.
 
-The Bluetooth schedule determines which channels appear. With two Bluetooth windows, for example, the two frequencies form a pair only when they are 8 MHz apart. Some rotating channels may never appear, and the entire map can stay empty. A missing channel means no supplemental sample was processed there. Dedicated visits continue as usual.
+The Bluetooth schedule determines which listening frequencies appear. With two Bluetooth windows, for example, the two frequencies form a pair only when they are 8 MHz apart. Some rotating channels may never appear, and the entire map can stay empty. A missing frequency means no supplemental sample was processed there. Dedicated visits continue as usual.
 
 With channels 15 and 25 fixed, a simulation of 1,300 rounds per receiver offered about one extra 100 ms sample every two rounds at the default four Bluetooth windows. A full scan (`bluetooth_windows = 76`) offered about 12 per round. These estimates assume successful paired visits and cover all rotating channels together. Recovery visits on single frequencies provide no supplemental samples. Increasing the Bluetooth window count delays other visits. Leave it unchanged to preserve your existing schedule.
 
@@ -129,27 +129,25 @@ These observations stay out of Airtime, Talkers, live events and the mesh. A bac
 
 In `GET /api/status`, check `paired_survey_error` alongside `paired_survey`. Both are null when disabled. If the worker could not start, `paired_survey` is null and the error gives the reason shown in the startup log.
 
-If the worker exits unexpectedly, the error reads `paired survey worker stopped`. Normally the completed channel counts stay visible and stop advancing, while `skipped` and `unmatched_pairs` can still increase. If the failure interrupted a counter update, `paired_survey` is null and no receiver's survey counters are available. Ordinary collection continues in both cases. Check the log before restarting the collector to resume the survey. Temporary queue pressure leaves the error null and increments `skipped`.
+If the worker exits unexpectedly, the error reads `paired survey worker stopped`. Normally the completed lane counts stay visible and stop advancing, while `skipped` and `unmatched_pairs` can still increase. If the failure interrupted a counter update, `paired_survey` is null and no receiver's survey counters are available. Ordinary collection continues in both cases. Check the log before restarting the collector to resume the survey. Temporary queue pressure leaves the error null and increments `skipped`.
 
-When active, `paired_survey` lists participating receivers by zero-based index. Each reports its `name` and a `channels` map keyed by channel number. If the map stays empty, check these counters.
+When active, `paired_survey` lists participating receivers by zero-based index. Each reports its `name` and a `by_listening_mhz` map keyed by the frequency the receiver sampled. A count at a frequency does not establish that a transmitter used it. If the map stays empty, check these counters.
 
 - `unmatched_pairs` counts successful paired visits where neither lane covered a rotating channel. This is normal when the lanes cover fixed channels, channel 26 or frequencies outside the 802.15.4 channel grid.
 - `skipped` counts eligible lanes the worker could not accept.
 - If both are zero, check `phase_pairs` and `pair_fallbacks` for that receiver under `radios` in `GET /api/talkers?minutes=5`. Failed pairs and single-frequency fallback visits leave the survey counters unchanged.
 
-If `unmatched_pairs`, `skipped`, `phase_pairs` and `pair_fallbacks` all stay at zero while Bluetooth visits continue, the schedule may be producing only single-frequency visits. For example, a round with two frequencies less than 8 MHz apart cannot form a pair. These four counters and all per-channel survey counts reset when the collector restarts. The `minutes` parameter limits the traffic summary only.
+If `unmatched_pairs`, `skipped`, `phase_pairs` and `pair_fallbacks` all stay at zero while Bluetooth visits continue, the schedule may be producing only single-frequency visits. For example, a round with two frequencies less than 8 MHz apart cannot form a pair. These four counters and all per-lane survey counts reset when the collector restarts. The `minutes` parameter limits the traffic summary only.
 
-Each channel reports `listening_mhz` (always the channel centre), `windows` (completed 100 ms samples including quiet ones), `frames` (checksum-verified frames with a readable sender address and PAN ID) and `us` (summed duration of those frames in microseconds). As in Talkers, acknowledgments are excluded.
+Each lane reports `windows` (completed 100 ms samples including quiet ones), `frames` (checksum-verified frames with a readable sender address and PAN ID) and `us` (summed duration of those frames in microseconds). As in Talkers, acknowledgments are excluded.
 
-For example, a pair centred at 2424 MHz samples lanes at 2420 and 2428 MHz. The survey reports 2420 MHz under channel 14 and ignores 2428 MHz because it lies off the channel grid. A valid checksum cannot establish the transmitter’s channel.
+For example, a pair centred at 2424 MHz samples lanes at 2420 and 2428 MHz. The survey records the first lane under `by_listening_mhz["2420"]` and ignores 2428 MHz because it lies off the channel grid.
 
 Airtrace compares the phase changes in each frame with the same 802.15.4 reference patterns it uses on dedicated visits. When the signs match only after reversal, the frame also contributes to `inverted_frames` and `inverted_us`. These are subsets of `frames` and `us`. Subtract them from the totals to examine the other polarity.
 
-Neither polarity identifies the transmitter’s channel. In a synthetic replay through the firmware filter, the on-channel test signal decoded without inversion. Signals 5 or 15 MHz away could decode with inverted signs, while signals 10 MHz away could have the same polarity as the on-channel signal. At 15 MHz the digital samples were indistinguishable from those of a signal just 1 MHz from the listening frequency. The replay omits the radio’s analog filtering.
+Neither polarity identifies the transmitter’s channel. In a synthetic replay through the firmware filter, the on-channel test signal decoded without inversion. Signals 5 or 15 MHz away could decode with inverted signs, while signals 10 MHz away could have the same polarity as the on-channel signal. With no added noise, the digital samples at a 15 MHz offset were indistinguishable from those of a signal just 1 MHz from the listening frequency. The replay omits the radio’s analog filtering.
 
-For example, in one eight-minute field trial, 22 of 23 paired observations were inverted. None of the 233 observations on separate dedicated visits to channels 15 and 25 were inverted. All 23 paired observations were consistent with off-channel reception of those two channels, including the one without inversion. The trial could not establish which channels the transmitters used.
-
-Use these counts as observations only. They cannot establish channel occupancy or the number of distinct transmissions. Multiple receivers can hear the same frame, and the check for mirrored Bluetooth Classic access codes does not apply to 802.15.4 frames.
+Field trials found observations of both polarities consistent with off-channel reception of fixed channels. Use these counts as observations only. They cannot establish channel occupancy or the number of distinct transmissions. Multiple receivers can hear the same frame, and the check for mirrored Bluetooth Classic access codes does not apply to 802.15.4 frames.
 
 Remove the setting before downgrading to a collector that does not recognize it.
 

@@ -5,7 +5,6 @@ use std::sync::{atomic::AtomicU64, mpsc};
 
 #[derive(Default, Serialize)]
 struct Counts {
-    listening_mhz: u16,
     windows: u64,
     frames: u64,
     us: u64,
@@ -20,12 +19,11 @@ struct Stats {
     schedule_warning: Option<&'static str>,
     unmatched_pairs: AtomicU64,
     skipped: AtomicU64,
-    channels: Mutex<BTreeMap<u16, Counts>>,
+    by_listening_mhz: Mutex<BTreeMap<u16, Counts>>,
 }
 
 struct Job {
     rx: usize,
-    channel: u16,
     listening_mhz: u16,
     data: Vec<u8>,
 }
@@ -132,11 +130,8 @@ impl PairedSurvey {
             .spawn(move || {
                 for job in rx {
                     let sample = decode::survey_counts(&job.data);
-                    let mut channels = totals[&job.rx].channels.lock().unwrap();
-                    let counts = channels.entry(job.channel).or_insert(Counts {
-                        listening_mhz: job.listening_mhz,
-                        ..Default::default()
-                    });
+                    let mut lanes = totals[&job.rx].by_listening_mhz.lock().unwrap();
+                    let counts = lanes.entry(job.listening_mhz).or_default();
                     counts.windows += 1;
                     counts.frames += sample.frames;
                     counts.us += sample.us;
@@ -169,10 +164,9 @@ impl PairedSurvey {
         };
         // Only one of two lanes 8 MHz apart can lie on the 5 MHz grid.
         for (mhz, data) in [low, low + 8].into_iter().zip(raw) {
-            if let Some(&channel) = self.channels.get(&mhz) {
+            if self.channels.contains_key(&mhz) {
                 let job = Job {
                     rx,
-                    channel,
                     listening_mhz: mhz,
                     data,
                 };
@@ -351,7 +345,7 @@ mod tests {
         let survey = two_receiver_survey();
         // Hold the first result at publication. The worker can take at most
         // one job off the four-slot queue, irrespective of thread timing.
-        let busy = survey.stats[&0].channels.lock().unwrap();
+        let busy = survey.stats[&0].by_listening_mhz.lock().unwrap();
         for _ in 0..8 {
             for i in 0..2 {
                 survey.offer(i, 2410, [vec![0; 50000], vec![0; 50000]]);
@@ -372,9 +366,9 @@ mod tests {
 
         // Reproduce the interval after a panic releases the lock but before
         // the worker thread finishes. The HTTP response is still being built.
-        let channels = &survey.stats[&0].channels;
+        let lanes = &survey.stats[&0].by_listening_mhz;
         assert!(std::panic::catch_unwind(|| {
-            let _guard = channels.lock().unwrap();
+            let _guard = lanes.lock().unwrap();
             panic!("interrupted publication");
         })
         .is_err());
@@ -408,10 +402,7 @@ mod tests {
         assert!(survey.status().1.is_none());
         release.send(()).unwrap();
         let job = result.recv().unwrap();
-        assert_eq!(
-            (job.rx, job.channel, job.listening_mhz, job.data),
-            (1, 12, 2410, vec![2])
-        );
+        assert_eq!((job.rx, job.listening_mhz, job.data), (1, 2410, vec![2]));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while !survey.worker.is_finished() {
             assert!(std::time::Instant::now() < deadline);
