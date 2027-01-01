@@ -232,13 +232,19 @@ zigbee_dwell_ms = 500
             p.wait(5)
 
 
+def require_paired_check(condition, reason):
+    if not condition:
+        print(f'Paired survey check failed — {reason}')
+        raise AssertionError(reason)
+
+
 def check_solo_order(serve, *, full_scan=False):
     # With no peers, overlap avoidance cannot change the visit order.
     def replay(enabled):
         with paired_collector(['A'], enabled=enabled, full_scan=full_scan) as (servers, *_):
             return serve(servers[0])
 
-    assert replay(False) == replay(True), f'Visit order changed with full_scan={full_scan}'
+    require_paired_check(replay(False) == replay(True), f'visit order changed with full_scan={full_scan}')
 
 
 # Channels 15 and 25 are fixed. BLE 39 covers channel 26.
@@ -322,7 +328,7 @@ def default_paired_survey():
         baseline = replay(servers)
     with paired_collector(names) as (servers, fetch, *_):
         commands = replay(servers)
-        assert commands == baseline
+        require_paired_check(commands == baseline, 'default rotation visit commands changed')
         visits = [paired_opportunities(cmd for row in rounds for cmd in row) for rounds in commands]
         print('Default rotation (eligible lanes, pairs) by receiver:',
               [(sum(ch.values()), pairs) for ch, pairs in visits])
@@ -431,7 +437,7 @@ def paired_survey_load(enabled, frames, *, measure=False):
             processed = sum(sum(ch.values()) for ch, _ in visits) - skipped
             # The unpaced burst can fill the queue. Require at least its
             # initial four slots and account for every other eligible lane.
-            assert processed >= 4, stats
+            require_paired_check(processed >= 4, f'only {processed} lanes processed, expected at least 4')
             for i in range(len(names)):
                 r = stats[str(i)]
                 assert 'schedule_warning' not in r
@@ -440,9 +446,7 @@ def paired_survey_load(enabled, frames, *, measure=False):
                                      inverted_frames=0, inverted_us=0), stats
             if measure:
                 worker_cpu = paired_worker_seconds(pid)
-                if worker_cpu is None:
-                    print('Paired survey check failed — missing Linux schedstat worker CPU sample')
-                    raise AssertionError('Missing paired worker CPU sample')
+                require_paired_check(worker_cpu is not None, 'missing Linux schedstat worker CPU sample')
                 lane_cpu = worker_cpu / processed
                 worst_skip_fraction = max(stats[str(i)]['skipped'] / sum(ch.values())
                                           for i, (ch, _) in enumerate(visits))
@@ -485,7 +489,7 @@ def compare_paired_surveys():
         # checks need a budget calibrated for the Linux runner.
         baseline, *_ = paired_survey_load(False, frames)
         enabled, *_ = paired_survey_load(True, frames)
-        assert enabled == baseline
+        require_paired_check(enabled == baseline, 'ordinary recordings or visit commands changed')
     else:
         check_paired_cpu(frames, int(budget))
     print('PASS: four receivers preserve visits, Bluetooth records, coverage, senders and SQLite airtime')
@@ -504,7 +508,7 @@ def check_paired_cpu(frames, max_us):
             result, cpu, lane_cpu, worst_skip = paired_survey_load(enabled, frames, measure=True)
             if baseline is None:
                 baseline = result
-            assert result == baseline
+            require_paired_check(result == baseline, 'ordinary recordings or visit commands changed')
             times[enabled].append(cpu)
             if enabled:
                 lane_times.append(lane_cpu)
