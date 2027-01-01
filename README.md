@@ -119,7 +119,9 @@ TEST_WIFI_AIRTIME=1 TEST_DISCOVERY=1 python3 tests/integration.py
 
 The four-receiver replay compares ordinary recordings with the paired survey off and on. On Linux, set `TEST_MAX_PAIRED_US=260` to run CI’s CPU and queue checks. This requires per-thread `/proc` schedstat data. The Ubuntu runner allows up to 260 µs of median worker CPU time per processed 100 ms lane and a 15% increase in median collector CPU time.
 
-The replay sends visits without waiting for radio dwells. For each run with the survey on, the test takes the highest fraction of eligible lanes skipped by any receiver. The median of those fractions must stay below 25%. If this check or either CPU check fails after three pairs of runs, the test adds two pairs and checks all five together. A mismatch in ordinary recordings fails immediately. When changing runner hardware, measure a known-good build on both hosts before adjusting the budget.
+The worker budget is specific to the runner. For example, the same revision (`467a3d1`) used 104 µs per lane on the [Ubuntu runner](https://github.com/vpsman/airtrace/actions/runs/53132632695/job/164532384998) and up to 212 µs in local VM replays. Measure a known-good build on both hosts before adjusting the budget for a change in hardware.
+
+The replay sends visits without waiting for radio dwells. For each run with the survey on, the test takes the highest fraction of eligible lanes skipped by any receiver. The median of those fractions must stay below 25%. If this check or either CPU check fails after three pairs of runs, the test adds two pairs and checks all five together. A mismatch in ordinary recordings fails immediately.
 
 The Airtime checks summary names each failed limit. For a suspected runner incident, compare the same replay on the base revision and rerun the failed job on the same commit after the incident clears. Keep the limits enabled. See [Evaluating boundary recovery](docs/boundary-recovery.md) for the separate field test.
 

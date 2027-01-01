@@ -1,31 +1,8 @@
 name: Airtime checks
 
-on:
-  pull_request:
-    paths:
-      - .github/workflows/airtime.yml
-      - .cargo/config.toml
-      - Cargo.*
-      - packaging/**
-      - docs/guide.md
-      - docs/boundary-recovery.md
-      - src/**
-      - firmware/main/poe/phase*.h
-      - firmware/main/poe/iq_queue.h
-      - firmware/main/poe/wifi*
-      - firmware/tests/**
-      - web/**
-      - tests/airtime.mjs
-      - tests/associations.mjs
-      - tests/audio.mjs
-      - tests/demo.mjs
-      - tests/monitor.mjs
-      - tests/profile.mjs
-      - tests/topology.mjs
-      - tests/unifi.mjs
-      - tests/wifi-links.mjs
-      - tests/integration.py
-      - airtrace.example.toml
+# The source package includes nearly the entire tree. Check every PR so
+# removing or renaming any file required by packaging/build.sh fails here.
+on: pull_request
 
 permissions:
   contents: read
