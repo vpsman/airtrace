@@ -253,6 +253,8 @@ def paired_complete(stats, visits):
     for i, (channels, pairs) in enumerate(visits):
         radio = stats[str(i)]
         actual = {ch: c['windows'] for ch, c in radio['channels'].items()}
+        for ch, counts in radio['channels'].items():
+            assert counts['listening_mhz'] == 2405 + 5 * (int(ch) - 11), (ch, counts)
         # Only skipped lanes may be absent. Never accept a window on an
         # unvisited channel, even when its receiver's total is correct.
         assert all(0 < n <= channels[ch] for ch, n in actual.items()), (actual, channels)
@@ -430,8 +432,9 @@ def paired_survey_load(enabled, frames, *, measure=False):
             for i in range(len(names)):
                 r = stats[str(i)]
                 assert 'schedule_warning' not in r
-                for c in r['channels'].values():
-                    assert c == dict(windows=1, frames=i+1, us=608*(i+1)), stats
+                for ch, c in r['channels'].items():
+                    assert c == dict(listening_mhz=2405 + 5 * (int(ch) - 11),
+                                     windows=1, frames=i+1, us=608*(i+1)), stats
             if measure:
                 worker_cpu = paired_worker_seconds(pid)
                 assert worker_cpu is not None, 'Missing paired worker CPU sample'
@@ -696,6 +699,7 @@ bluetooth_windows = {windows}
                     assert stats['unmatched_pairs'] > 0 and stats['skipped'] == 0
                     for channel, mhz in [('12', '2410'), ('13', '2415')]:
                         sample = stats['channels'][channel]
+                        assert sample['listening_mhz'] == int(mhz), sample
                         assert sample['windows'] == 1 and sample['frames'] == 16, stats
                         assert sample['us'] == 608 * sample['frames']
                         assert report['bluetooth'][mhz]['ms'] == 100

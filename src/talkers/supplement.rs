@@ -5,6 +5,7 @@ use std::sync::{atomic::AtomicU64, mpsc};
 
 #[derive(Default, Serialize)]
 struct Counts {
+    listening_mhz: u16,
     windows: u64,
     frames: u64,
     us: u64,
@@ -23,6 +24,7 @@ struct Stats {
 struct Job {
     rx: usize,
     channel: u16,
+    listening_mhz: u16,
     data: Vec<u8>,
 }
 
@@ -129,7 +131,10 @@ impl PairedSurvey {
                 for job in rx {
                     let (frames, us) = decode::survey_counts(&job.data);
                     let mut channels = totals[&job.rx].channels.lock().unwrap();
-                    let counts = channels.entry(job.channel).or_default();
+                    let counts = channels.entry(job.channel).or_insert(Counts {
+                        listening_mhz: job.listening_mhz,
+                        ..Default::default()
+                    });
                     counts.windows += 1;
                     counts.frames += frames;
                     counts.us += us;
@@ -161,7 +166,13 @@ impl PairedSurvey {
         // Only one of two lanes 8 MHz apart can lie on the 5 MHz grid.
         for (mhz, data) in [low, low + 8].into_iter().zip(raw) {
             if let Some(&channel) = self.channels.get(&mhz) {
-                if self.tx.try_send(Job { rx, channel, data }).is_err() {
+                let job = Job {
+                    rx,
+                    channel,
+                    listening_mhz: mhz,
+                    data,
+                };
+                if self.tx.try_send(job).is_err() {
                     stats.skipped.fetch_add(1, Ordering::Relaxed);
                 }
                 return;
@@ -393,7 +404,10 @@ mod tests {
         assert!(survey.status().1.is_none());
         release.send(()).unwrap();
         let job = result.recv().unwrap();
-        assert_eq!((job.rx, job.channel, job.data), (1, 12, vec![2]));
+        assert_eq!(
+            (job.rx, job.channel, job.listening_mhz, job.data),
+            (1, 12, 2410, vec![2])
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while !survey.worker.is_finished() {
             assert!(std::time::Instant::now() < deadline);
