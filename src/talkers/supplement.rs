@@ -30,10 +30,25 @@ pub struct Survey {
 
 impl Survey {
     pub fn start(cfg: &Config) -> Option<Self> {
-        let settings = cfg.talkers.as_ref()?;
-        if !settings.paired_survey || matches!(settings.bluetooth_windows, Some(0 | 1)) {
-            return None;
+        let settings = cfg.talkers.as_ref().filter(|s| s.paired_survey)?;
+        match Self::try_start(cfg, settings) {
+            Ok(survey) => Some(survey),
+            Err(e) => {
+                eprintln!("Paired survey unavailable: {e}");
+                None
+            }
         }
+    }
+
+    fn try_start(cfg: &Config, settings: &Settings) -> Result<Self> {
+        ensure!(
+            !matches!(settings.bluetooth_windows, Some(0 | 1)),
+            "bluetooth_windows must be at least 2 to form a pair"
+        );
+        ensure!(
+            !settings.survey_receivers.is_empty(),
+            "survey_receivers is empty"
+        );
         let stats: BTreeMap<_, _> = cfg
             .receiver
             .iter()
@@ -41,32 +56,35 @@ impl Survey {
             .filter(|(_, r)| r.phase_pairs && settings.survey_enabled(r))
             .map(|(i, _)| (i, Stats::default()))
             .collect();
+        ensure!(
+            !stats.is_empty(),
+            "no receiver in survey_receivers has phase_pairs enabled"
+        );
         // Channel 26 already shares the dedicated BLE 39 dwell.
         let channels: BTreeMap<_, _> = (11..=25)
             .filter(|ch| !settings.fixed_channels().contains(ch))
             .map(|ch| (2405 + (ch - 11) * 5, ch))
             .collect();
-        if stats.is_empty() || channels.is_empty() {
-            return None;
-        }
+        let (&mhz, &channel) = channels
+            .first_key_value()
+            .context("all channels from 11 to 25 are fixed")?;
         if channels.len() == 1 {
             // Every round reserves the only rotating channel for its dedicated
             // dwell. Only a full scan can revisit it on a spare Classic lane.
             // Full scans pair the same set regardless of the receiver offset.
-            let mhz = *channels.first_key_value()?.0;
-            if settings.bluetooth_windows != Some(76)
-                || !phase::pairs(settings.bluetooth_plan(0, &mut 0, Some(mhz), true))
-                    .into_iter()
-                    .filter_map(|(f, two)| phase::pair_low(f, two, true))
-                    .any(|low| low == mhz || low + 8 == mhz)
-            {
-                return None;
-            }
+            ensure!(
+                settings.bluetooth_windows == Some(76)
+                    && phase::pairs(settings.bluetooth_plan(0, &mut 0, Some(mhz), true))
+                        .into_iter()
+                        .filter_map(|(f, two)| phase::pair_low(f, two, true))
+                        .any(|low| low == mhz || low + 8 == mhz),
+                "no spare lane revisits the only rotating channel ({channel})"
+            );
         }
         let stats = Arc::new(stats);
         let totals = stats.clone();
         let (tx, rx) = mpsc::sync_channel::<Job>(4);
-        if let Err(e) = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("paired-survey".into())
             .spawn(move || {
                 for job in rx {
@@ -77,12 +95,8 @@ impl Survey {
                     counts.frames += frames;
                     counts.us += us;
                 }
-            })
-        {
-            eprintln!("Paired survey unavailable: {e}");
-            return None;
-        }
-        Some(Self {
+            })?;
+        Ok(Self {
             tx,
             stats,
             channels,
@@ -112,6 +126,13 @@ impl Survey {
 mod tests {
     use super::*;
 
+    fn assert_inactive(cfg: &Config, reason: &str) {
+        let err = Survey::try_start(cfg, cfg.talkers.as_ref().unwrap())
+            .err()
+            .expect("expected an inactive paired survey");
+        assert!(err.to_string().contains(reason), "{err}");
+    }
+
     #[test]
     fn only_opted_in_pairs_and_rotating_channels_participate() {
         let mut cfg = crate::example();
@@ -125,8 +146,11 @@ mod tests {
         cfg.receiver[0].phase_pairs = true;
         assert!(Survey::start(&cfg).is_none());
         cfg.talkers.as_mut().unwrap().paired_survey = true;
+        let receivers = std::mem::take(&mut cfg.talkers.as_mut().unwrap().survey_receivers);
+        assert_inactive(&cfg, "survey_receivers is empty");
+        cfg.talkers.as_mut().unwrap().survey_receivers = receivers;
         cfg.receiver[0].phase_pairs = false;
-        assert!(Survey::start(&cfg).is_none());
+        assert_inactive(&cfg, "phase_pairs");
         cfg.receiver[0].phase_pairs = true;
         let survey = Survey::start(&cfg).unwrap();
         assert!(survey.stats().keys().copied().eq([0]));
@@ -135,18 +159,16 @@ mod tests {
             .values()
             .copied()
             .eq((11..=24).filter(|ch| *ch != 15)));
-        for windows in [0, 1, 2] {
+        for windows in [0, 1] {
             cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(windows);
-            assert_eq!(
-                Survey::start(&cfg).is_some(),
-                windows >= 2,
-                "windows={windows}"
-            );
+            assert_inactive(&cfg, "bluetooth_windows");
         }
+        cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(2);
+        assert!(Survey::start(&cfg).is_some());
         cfg.talkers.as_mut().unwrap().bluetooth_windows = None;
         for fixed in [None, Some((11..=25).collect()), Some((11..=26).collect())] {
             cfg.talkers.as_mut().unwrap().channels = fixed;
-            assert!(Survey::start(&cfg).is_none());
+            assert_inactive(&cfg, "fixed");
         }
     }
 
@@ -165,7 +187,7 @@ mod tests {
             let settings = cfg.talkers.as_mut().unwrap();
             settings.channels = Some((11..=25).filter(|&c| c != ch).collect());
             settings.bluetooth_windows = None;
-            assert!(Survey::start(&cfg).is_none(), "channel {ch}");
+            assert_inactive(&cfg, "spare lane");
             cfg.talkers.as_mut().unwrap().bluetooth_windows = Some(76);
             assert_eq!(
                 Survey::start(&cfg).is_some(),
