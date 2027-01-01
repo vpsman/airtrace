@@ -33,6 +33,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Test receiver counters and the collector
+        id: collector
         shell: bash
         run: |
           python3 -m unittest discover -s firmware/tests
@@ -82,6 +83,7 @@ jobs:
             exit 1
           fi
       - name: Report paired survey CPU measurements
+        if: ${{ !cancelled() && steps.collector.outcome == 'success' }}
         shell: bash
         run: |
           awk '/^(Four receivers,|Linux schedstat worker samples|Median paired worker CPU)/ { print "- " $0 }' \
