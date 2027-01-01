@@ -225,6 +225,7 @@ struct App {
     cfg: Config,
     airtime: airtime::Cache,
     day_listens: talkers::DayCache,
+    paired_survey: Option<talkers::Survey>,
     db: Mutex<Store>,
     radios: Vec<Mutex<live::Radio>>,
     broker: AtomicBool,
@@ -524,6 +525,7 @@ async fn status(State(a): State<Shared>, Query(p): Query<Params>) -> Web {
         "receivers": a.cfg.receiver, "health": a.health(),
         "zigbee_channels": a.cfg.talkers.as_ref().map(|t| t.channels()),
         "zigbee2mqtt_channel": zigbee2mqtt_channel,
+        "paired_survey": a.paired_survey.as_ref().map(talkers::Survey::stats),
         "zigbee_fixed_channels": a.cfg.talkers.as_ref().map(|t| t.fixed_channels()),
         "zigbee_survey_receivers": a.cfg.talkers.as_ref().map(|t| &t.survey_receivers),
         "roaming": a.roaming.lock().unwrap().is_some(),
@@ -722,6 +724,7 @@ async fn main() -> Result<()> {
     let a = Arc::new(App {
         airtime: Default::default(),
         day_listens: Default::default(),
+        paired_survey: talkers::Survey::start(&cfg),
         db: Mutex::new(db),
         radios: cfg.receiver.iter().map(|_| Mutex::default()).collect(),
         cfg,

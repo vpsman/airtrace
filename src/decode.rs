@@ -262,6 +262,15 @@ fn local_name(data: &[u8]) -> Option<String> {
     short
 }
 
+// Complete paired lane, already expanded to the decoder clock by read_pair.
+pub fn survey_counts(data: &[u8]) -> (u64, u64) {
+    let expanded = std::cell::OnceCell::new();
+    let bits = || expanded.get_or_init(|| unpack(data)).as_slice();
+    let mut hits = Vec::new();
+    zigbee(bits, data.len() * 8, &packed::words(data), &mut hits);
+    (hits.len() as u64, hits.iter().map(|hit| hit.us).sum())
+}
+
 // A complete frame can span two reads. Re-decode a bounded overlap and
 // commit each delimiter only once, after enough lookahead for a max PSDU.
 pub fn batch(

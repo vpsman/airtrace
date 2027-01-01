@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import random
 import socket
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -107,6 +108,19 @@ def radio(server, index, plans):
                     pass
 
 
+def zigbee_chips():
+    chips = ''
+    for byte in bytes.fromhex('00000000a70d618817cdab0000341201029c14'):
+        for symbol in (byte & 15, byte >> 4):
+            shift = 4 * (symbol % 8)
+            w = ((0xd9c3522e >> shift) | (0xd9c3522e << (32 - shift))) & 0xffffffff
+            if symbol >= 8:
+                w ^= 0x55555555
+            signs = (w ^ (w >> 1) ^ 0x55555555) & 0x7fffffff
+            chips += ''.join(str((signs >> i) & 1) for i in reversed(range(32)))
+    return chips
+
+
 def paired_samples(directory):
     # Feed the real firmware filter two overlapping carriers, LE channel 0
     # and Classic GIAC, centred 4 MHz either side of 2408 MHz. Inverted Q.
@@ -132,7 +146,7 @@ def paired_samples(directory):
     return subprocess.check_output([binary], input=data)
 
 
-def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure=None):
+def phase_sessions(fallback, failed_singles=0, across_pairs=False, fixed_failure=None, survey=False):
     with tempfile.TemporaryDirectory() as directory, listen() as server:
         with listen() as sock:
             port = sock.getsockname()[1]
@@ -156,6 +170,8 @@ phase_batch = true
 phase_pairs = true
 [talkers]
 channels = [15,25]
+{'paired_survey = true' if survey else ''}
+{'survey_receivers = ["Receiver A"]' if survey else ''}
 zigbee_dwell_ms = 500
 bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
 """)
@@ -189,6 +205,12 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                 data[:] = remote
             if paired and mhz == 2408:
                 data[12500:12500+len(fixture)] = fixture
+            if survey and paired and mhz == 2411:
+                # 2415 MHz is the high lane. Interleave four byte pairs
+                # and two power bytes per record after the settling period.
+                chips = zigbee_chips()
+                for i, byte in enumerate(int(chips, 2).to_bytes(len(chips)//8, 'big')):
+                    data[12500 + 10*(i//4) + 2*(i%4) + 1] = byte
             # One queued block after the old partial block, fragmented marker.
             s.sendall(bytes(1440) + (b'AT-PAIR1' if paired else b'AT-PHS4!'))
             s.sendall(cmd[1:] + data)
@@ -215,6 +237,26 @@ bluetooth_windows = {4 if fallback and failed_singles < 2 else 76}
                         assert exact(s, 5) == struct.pack('>BI', 0xe1, f)
                         break
                     visit(s, f, 500)
+                if survey:
+                    visit(s, 2405, 500)
+                    while 2415 not in seen:
+                        visit(s)
+                    for _ in range(100):
+                        with urlopen(f'http://127.0.0.1:{port}/api/status', timeout=2) as reply:
+                            stats = json.load(reply)['paired_survey']['0']
+                        report = talkers(5)
+                        if '13' in stats['channels'] and '2415' in report['bluetooth']:
+                            break
+                        time.sleep(.02)
+                    assert stats['channels']['13'] == dict(windows=1, frames=1, us=608), stats
+                    assert stats['skipped'] == 0
+                    assert report['bluetooth']['2415']['ms'] == 100
+                    assert report['coverage']['2405'] == 500 and '2415' not in report['coverage']
+                    assert not any(row['id'] == 'ABCD/1234' for row in report['senders'])
+                    with sqlite3.connect(Path(directory)/'airtrace.sqlite3') as db:
+                        assert not db.execute("SELECT 1 FROM airtime WHERE band='zigbee' AND ch=13").fetchone()
+                    print("PASS: paired survey counts stay separate from dedicated coverage and airtime")
+                    return
                 if fallback:
                     # Incomplete reused pair, then unsupported on a fresh connection.
                     assert exact(s, 5) == struct.pack('>BI', 0xe9, 2407)
@@ -1039,6 +1081,7 @@ def run():
 
 if __name__ == '__main__':
     phase_sessions(False)
+    phase_sessions(False, survey=True)
     phase_sessions(False, fixed_failure=2480)
     phase_sessions(False, fixed_failure=2425)
     phase_sessions(True)

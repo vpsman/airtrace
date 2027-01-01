@@ -111,6 +111,14 @@ The rotation starts at the lowest eligible channel on collector restart. A faile
 
 The Talkers view uses measured listening time for each channel, including quiet visits. The status API lists the full monitored band in `zigbee_channels`, the every-round list in `zigbee_fixed_channels` and the selected receivers in `zigbee_survey_receivers`.
 
+### Supplemental 802.15.4 observations
+
+Set `paired_survey = true` under `[talkers]` to check existing paired Bluetooth visits for 802.15.4 frames. This is off by default. Only receivers listed in `survey_receivers` with `phase_pairs = true` participate. A successful pair can cover one non-fixed channel from 11 to 25. Channel 26 already shares BLE 39. No tuning commands or listening time are added.
+
+Paired samples have lower sensitivity than dedicated visits. These observations stay out of Airtime, Talkers, live events and the mesh. A background worker uses extra CPU and queues at most four lanes. If it falls behind, only supplemental work is skipped.
+
+In `GET /api/status`, `paired_survey` is keyed by zero-based receiver index. Each receiver reports `skipped` lanes and a `channels` map keyed by channel number. Each observed channel reports `windows` (completed 100 ms samples including quiet ones), `frames` (checksum-verified observations) and `us` (summed frame duration in microseconds). Multiple receivers can hear the same frame. Counters reset on restart. The field is null when the worker is inactive. Remove the setting before downgrading to a collector that does not recognize it.
+
 ### Round timing
 
 For the first example with two fixed Zigbee channels, conventional I/Q and the default Bluetooth rotation, expect about 16 seconds between packet visits and 32 seconds between completed sweeps. Scanning all 16 Zigbee channels gives about 22 and 45 seconds respectively. These estimates exclude switching, processing and network overhead. Compare **Channels** and **Location** over several sweeps and check timestamps because the receivers can drift. Energy on an unselected Zigbee channel still appears in spectrum measurements. Bluetooth-only visits skip Zigbee decoding.
