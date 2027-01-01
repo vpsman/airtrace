@@ -86,6 +86,6 @@ jobs:
             model=$(awk -F ': ' '/^model name/ {print $2; exit}' /proc/cpuinfo)
             {
               echo "- Runner CPU: ${model:-unknown}, $(nproc) logical CPUs available"
-              awk '/^(Paired survey trial |Four receivers,|Linux schedstat worker samples|Median paired worker CPU|Paired survey check failed)/ { print "- " $0 }' "$log"
+              awk '/^(Paired survey trial |Four receivers,|Linux schedstat worker samples|Median paired worker CPU|Paced replay|Paired survey check failed)/ { print "- " $0 }' "$log"
             } | tee -a "$GITHUB_STEP_SUMMARY"
           fi

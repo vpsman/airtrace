@@ -183,8 +183,10 @@ def phase_sweep(server, hops=range(418), block_size=18192):
             s.sendall(block)
 
 
-def phase_buffer(ms, paired):
+def phase_buffer(ms, paired, *, paced=False):
     # Include 20 ms of settling time and finish the last 1440-byte block.
+    if paced:
+        time.sleep((ms + 20) / 1000)
     size = (ms + 20) * (625 if paired else 500)
     return bytearray((size + 1439) // 1440 * 1440)
 
@@ -274,13 +276,13 @@ def paired_complete(stats, visits):
     return True
 
 
-def serve_dedicated(s, survey, *, populated=False):
+def serve_dedicated(s, survey, *, populated=False, paced=False):
     s.settimeout(4)
     s.sendall(b'RTL0' + bytes(8))
     for mhz in (*FIXED_MHZ, survey):
         cmd = exact(s, 5)
         assert cmd == struct.pack('>BI', 0xe1, mhz)
-        data = phase_buffer(500, False)
+        data = phase_buffer(500, False, paced=paced)
         if populated and mhz == 2402:
             inject_ble(data, 10000)  # After the 20 ms settling interval.
         if populated and mhz == survey:
@@ -359,12 +361,12 @@ def paired_worker_seconds(pid):
     return None
 
 
-def serve_full_scan(server, count, frames):
+def serve_full_scan(server, count, frames, *, paced=False):
     server.settimeout(8)
     phase_sweep(server)
     extra = []
     with server.accept()[0] as s:
-        serve_dedicated(s, SURVEY_MHZ[0], populated=True)
+        serve_dedicated(s, SURVEY_MHZ[0], populated=True, paced=paced)
         # A batch connection ends at the round boundary. A final single
         # visit may leave unread block padding and cause a TCP reset.
         covered = {*FIXED_MHZ, SURVEY_MHZ[0]}
@@ -383,7 +385,7 @@ def serve_full_scan(server, count, frames):
             assert len(extra) <= 76, 'Exceeded configured Bluetooth window count'
             paired = op == 0xe9
             covered.update((mhz-4, mhz+4) if paired else (mhz,))
-            data = phase_buffer(100, paired)
+            data = phase_buffer(100, paired, paced=paced)
             if paired:
                 # Inject only on the rotating channel. A strong synthetic
                 # signal can also be decoded on the opposite lane.
@@ -404,15 +406,15 @@ def child_cpu_seconds():
     return usage.ru_utime + usage.ru_stime
 
 
-def paired_survey_load(enabled, frames, *, measure=False):
-    """Replay the same full round on four radios without hardware dwell delays."""
+def paired_survey_load(enabled, frames, *, measure=False, paced=False):
+    """Replay one full round on four radios, optionally delaying packet responses."""
     names = ['A', 'B', 'C', 'D']
     lane_cpu = worst_skip_fraction = None
     before = child_cpu_seconds() if measure else None
     with paired_collector(names, enabled=enabled, full_scan=True) as (servers, fetch, pid, path):
         with ThreadPoolExecutor(len(names)) as pool:
             # Each receiver runs one full round with peer overlap avoidance.
-            jobs = [pool.submit(serve_full_scan, server, i, frames)
+            jobs = [pool.submit(serve_full_scan, server, i, frames, paced=paced)
                     for i, server in enumerate(servers, 1)]
             commands = [sorted(job.result()) for job in jobs]
         # Both lanes share one 100 ms dwell. Each fixed centre and the
@@ -420,7 +422,9 @@ def paired_survey_load(enabled, frames, *, measure=False):
         dedicated_ms = (len(FIXED_MHZ) + 1) * 500
         expected = {str(i): dedicated_ms + 100 * len(row) for i, row in enumerate(commands)}
         visits = [paired_opportunities(row) for row in commands]
-        assert all(ch for ch, _ in visits), visits
+        # The first full round leaves twelve rotating centres per receiver
+        # after the dedicated survey visit at 2405 MHz.
+        assert all(sum(ch.values()) == 12 for ch, _ in visits), visits
         for _ in range(100):
             report = fetch('talkers?minutes=5')
             stats = fetch('status')['paired_survey']
@@ -435,6 +439,8 @@ def paired_survey_load(enabled, frames, *, measure=False):
             assert [stats[str(i)]['name'] for i in range(len(names))] == names
             skipped = sum(r['skipped'] for r in stats.values())
             processed = sum(sum(ch.values()) for ch, _ in visits) - skipped
+            if paced:
+                require_paired_check(skipped == 0, f'paced replay skipped {skipped} of {processed + skipped} lanes')
             # The unpaced burst can fill the queue. Require at least its
             # initial four slots and account for every other eligible lane.
             require_paired_check(processed >= 4, f'only {processed} lanes processed, expected at least 4')
@@ -450,7 +456,8 @@ def paired_survey_load(enabled, frames, *, measure=False):
                 lane_cpu = worker_cpu / processed
                 worst_skip_fraction = max(stats[str(i)]['skipped'] / sum(ch.values())
                                           for i, (ch, _) in enumerate(visits))
-            print(f'Paired survey processed {processed} lanes and skipped {skipped}')
+            label = 'Paced replay' if paced else 'Paired survey'
+            print(f'{label} processed {processed} lanes and skipped {skipped}')
         else:
             assert stats is None
         # All listen windows are committed together with their airtime.
@@ -546,6 +553,10 @@ def check_paired_cpu(frames, max_us):
         for reason in failures:
             print(f'Paired survey check failed — {reason}')
         raise AssertionError((failures, times, lane_times, skip_fractions))
+
+    # Keep the dwell-paced check separate from the burst CPU measurements.
+    paced, *_ = paired_survey_load(True, frames, paced=True)
+    require_paired_check(paced == baseline, 'paced replay changed ordinary recordings or visit commands')
 
 
 def paired_survey_samples(directory, offset_mhz, alignment, noise=0, polarity=1):
